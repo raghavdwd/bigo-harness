@@ -33,6 +33,7 @@ import {
   pickDefaultProviderId,
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
+import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
 import { entriesFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
@@ -361,6 +362,11 @@ async function main(): Promise<void> {
     return;
   }
 
+  console.log(
+    process.stdout.columns && process.stdout.columns >= 38
+      ? BIGO_LOGO_LINES.join("\n")
+      : BIGO_LOGO_SHORT,
+  );
   console.log(`BigO · ${currentProviderId} · ${model} · session ${session.id}\nType /help for commands, /exit to quit.`);
   if (missingKey) {
     console.log(`⚠ No API key for ${initialDef.id} — set ${initialDef.envKey}, or use /setkey [providerId]`);

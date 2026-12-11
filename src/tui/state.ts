@@ -9,6 +9,7 @@ import type { Message } from "../agent/types.js";
 export type ToolStatus = "running" | "done" | "error";
 
 export type Entry =
+  | { id: number; kind: "logo" }
   | { id: number; kind: "user"; text: string }
   | { id: number; kind: "assistant"; text: string }
   | {

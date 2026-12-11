@@ -5,6 +5,7 @@ import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
+import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
 import { EntryView, Transcript } from "../src/tui/Transcript.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
@@ -185,6 +186,26 @@ describe("markdown rendering", () => {
     expect(await md("```ts\nconst partial = 1;")).toContain("const partial = 1;");
     expect(await md("\\*literal\\* text")).toContain("*literal* text");
     expect(await md("unclosed **bold")).toContain("**bold");
+  });
+});
+
+describe("startup logo", () => {
+  it("logo art is 5 uniform rows of block characters", () => {
+    expect(BIGO_LOGO_LINES).toHaveLength(5);
+    expect(new Set(BIGO_LOGO_LINES.map((l) => l.length)).size).toBe(1);
+    expect(BIGO_LOGO_LINES.join("")).toContain("█");
+  });
+
+  it("renders block art wide and the short mark on narrow terminals", async () => {
+    const wide = await renderFrame(
+      createElement(EntryView, { spinner: "⠋", width: 100, entry: { id: 1, kind: "logo" } }),
+    );
+    expect(wide).toContain("█");
+    const narrow = await renderFrame(
+      createElement(EntryView, { spinner: "⠋", width: 30, entry: { id: 1, kind: "logo" } }),
+    );
+    expect(narrow).toContain("◆ BIGO");
+    expect(narrow).not.toContain("██");
   });
 });
 

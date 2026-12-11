@@ -486,10 +486,14 @@ function createInitialStateWithWelcome(props: AppProps) {
     initialStatus?.def.requiresKey && !initialStatus.configured
       ? `\n⚠ No API key for ${props.initialProviderId} yet — run /providers, select it, and press Enter to set one.`
       : "";
-  const replay = (props.initialEntries ?? []).map((e, i) => ({ ...e, id: i + 2 }));
+  const replay = (props.initialEntries ?? []).map((e, i) => ({ ...e, id: i + 3 }));
   return {
     ...createInitialState(),
-    entries: [{ id: 1, kind: "system" as const, text: `${welcome}${keyWarning}\n${HELP}` }, ...replay],
-    nextId: 2 + replay.length,
+    entries: [
+      { id: 1, kind: "logo" as const },
+      { id: 2, kind: "system" as const, text: `${welcome}${keyWarning}\n${HELP}` },
+      ...replay,
+    ],
+    nextId: 3 + replay.length,
   };
 }

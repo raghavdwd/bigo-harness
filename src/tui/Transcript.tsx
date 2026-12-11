@@ -1,5 +1,6 @@
 import { Box, Static, Text } from "ink";
 import { DIFF_PREVIEW_LINES } from "../config/constants.js";
+import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./logo.js";
 import { Markdown } from "./markdown.js";
 import type { Entry } from "./state.js";
 import { useTheme } from "./theme.js";
@@ -122,6 +123,23 @@ export function EntryView({
   const theme: Theme = useTheme();
   const c = theme.colors;
   switch (entry.kind) {
+    case "logo": {
+      if (width < 38) {
+        return (
+          <Box marginTop={1} paddingLeft={1}>
+            <Text bold color={c.accent}>{BIGO_LOGO_SHORT}</Text>
+          </Box>
+        );
+      }
+      const rowColors = [c.accent, c.accent, c.heading, c.link, c.info];
+      return (
+        <Box flexDirection="column" marginTop={1} paddingLeft={1}>
+          {BIGO_LOGO_LINES.map((line, i) => (
+            <Text key={i} color={rowColors[i] ?? c.accent}>{line}</Text>
+          ))}
+        </Box>
+      );
+    }
     case "user":
       return (
         <Box
@@ -184,6 +202,8 @@ function wrappedLines(text: string, w: number): number {
 /** Rough rendered height of an entry, used to keep the dynamic region within the terminal. */
 export function estimateEntryLines(entry: Entry, width: number, expanded: boolean): number {
   switch (entry.kind) {
+    case "logo":
+      return width < 38 ? 2 : 6;
     case "user":
       return 1 + wrappedLines(entry.text, width - 4);
     case "assistant":
