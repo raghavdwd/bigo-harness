@@ -58,6 +58,13 @@ bigo --provider groq --model llama-3.3-70b-versatile "fix the tests"
 BIGO_PROVIDER=ollama bigo        # local models, no key
 ```
 
+## Sessions
+
+Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project directory). 
+
+- **`/sessions`** (TUI) opens a searchable dropdown of older sessions — time, project, message count and last-message preview; ↑/↓ + Enter replays that session’s transcript and continues it with full history context. In the readline REPL, `/sessions` lists them and `/session <id>` resumes one.
+- **`bigo -c`** resumes the most recent session *for the current project* (interactive or one-shot: `bigo -c "keep going"`). `--resume` keeps its original meaning: most recent session overall.
+
 ## Instructions (`AGENTS.md` + custom)
 
 The system prompt is assembled from instruction files, broadest first (later layers take precedence):
@@ -137,7 +144,8 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --max-cost <usd>              stop when estimated spend exceeds budget
   --fallback-model <id>         fallback if the primary model fails
   --timeout <sec> / --retries <n>  per-request deadline / retry count
-  --session <id> / --resume     session selection
+  --session <id> / --resume     session selection (most recent overall)
+  -c, --continue                resume the most recent session for this project
   --theme <name>                UI theme (built-in or custom JSON theme)
   --tui / --no-tui              force TUI / force readline REPL (interactive)
 ```

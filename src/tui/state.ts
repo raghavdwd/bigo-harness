@@ -4,6 +4,7 @@ import {
   RESULT_PREVIEW_CHARS,
   RESULT_PREVIEW_LINES,
 } from "../config/constants.js";
+import type { Message } from "../agent/types.js";
 
 export type ToolStatus = "running" | "done" | "error";
 
@@ -70,12 +71,67 @@ export type TuiAction =
   | { type: "system"; text: string }
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
   | { type: "turn_error"; message: string }
+  | { type: "load_transcript"; entries: Entry[]; nextId: number }
   | { type: "clear_context" };
 
 function previewResult(result: string): string {
   const lines = result.split("\n").slice(0, RESULT_PREVIEW_LINES);
   const text = lines.join("\n");
   return text.length > RESULT_PREVIEW_CHARS ? `${text.slice(0, RESULT_PREVIEW_CHARS)}…` : text;
+}
+
+const TOOL_ERROR_RE = /^(Error in|Permission denied|Invalid JSON|Unknown tool)\b/;
+
+/** Replay stored session messages as transcript entries (for resume/session switching). */
+export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
+  let id = startId;
+  const out: Entry[] = [];
+  const toolIndexByCall = new Map<string, number>();
+
+  for (const msg of messages) {
+    if (msg.role === "user" && typeof msg.content === "string") {
+      out.push({ id: id++, kind: "user", text: msg.content });
+    } else if (msg.role === "assistant") {
+      if (typeof msg.content === "string" && msg.content) {
+        out.push({ id: id++, kind: "assistant", text: msg.content });
+      }
+      for (const tc of msg.tool_calls ?? []) {
+        let args: Record<string, unknown> = {};
+        try {
+          args = JSON.parse(tc.function.arguments || "{}") as Record<string, unknown>;
+        } catch {
+          args = {};
+        }
+        toolIndexByCall.set(tc.id, out.length);
+        out.push({
+          id: id++,
+          kind: "tool",
+          name: tc.function.name,
+          argsSummary: summarizeArgs(tc.function.name, args),
+          status: "running",
+        });
+      }
+    } else if (msg.role === "tool") {
+      const content = typeof msg.content === "string" ? msg.content : "";
+      const status = TOOL_ERROR_RE.test(content) ? ("error" as const) : ("done" as const);
+      const idx = msg.tool_call_id ? toolIndexByCall.get(msg.tool_call_id) : undefined;
+      if (idx !== undefined) {
+        const e = out[idx] as Extract<Entry, { kind: "tool" }>;
+        out[idx] = { ...e, status, result: content, resultPreview: previewResult(content) };
+      } else {
+        out.push({
+          id: id++,
+          kind: "tool",
+          name: msg.name ?? "tool",
+          argsSummary: "",
+          status,
+          result: content,
+          resultPreview: previewResult(content),
+        });
+      }
+    }
+  }
+  return out;
 }
 
 function latestRunningTool(active: Entry[]): (Extract<Entry, { kind: "tool" }>) | undefined {
@@ -206,6 +262,17 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         pendingPermission: null,
       };
     }
+    case "load_transcript":
+      return {
+        ...state,
+        entries: action.entries,
+        active: [],
+        running: false,
+        startedAt: null,
+        pendingPermission: null,
+        usage: { promptTokens: 0, completionTokens: 0 },
+        nextId: action.nextId,
+      };
     case "clear_context":
       return {
         ...state,
@@ -257,6 +324,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/theme", description: "list or switch UI theme" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
+  { name: "/sessions", description: "resume an older session" },
   { name: "/instructions", description: "view/set persistent custom instructions" },
   { name: "/tools", description: "list tools" },
   { name: "/session", description: "show session id and file" },

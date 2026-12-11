@@ -3,7 +3,7 @@ import { Box, useApp, useInput, useStdout } from "ink";
 import type { ModelInfo, Provider } from "../agent/types.js";
 import { saveSelection } from "../config/userConfig.js";
 import type { ProviderStatus } from "../providers/registry.js";
-import type { SessionStore } from "../session.js";
+import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import { TOOLS } from "../tools/registry.js";
 import { InputBox } from "./InputBox.js";
@@ -12,8 +12,9 @@ import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
 import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
+import { SessionPicker } from "./SessionPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
-import { createInitialState, tuiReducer } from "./state.js";
+import { createInitialState, entriesFromMessages, tuiReducer, type Entry } from "./state.js";
 import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
@@ -25,6 +26,7 @@ export interface AppProps {
   buildPrompt: (customInstructions?: string) => string;
   initialCustomInstructions?: string;
   session: SessionStore;
+  initialEntries?: Entry[];
   initialModel: string;
   autoAllow: boolean;
   maxSteps: number;
@@ -32,7 +34,7 @@ export interface AppProps {
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /init /theme [name] /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit
+const HELP = `Commands: /help /init /theme [name] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -59,6 +61,9 @@ export function App(props: AppProps) {
   const [theme, setTheme] = useState(props.initialTheme);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [themeList, setThemeList] = useState<Theme[]>([]);
+  const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
+  const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
+  const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
 
   const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
@@ -67,10 +72,10 @@ export function App(props: AppProps) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!state.running && !pickerOpen && !themePickerOpen) return;
+    if (!state.running && !pickerOpen && !themePickerOpen && !sessionPickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, pickerOpen, themePickerOpen]);
+  }, [state.running, pickerOpen, themePickerOpen, sessionPickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -114,7 +119,7 @@ export function App(props: AppProps) {
     getProvider: () => props.getProvider(providerRef.current),
     cwd: props.cwd,
     getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current),
-    session: props.session,
+    session: activeSession,
     autoAllow: props.autoAllow,
     maxSteps: props.maxSteps,
     maxCostUsd: props.maxCostUsd,
@@ -210,11 +215,15 @@ export function App(props: AppProps) {
             text: TOOLS.map((t) => `${t.name}${t.requiresPermission ? " (permission)" : ""} — ${t.description}`).join("\n"),
           });
           return;
+        case "/sessions":
+          setSessionList(listSessions());
+          setSessionPickerOpen(true);
+          return;
         case "/session":
-          dispatch({ type: "system", text: `${props.session.id}\n${props.session.file}` });
+          dispatch({ type: "system", text: `${activeSession.id}\n${activeSession.file}` });
           return;
         case "/clear":
-          props.session.append({ type: "clear" });
+          activeSession.append({ type: "clear" });
           dispatch({ type: "clear_context" });
           dispatch({ type: "system", text: "(context cleared for next task)" });
           return;
@@ -233,7 +242,7 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen || themePickerOpen) return; // pickers own the keyboard while open
+    if (pickerOpen || themePickerOpen || sessionPickerOpen) return; // pickers own the keyboard while open
     if (key.ctrl && input === "o") {
       setShowFullResults((v) => !v);
       return;
@@ -281,6 +290,29 @@ export function App(props: AppProps) {
           width={width}
         />
       )}
+      {sessionPickerOpen && (
+        <SessionPicker
+          sessions={sessionList}
+          currentSessionId={activeSession.id}
+          onSelect={(info) => {
+            setSessionPickerOpen(false);
+            if (info.id === activeSession.id) return;
+            const store = new SessionStore(info.id);
+            store.ensureMeta(props.cwd);
+            store.touch(props.cwd);
+            setActiveSession(store);
+            const welcome = `BigO · resumed session ${store.id} · ${providerId} · ${model}`;
+            const replay = entriesFromMessages(store.loadMessages(), 2);
+            dispatch({
+              type: "load_transcript",
+              entries: [{ id: 1, kind: "system", text: `${welcome}\n${HELP}` }, ...replay],
+              nextId: 2 + replay.length,
+            });
+          }}
+          onClose={() => setSessionPickerOpen(false)}
+          width={width}
+        />
+      )}
       {pickerOpen && (
         <ModelPicker
           statuses={props.providerStatuses}
@@ -294,9 +326,9 @@ export function App(props: AppProps) {
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen}
+        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen || sessionPickerOpen}
         placeholder={
-          pickerOpen || themePickerOpen
+          pickerOpen || themePickerOpen || sessionPickerOpen
             ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
@@ -327,9 +359,10 @@ function createInitialStateWithWelcome(props: AppProps) {
   const welcome = props.resumed
     ? `BigO · resumed session ${props.session.id} · ${props.initialProviderId} · ${props.initialModel}`
     : `BigO · ${props.initialProviderId} · ${props.initialModel} · session ${props.session.id}`;
+  const replay = (props.initialEntries ?? []).map((e, i) => ({ ...e, id: i + 2 }));
   return {
     ...createInitialState(),
-    entries: [{ id: 1, kind: "system" as const, text: `${welcome}\n${HELP}` }],
-    nextId: 2,
+    entries: [{ id: 1, kind: "system" as const, text: `${welcome}\n${HELP}` }, ...replay],
+    nextId: 2 + replay.length,
   };
 }

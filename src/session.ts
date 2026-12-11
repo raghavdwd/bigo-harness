@@ -3,13 +3,96 @@ import path from "node:path";
 import type { Message } from "./agent/types.js";
 import { resolveHarnessHome } from "./config/env.js";
 
-export function sessionsDir(): string {
-  return path.join(resolveHarnessHome(), "sessions");
+export function sessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveHarnessHome(env), "sessions");
 }
 
 export function newSessionId(): string {
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   return `${ts}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export interface SessionInfo {
+  id: string;
+  file: string;
+  modifiedAt: number;
+  /** Project directory recorded in the session's meta/resume events, if any. */
+  cwd?: string;
+  projectLabel: string;
+  messageCount: number;
+  preview: string;
+}
+
+function parseSessionFile(file: string): { cwd?: string; messageCount: number; preview: string } {
+  let cwd: string | undefined;
+  let messageCount = 0;
+  let preview = "";
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const ev = JSON.parse(line);
+        if (!cwd && (ev.type === "meta" || ev.type === "resume") && typeof ev.cwd === "string") {
+          cwd = ev.cwd;
+        } else if (ev.type === "message") {
+          messageCount++;
+          const m = ev.message as Message;
+          if ((m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim()) {
+            preview = m.content.replace(/\s+/g, " ").trim().slice(0, 140);
+          }
+        } else if (ev.type === "clear") {
+          messageCount = 0;
+          preview = "";
+        }
+      } catch {
+        // skip corrupt lines
+      }
+    }
+  } catch {
+    // unreadable session file: treated as empty
+  }
+  return { cwd, messageCount, preview };
+}
+
+/** All sessions, most recently active first. */
+export function listSessions(env: NodeJS.ProcessEnv = process.env): SessionInfo[] {
+  const dir = sessionsDir(env);
+  let files: string[];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+  } catch {
+    return [];
+  }
+  const infos: SessionInfo[] = [];
+  for (const f of files) {
+    const file = path.join(dir, f);
+    let modifiedAt: number;
+    try {
+      modifiedAt = fs.statSync(file).mtimeMs;
+    } catch {
+      continue;
+    }
+    const parsed = parseSessionFile(file);
+    infos.push({
+      id: f.replace(/\.jsonl$/, ""),
+      file,
+      modifiedAt,
+      cwd: parsed.cwd,
+      projectLabel: parsed.cwd ? path.basename(parsed.cwd) || parsed.cwd : "unknown project",
+      messageCount: parsed.messageCount,
+      preview: parsed.preview || "(no messages yet)",
+    });
+  }
+  return infos.sort((a, b) => b.modifiedAt - a.modifiedAt);
+}
+
+/** Most recently active session recorded for exactly this project directory. */
+export function findLatestSessionForProject(
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): SessionInfo | undefined {
+  const target = path.resolve(cwd);
+  return listSessions(env).find((s) => s.cwd && path.resolve(s.cwd) === target);
 }
 
 /** JSONL session store: one event per line, inspectable with tail/jq. */
@@ -22,9 +105,46 @@ export class SessionStore {
     this.file = path.join(sessionsDir(), `${id}.jsonl`);
   }
 
+  exists(): boolean {
+    return fs.existsSync(this.file);
+  }
+
   append(event: Record<string, unknown>): void {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.appendFileSync(this.file, JSON.stringify(event) + "\n", "utf8");
+    if (!fs.existsSync(this.file)) {
+      const meta = { type: "meta", cwd: process.cwd(), createdAt: new Date().toISOString() };
+      fs.appendFileSync(this.file, `${JSON.stringify(meta)}\n`, "utf8");
+    }
+    fs.appendFileSync(this.file, `${JSON.stringify(event)}\n`, "utf8");
+  }
+
+  private appendRaw(event: Record<string, unknown>): void {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    fs.appendFileSync(this.file, `${JSON.stringify(event)}\n`, "utf8");
+  }
+
+  /** Backfill project metadata on a pre-meta session file being resumed here. */
+  ensureMeta(cwd: string = process.cwd()): void {
+    if (!this.exists()) return;
+    try {
+      for (const line of fs.readFileSync(this.file, "utf8").split("\n")) {
+        try {
+          const ev = JSON.parse(line);
+          if (ev.type === "meta" && typeof ev.cwd === "string") return;
+        } catch {
+          // skip
+        }
+      }
+    } catch {
+      return;
+    }
+    this.appendRaw({ type: "meta", cwd, recovered: true });
+  }
+
+  /** Mark this session as the most recently active one (picker selection). */
+  touch(cwd: string = process.cwd()): void {
+    if (!this.exists()) return;
+    this.appendRaw({ type: "resume", cwd, at: new Date().toISOString() });
   }
 
   appendMessage(message: Message): void {
@@ -47,8 +167,8 @@ export class SessionStore {
     return messages;
   }
 
-  static latestId(): string | undefined {
-    const dir = sessionsDir();
+  static latestId(env: NodeJS.ProcessEnv = process.env): string | undefined {
+    const dir = sessionsDir(env);
     if (!fs.existsSync(dir)) return undefined;
     const files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).sort();
     const last = files[files.length - 1];

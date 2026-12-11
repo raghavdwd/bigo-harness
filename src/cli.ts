@@ -23,7 +23,8 @@ import {
   listProviderStatuses,
   pickDefaultProviderId,
 } from "./providers/registry.js";
-import { SessionStore } from "./session.js";
+import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
+import { entriesFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -48,7 +49,8 @@ Options:
   --timeout <sec>     per-request timeout (default 120)
   --retries <n>       retries on retryable provider errors (default 2)
   --session <id>      use/create this session id
-  --resume            resume the most recent session
+  --resume            resume the most recent session (any project)
+  -c, --continue      resume the most recent session for this project
   --tui               force the Ink TUI (interactive mode)
   --no-tui            use the plain readline REPL instead of the TUI
   -h, --help          show this help
@@ -56,7 +58,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit`;
+REPL commands: /help /init /theme [name] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -76,12 +78,13 @@ interface Args {
   noTui: boolean;
   sessionId?: string;
   resume: boolean;
+  continue: boolean;
   help: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, help: false,
+    print: false, yes: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -90,6 +93,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--print") args.print = true;
     else if (a === "--yes" || a === "-y") args.yes = true;
     else if (a === "--resume") args.resume = true;
+    else if (a === "-c" || a === "--continue") args.continue = true;
     else if (a === "--tui") args.tui = true;
     else if (a === "--no-tui") args.noTui = true;
     else if (a === "--model") args.model = argv[++i];
@@ -172,9 +176,23 @@ async function main(): Promise<void> {
   }
   let currentThemeName = initialTheme.name;
   const permission = createPermissionFn(args.yes);
-  const session = new SessionStore(
-    args.sessionId ?? (args.resume ? SessionStore.latestId() : undefined),
-  );
+  let initialSessionId = args.sessionId;
+  let resumedExisting = false;
+  if (!initialSessionId && args.continue) {
+    const latest = findLatestSessionForProject(cwd);
+    if (!latest) {
+      console.error(`No previous BigO session found for ${cwd}. Start a new one with: bigo`);
+      process.exit(2);
+    }
+    initialSessionId = latest.id;
+    resumedExisting = true;
+  } else if (!initialSessionId && args.resume) {
+    initialSessionId = SessionStore.latestId();
+    resumedExisting = initialSessionId !== undefined;
+  }
+  let session = new SessionStore(initialSessionId);
+  if (resumedExisting || args.sessionId) session.ensureMeta(cwd);
+  const startupHistory = resumedExisting || args.sessionId ? session.loadMessages() : [];
   let savedInstructions = saved.instructions;
   const effectiveCustom = () =>
     joinInstructions(env.instructions, savedInstructions, args.instructions);
@@ -215,12 +233,12 @@ async function main(): Promise<void> {
       console.error(`AGENTS.md already exists at ${getInitFilePath(cwd)} — delete or edit it directly.`);
       process.exit(2);
     }
-    await runTask(buildInitTask(), args.resume || args.sessionId ? session.loadMessages() : []);
+    await runTask(buildInitTask(), startupHistory);
     return;
   }
 
   if (args.task) {
-    await runTask(args.task, args.resume || args.sessionId ? session.loadMessages() : []);
+    await runTask(args.task, startupHistory);
     return;
   }
 
@@ -239,11 +257,12 @@ async function main(): Promise<void> {
         buildPrompt: (custom?: string) => buildSystemPrompt(cwd, { customInstructions: custom }),
         initialCustomInstructions: effectiveCustom(),
         session,
+        initialEntries: entriesFromMessages(startupHistory),
         initialModel: model,
         autoAllow: args.yes,
         maxSteps: args.maxSteps,
         maxCostUsd: args.maxCostUsd,
-        resumed: Boolean(args.resume || args.sessionId),
+        resumed: startupHistory.length > 0,
       }),
       { exitOnCtrlC: false },
     );
@@ -345,8 +364,32 @@ async function main(): Promise<void> {
         for (const t of TOOLS) console.log(`  ${t.name}${t.requiresPermission ? " (permission)" : ""} — ${t.description}`);
         continue;
       }
-      if (line === "/session") {
-        console.log(`${session.id}\n${session.file}`);
+      if (line === "/sessions") {
+        const all = listSessions();
+        if (!all.length) console.log("(no saved sessions yet)");
+        for (const s of all.slice(0, 10)) {
+          console.log(
+            `  ${s.id === session.id ? "✓" : " "} ${new Date(s.modifiedAt).toLocaleString()} · ${s.projectLabel} · ${s.messageCount} msg · ${s.id}\n      ${s.preview}`,
+          );
+        }
+        console.log("Resume one with: /session <id>");
+        continue;
+      }
+      if (line.startsWith("/session")) {
+        const sid = line.split(/\s+/)[1];
+        if (!sid) {
+          console.log(`${session.id}\n${session.file}`);
+        } else {
+          const store = new SessionStore(sid);
+          if (!store.exists()) {
+            console.log(`session not found: ${sid} (try /sessions)`);
+          } else {
+            session = store;
+            session.ensureMeta(cwd);
+            session.touch(cwd);
+            console.log(`resumed session ${sid} (${session.loadMessages().length} messages)`);
+          }
+        }
         continue;
       }
       if (line === "/clear") {
