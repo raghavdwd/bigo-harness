@@ -19,6 +19,7 @@ export const ENV_KEYS = {
   suggestions: "BIGO_SUGGESTIONS",
   learning: "BIGO_LEARNING",
   promptCacheKey: "BIGO_PROMPT_CACHE_KEY",
+  mcp: "BIGO_MCP",
   home: "HOME",
   noColor: "NO_COLOR",
   legacy: {
@@ -35,6 +36,7 @@ export const ENV_KEYS = {
     suggestions: "AI_HARNESS_SUGGESTIONS",
     learning: "AI_HARNESS_LEARNING",
     promptCacheKey: "AI_HARNESS_PROMPT_CACHE_KEY",
+    mcp: "AI_HARNESS_MCP",
   },
 } as const;
 
@@ -82,6 +84,7 @@ export interface AppEnv {
   suggestions?: string;
   learning?: string;
   promptCacheKey?: string;
+  mcp?: string;
   harnessHome?: string;
   home?: string;
   noColor: boolean;
@@ -105,6 +108,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     suggestions: pick(env, ENV_KEYS.suggestions, legacy.suggestions),
     learning: pick(env, ENV_KEYS.learning, legacy.learning),
     promptCacheKey: pick(env, ENV_KEYS.promptCacheKey, legacy.promptCacheKey),
+    mcp: pick(env, ENV_KEYS.mcp, legacy.mcp),
     harnessHome: pick(env, ENV_KEYS.harnessHome, legacy.harnessHome),
     home: env[ENV_KEYS.home] || undefined,
     noColor: env[ENV_KEYS.noColor] !== undefined,

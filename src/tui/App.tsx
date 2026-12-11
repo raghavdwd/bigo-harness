@@ -55,6 +55,7 @@ import {
   tuiReducer,
   type Entry,
 } from "./state.js";
+import { formatMcpServerDetail, formatMcpServers, type McpManager } from "../mcp/manager.js";
 import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
@@ -76,6 +77,7 @@ export interface AppProps {
   suggestionsEnabled?: boolean;
   learningEnabled?: boolean;
   resumed: boolean;
+  mcpManager?: McpManager;
 }
 
 const HELP = `BigO help
@@ -89,7 +91,7 @@ Keyboard shortcuts
   Ctrl+D · Exit an empty prompt
 
 Commands
-  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /rewind <n> · /undo · /clear · /exit
+  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /mcp · /rewind <n> · /undo · /clear · /exit
   Model and settings        /providers · /provider · /model · /permissions · /theme
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
@@ -141,11 +143,15 @@ export function App(props: AppProps) {
   const contentRef = useRef<DOMElement>(null);
   const { height: viewportHeight } = useBoxMetrics(viewportRef);
   const { height: contentHeight } = useBoxMetrics(contentRef);
-  const [skillCommands] = useState(() =>
-    loadSkills(props.cwd)
+  const [skillCommands] = useState(() => [
+    ...loadSkills(props.cwd)
       .filter((s) => s.userInvocable)
       .map((s) => ({ name: `/${s.name}`, description: s.description.slice(0, 80) })),
-  );
+    ...(props.mcpManager?.promptCommands().map((p) => ({
+      name: `/${p.command}`,
+      description: (p.prompt.description ?? `MCP prompt from ${p.server}`).slice(0, 80),
+    })) ?? []),
+  ]);
 
   const [state, dispatch] = useReducer(tuiReducer, undefined, () => ({
     ...createInitialStateWithWelcome(project, props.resumed, props.initialEntries ?? []),
@@ -281,6 +287,23 @@ export function App(props: AppProps) {
       const [cmd, ...rest] = trimmed.split(/\s+/);
       const arg = rest.join(" ");
       if (!SLASH_COMMANDS.some((c) => c.name === cmd)) {
+        const mcpPrompt = props.mcpManager?.promptCommands().find((p) => `/${p.command}` === cmd);
+        if (mcpPrompt && props.mcpManager) {
+          const manager = props.mcpManager;
+          const values = rest;
+          dispatch({ type: "system", text: `Running MCP prompt ${cmd}…` });
+          void (async () => {
+            try {
+              const argDefs = mcpPrompt.prompt.arguments ?? [];
+              const promptArgs = Object.fromEntries(argDefs.map((a, i) => [a.name, values[i] ?? ""]));
+              const text = await manager.getPromptText(mcpPrompt.server, mcpPrompt.prompt.name, promptArgs);
+              await runner.run(text, { displayText: `${cmd}${arg ? ` ${arg}` : ""}` });
+            } catch (err) {
+              dispatch({ type: "system", text: `MCP prompt failed: ${(err as Error).message}` });
+            }
+          })();
+          return;
+        }
         const skill = loadSkills(props.cwd).find((s) => s.name === cmd.slice(1));
         if (skill) {
           if (!skill.userInvocable) {
@@ -584,6 +607,36 @@ export function App(props: AppProps) {
             dispatch({
               type: "system",
               text: `Mouse reporting is ${mouseEnabled ? "on" : "off"} (${props.alternateScreen ? "alternate-screen TUI" : "inline mode — terminal selection already works"}). Toggle with /mouse on|off.`,
+            });
+          }
+          return;
+        }
+        case "/mcp": {
+          const manager = props.mcpManager;
+          if (!manager) {
+            dispatch({ type: "system", text: "MCP is disabled (restart without --no-mcp / BIGO_MCP=off to enable)." });
+            return;
+          }
+          const [sub, target] = arg.split(/\s+/).filter(Boolean);
+          if (!arg) {
+            dispatch({ type: "system", text: formatMcpServers(manager.listServers(), manager.configErrors()) });
+          } else if (sub === "approve" && target) {
+            void manager
+              .approve(target)
+              .then(() => dispatch({ type: "system", text: `MCP server ${target} approved and connected.` }))
+              .catch((err) => dispatch({ type: "system", text: `MCP approve failed: ${(err as Error).message}` }));
+          } else if (sub === "reconnect" && target) {
+            void manager
+              .reconnect(target)
+              .then(() => dispatch({ type: "system", text: `MCP server ${target} reconnected.` }))
+              .catch((err) => dispatch({ type: "system", text: `MCP reconnect failed: ${(err as Error).message}` }));
+          } else {
+            const state = manager.getServer(sub);
+            dispatch({
+              type: "system",
+              text: state
+                ? formatMcpServerDetail(state)
+                : `Unknown MCP server: ${sub}\n${formatMcpServers(manager.listServers(), manager.configErrors())}`,
             });
           }
           return;

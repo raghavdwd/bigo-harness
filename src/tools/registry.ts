@@ -50,6 +50,21 @@ export interface ToolSpec {
 
 export const TOOLS: ToolSpec[] = [readFile, listFiles, glob, grep, writeFile, editFile, bash, webSearch, webFetch, delegate, subagentStatus, askQuestion, skill, scratchpad, todo];
 
+/** Runtime-registered tools (MCP); replaced wholesale on connect/disconnect. */
+let dynamicTools: ToolSpec[] = [];
+
+export function setDynamicTools(tools: ToolSpec[]): void {
+  dynamicTools = tools;
+}
+
+export function getDynamicTools(): ToolSpec[] {
+  return dynamicTools;
+}
+
+function allTools(): ToolSpec[] {
+  return dynamicTools.length ? [...TOOLS, ...dynamicTools] : TOOLS;
+}
+
 /** Tools only the main agent (depth 0) may use. */
 export const MAIN_ONLY_TOOL_NAMES = new Set(["delegate", "subagent_status", "todo"]);
 
@@ -61,11 +76,11 @@ export interface ToolFilter {
 export function getTool(name: string, filter?: ToolFilter): ToolSpec | undefined {
   if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && MAIN_ONLY_TOOL_NAMES.has(name)) return undefined;
   if (filter?.allowedTools && !filter.allowedTools.has(name)) return undefined;
-  return TOOLS.find((t) => t.name === name);
+  return allTools().find((t) => t.name === name);
 }
 
 export function getToolDefinitions(filter?: ToolFilter): ToolDefinition[] {
-  return TOOLS.filter((t) => {
+  return allTools().filter((t) => {
     if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && MAIN_ONLY_TOOL_NAMES.has(t.name)) return false;
     if (filter?.allowedTools && !filter.allowedTools.has(t.name)) return false;
     return true;

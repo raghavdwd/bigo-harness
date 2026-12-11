@@ -117,6 +117,33 @@ The agent can delegate independent side tasks with the `delegate` tool; each sub
 
   Frontmatter fields: `description`, `tools`, `provider`, `model`, `maxSteps`, `background`; the body is the agent’s system prompt. Disable delegation entirely with `--no-subagents`.
 
+## MCP servers
+
+BigO is an MCP host: external tools, resources, and prompts from [Model Context Protocol](https://modelcontextprotocol.io) servers appear as native tools (`mcp__<server>__<tool>`) alongside built-ins.
+
+Config — `~/.bigo/mcp.json` (global, trusted) and/or `.bigo/mcp.json` / `.mcp.json` in the project (Claude Code–style `mcpServers` key, merged by name with project winning; `${VAR}` expansion in args/env/headers; `"disabled": true` skips a server):
+
+```json
+{
+  "mcpServers": {
+    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/files"] },
+    "docs": { "url": "https://mcp.example.com/mcp", "headers": { "X-Api-Key": "${DOCS_KEY}" } }
+  }
+}
+```
+
+- **Transports:** stdio subprocess servers and Streamable HTTP (with `Mcp-Session-Id` handling). Servers connect at startup in parallel (bounded handshake, failures warn-only); crash/timeout handling rejects in-flight calls, and a crashed server's tools unregister until reconnect.
+- **Tools:** every `tools/list` entry becomes a permission-gated tool (preview shows server/tool/args; `plan` denies, `accept-edits` still prompts, `yolo` allows). Subagents don't see MCP tools unless a custom agent definition lists one explicitly. `notifications/tools/list_changed` refreshes tools live.
+- **Resources:** servers with resources also get `mcp__<server>__list_resources` / `read_resource` tools.
+- **Prompts:** server prompts become slash commands — `/mcp__<server>__<prompt> arg1 arg2` (positional args in declaration order) — in the TUI menu and REPL.
+- **Trust:** project-config servers don't auto-start (a cloned repo shouldn't run commands at you). Approve once per command fingerprint with `/mcp approve <name>`; approvals persist in `~/.bigo/mcp-trust.json`. Global servers are trusted.
+- **OAuth (HTTP):** on a 401, BigO follows `resource_metadata` discovery to the token endpoint and obtains tokens via `client_credentials` or a stored `refresh_token` (tokens persist in `~/.bigo/mcp-tokens.json`, 0600, auto-refreshed on expiry/401):
+  ```json
+  { "url": "https://…/mcp", "oauth": { "clientId": "…", "clientSecret": "${SECRET}", "scope": "mcp:tools" } }
+  ```
+  Interactive authorization-code/browser flows aren't supported yet — seed `oauth.refreshToken` (or client credentials) in config.
+- **Commands:** `/mcp` lists servers/status/tool counts, `/mcp <name>` details one server, `/mcp approve|reconnect <name>` manages trust/lifecycle. Disable everything with `--no-mcp` or `BIGO_MCP=off`. Per-request timeouts default to 30s (`"timeoutMs"` per server).
+
 ## Prompting, grounding & token efficiency
 
 Research-backed harness discipline (full report: [reports/Prompt engineering tool calling efficiency.md](<reports/Prompt engineering tool calling efficiency.md>), notes in `research_notes/`):

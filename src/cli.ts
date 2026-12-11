@@ -40,6 +40,7 @@ import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "./rewind.
 import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
 import { createTodoStore, deriveTodos, formatTodos, type TodoStore } from "./todo.js";
 import { SubagentManager } from "./subagents/manager.js";
+import { McpManager, formatMcpServerDetail, formatMcpServers } from "./mcp/manager.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
 import { appendEpisode, loadEpisodes } from "./learning/episodes.js";
 import {
@@ -95,6 +96,7 @@ Options:
   --inline            render TUI inline (terminal scrollback; screen clears on exit)
   --alt-screen        force alternate-screen rendering (default; wheel or PgUp/PgDn to scroll)
   --no-subagents      disable the delegate tool (no subagents)
+  --no-mcp            disable MCP servers (see ~/.bigo/mcp.json)
   --no-suggestions    disable ghost follow-up suggestions in the input box
   --no-learning       disable self-learning (episode log + learned memory)
   --learn-skill       distill a reusable skill from recent episodes, then exit
@@ -107,7 +109,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /rewind [<n>] /undo /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /exit`;
 
 interface Args {
   task?: string;
@@ -130,6 +132,7 @@ interface Args {
   inline: boolean;
   altScreen: boolean;
   noSubagents: boolean;
+  noMcp: boolean;
   noSuggestions: boolean;
   noLearning: boolean;
   learnSkill: boolean;
@@ -145,7 +148,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, noLearning: false, learnSkill: false, learnCurate: false, learnOptimize: false, learnStats: false, learnRollback: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noMcp: false, noSuggestions: false, noLearning: false, learnSkill: false, learnCurate: false, learnOptimize: false, learnStats: false, learnRollback: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -160,6 +163,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--inline") args.inline = true;
     else if (a === "--alt-screen") args.altScreen = true;
     else if (a === "--no-subagents") args.noSubagents = true;
+    else if (a === "--no-mcp") args.noMcp = true;
     else if (a === "--no-suggestions") args.noSuggestions = true;
     else if (a === "--no-learning") args.noLearning = true;
     else if (a === "--learn-skill") args.learnSkill = true;
@@ -415,6 +419,17 @@ async function main(): Promise<void> {
   const effectiveCustom = () =>
     joinInstructions(env.instructions, savedInstructions, args.instructions);
 
+  const mcpEnabled =
+    !args.noMcp && !["0", "false", "no", "off"].includes((env.mcp ?? "").toLowerCase());
+  const mcpManager = mcpEnabled
+    ? new McpManager({ cwd, onLog: (line) => process.stderr.write(`${line}\n`) })
+    : undefined;
+  if (mcpManager) {
+    await mcpManager.start().catch((err) => {
+      process.stderr.write(`[mcp] startup failed: ${(err as Error).message}\n`);
+    });
+  }
+
   let learningEnabled =
     !args.noLearning && !["0", "false", "no"].includes((env.learning ?? "").toLowerCase());
   let reflectionChain: Promise<unknown> = Promise.resolve();
@@ -655,6 +670,7 @@ async function main(): Promise<void> {
       maxSteps: args.maxSteps,
       maxCostUsd: args.maxCostUsd,
       resumed: startupHistory.length > 0,
+      mcpManager,
     });
     const stdin = process.stdin;
     const wasRaw = stdin.isRaw;
@@ -1000,6 +1016,35 @@ async function main(): Promise<void> {
         console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
         continue;
       }
+      if (line === "/mcp" || line.startsWith("/mcp ")) {
+        if (!mcpManager) {
+          console.log("MCP is disabled (restart without --no-mcp / BIGO_MCP=off to enable).");
+          continue;
+        }
+        const arg = line.slice("/mcp".length).trim();
+        const [sub, target] = arg.split(/\s+/).filter(Boolean);
+        try {
+          if (!arg) {
+            console.log(formatMcpServers(mcpManager.listServers(), mcpManager.configErrors()));
+          } else if (sub === "approve" && target) {
+            await mcpManager.approve(target);
+            console.log(`MCP server ${target} approved and connected.`);
+          } else if (sub === "reconnect" && target) {
+            await mcpManager.reconnect(target);
+            console.log(`MCP server ${target} reconnected.`);
+          } else {
+            const state = mcpManager.getServer(sub);
+            console.log(
+              state
+                ? formatMcpServerDetail(state)
+                : `unknown MCP server: ${sub}\n${formatMcpServers(mcpManager.listServers(), mcpManager.configErrors())}`,
+            );
+          }
+        } catch (err) {
+          console.log(`MCP error: ${(err as Error).message}`);
+        }
+        continue;
+      }
       if (line === "/mouse" || line.startsWith("/mouse ")) {
         console.log("Mouse reporting only applies to the alternate-screen TUI. In the REPL your terminal's native selection already works: drag to select, then copy with its shortcut (e.g. Ctrl+Shift+C).");
         continue;
@@ -1070,6 +1115,21 @@ async function main(): Promise<void> {
       }
       if (line.startsWith("/")) {
         const [cmd, ...rest] = line.split(/\s+/);
+        const mcpPrompt = mcpManager?.promptCommands().find((p) => `/${p.command}` === cmd);
+        if (mcpPrompt && mcpManager) {
+          rl.pause();
+          try {
+            const argDefs = mcpPrompt.prompt.arguments ?? [];
+            const promptArgs = Object.fromEntries(argDefs.map((a, i) => [a.name, rest[i] ?? ""]));
+            const text = await mcpManager.getPromptText(mcpPrompt.server, mcpPrompt.prompt.name, promptArgs);
+            await runTask(text);
+          } catch (err) {
+            console.log(`MCP prompt failed: ${(err as Error).message}`);
+          } finally {
+            rl.resume();
+          }
+          continue;
+        }
         const skill = loadSkills(cwd).find((s) => s.name === cmd.slice(1));
         if (skill) {
           if (!skill.userInvocable) {
