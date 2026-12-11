@@ -203,6 +203,14 @@ describe("slash menu + history helpers", () => {
     expect(s2.usage.cachedTokens).toBe(380);
     expect(s2.usage.promptTokens).toBe(1500);
   });
+
+  it("turn_start marks running without adding a user entry (notification wake-up)", () => {
+    const s = tuiReducer(createInitialState(), { type: "turn_start" });
+    expect(s.running).toBe(true);
+    expect(s.startedAt).not.toBeNull();
+    expect(s.active).toHaveLength(0);
+    expect(s.entries).toHaveLength(0);
+  });
 });
 
 describe("abort plumbing", () => {

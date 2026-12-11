@@ -161,11 +161,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const session = opts.recordSession === false ? undefined : opts.session;
   if (opts.images?.length && !session) throw new Error("A saved session is required to send images.");
   const history = opts.history ?? opts.session?.loadContextMessages() ?? [];
-  const userMessage: Message = session?.appendUserMessage(opts.task, opts.images) ?? { role: "user", content: opts.task };
+  // Empty task = notification-driven wake-up turn: context already carries the trigger.
+  const userMessage: Message | undefined = opts.task.trim() || opts.images?.length
+    ? (session?.appendUserMessage(opts.task, opts.images) ?? { role: "user", content: opts.task })
+    : undefined;
   const messages: Message[] = [
     { role: "system", content: opts.systemPrompt },
     ...history.map(limitToolResultForContext),
-    userMessage,
+    ...(userMessage ? [userMessage] : []),
   ];
 
   let usage: Usage = { promptTokens: 0, completionTokens: 0 };

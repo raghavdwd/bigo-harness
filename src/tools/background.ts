@@ -78,6 +78,10 @@ export class BackgroundTaskManager {
     return [...this.execs.values()].some((e) => e.info.status === "running");
   }
 
+  hasNotifications(): boolean {
+    return this.notifications.length > 0;
+  }
+
   drainNotifications(): string[] {
     const out = this.notifications;
     this.notifications = [];

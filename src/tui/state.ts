@@ -82,6 +82,7 @@ export function createInitialState(): TuiState {
 
 export type TuiAction =
   | { type: "submit"; text: string; imageCount?: number }
+  | { type: "turn_start" }
   | { type: "stream_delta"; text: string }
   | { type: "tool_start"; name: string; argsSummary: string }
   | { type: "tool_preview"; preview: string }
@@ -243,6 +244,16 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         suggestionDismissed: false,
       };
     }
+    case "turn_start":
+      // Notification-driven wake-up turn: running state without a user bubble.
+      return {
+        ...state,
+        running: true,
+        startedAt: Date.now(),
+        pendingQuestion: null,
+        suggestion: null,
+        suggestionDismissed: false,
+      };
     case "suggestion_set":
       return state.running || state.suggestionDismissed
         ? state

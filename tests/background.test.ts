@@ -71,7 +71,9 @@ describe("BackgroundTaskManager", () => {
     });
     expect(foregroundPromise).toBeUndefined();
     await manager.waitForAll();
+    expect(manager.hasNotifications()).toBe(true);
     const notes = manager.drainNotifications();
+    expect(manager.hasNotifications()).toBe(false);
     expect(notes[0]).toContain(id);
     expect(notes[0]).toContain("bg-done");
     expect(notes[0]).toContain("exit 0");
@@ -170,5 +172,32 @@ describe("bash tool background support", () => {
     expect(result.messages.some((m) => m.content?.includes("<bash_notification>") && m.content.includes("bg-hello"))).toBe(
       true,
     );
+  });
+
+  it("empty task (notification wake-up) appends no synthetic user message", async () => {
+    const seen: Array<{ role: string; content: string | null }> = [];
+    const provider: Provider = {
+      async stream(_m, messages) {
+        seen.push(...messages.map((m) => ({ role: m.role, content: m.content })));
+        return { content: "woke", toolCalls: [] };
+      },
+    };
+    const result = await runAgent({
+      provider,
+      model: "fake",
+      cwd: dir,
+      task: "",
+      systemPrompt: "s",
+      history: [
+        { role: "user", content: "earlier ask" },
+        { role: "assistant", content: "earlier answer" },
+        { role: "user", content: "<bash_notification>bash-1 done</bash_notification>" },
+      ],
+      permission: async () => false,
+      readFiles: new Set(),
+    });
+    expect(result.text).toBe("woke");
+    expect(seen.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(seen.at(-1)?.content).toContain("<bash_notification>");
   });
 });

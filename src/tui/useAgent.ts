@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { runAgent } from "../agent/loop.js";
 import { priceUsage, type AskQuestionFn, type PermissionFn, type Provider, type Usage } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
@@ -112,7 +112,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     pending.resolve(answer);
   }, []);
 
-  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean; images?: readonly DraftImage[] }) => {
+  const wakeRef = useRef<() => void>(() => {});
+
+  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean; images?: readonly DraftImage[]; fromNotifications?: boolean }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
     if (abortRef.current) return;
     const suggestionGen = ++suggestionGenRef.current;
@@ -123,7 +125,11 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     };
     const controller = new AbortController();
     abortRef.current = controller;
-    o.dispatch({ type: "submit", text: runOpts?.displayText ?? task, imageCount: runOpts?.images?.length });
+    if (task.trim() || runOpts?.displayText || runOpts?.images?.length) {
+      o.dispatch({ type: "submit", text: runOpts?.displayText ?? task, imageCount: runOpts?.images?.length });
+    } else {
+      o.dispatch({ type: "turn_start" });
+    }
 
     const permission: PermissionFn = ({ toolName, args, preview, subagent }) => {
       const argsSummary = summarizeArgs(toolName, args);
@@ -255,7 +261,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       o.dispatch({ type: "turn_done", usage: result.usage, interrupted: result.interrupted });
       // Self-learning: record the episode and (detached, serialized) reflect
       // durable lessons into project memory for future sessions.
-      if (o.learningEnabled && runOpts?.recordSession !== false) {
+      if (o.learningEnabled && runOpts?.recordSession !== false && task.trim()) {
         const turnMessages = result.messages.slice(history.length + 2);
         appendEpisode(
           {
@@ -335,7 +341,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         })();
       }
     } catch (err) {
-      if (o.learningEnabled && runOpts?.recordSession !== false) {
+      if (o.learningEnabled && runOpts?.recordSession !== false && task.trim()) {
         appendEpisode(
           {
             sessionId: o.session.id,
@@ -357,8 +363,23 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       abortRef.current = null;
       resolverRef.current = null;
       questionResolverRef.current = null;
+      // A background task may have finished while this turn was wrapping up:
+      // if we're idle now, wake a turn so the agent sees the notification.
+      queueMicrotask(() => wakeRef.current());
     }
   }, []);
+
+  wakeRef.current = () => {
+    const manager = optsRef.current.backgroundTasks;
+    if (abortRef.current || !manager?.hasNotifications()) return;
+    void run("", { fromNotifications: true });
+  };
+
+  useEffect(() => {
+    const manager = opts.backgroundTasks;
+    if (!manager) return;
+    return manager.subscribe(() => wakeRef.current());
+  }, [opts.backgroundTasks]);
 
   return {
     run,
