@@ -169,6 +169,11 @@ describe("slash menu + history helpers", () => {
   it("formats tokens and cost", () => {
     expect(formatTokens(999)).toBe("999");
     expect(formatTokens(4900)).toBe("4.9k");
+    expect(formatTokens(999_499)).toBe("999k");
+    expect(formatTokens(1_000_000)).toBe("1.0M");
+    expect(formatTokens(1_234_000)).toBe("1.2M");
+    expect(formatTokens(13_779_000)).toBe("14M");
+    expect(formatTokens(11_934_000)).toBe("12M");
     expect(formatCost(undefined)).toBe("$-");
     expect(formatCost(0.0012)).toBe("$0.001200");
   });

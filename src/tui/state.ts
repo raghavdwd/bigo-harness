@@ -572,7 +572,9 @@ export function historyNext(
 export function formatTokens(n: number): string {
   if (n < 1000) return String(n);
   if (n < 10_000) return `${(n / 1000).toFixed(1)}k`;
-  return `${Math.round(n / 1000)}k`;
+  if (n < 999_500) return `${Math.round(n / 1000)}k`;
+  if (n < 9_950_000) return `${(n / 1e6).toFixed(1)}M`;
+  return `${Math.round(n / 1e6)}M`;
 }
 
 /** Whole-percent cache hit rate of prompt tokens; undefined when unreported or no prompt tokens yet. */
