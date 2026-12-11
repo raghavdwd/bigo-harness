@@ -263,7 +263,15 @@ export function App(props: AppProps) {
   const handleSubmit = (raw: string, images: readonly DraftImage[]) => {
     const multiline = raw.includes("\n");
     const trimmed = raw.trim();
-    if ((!trimmed && !images.length) || state.running || state.pendingPermission) return;
+    if ((!trimmed && !images.length) || state.pendingPermission || state.pendingQuestion) return;
+    if (state.running) {
+      // Mid-turn steering: plain text is queued and injected at the agent's
+      // next step boundary; slash commands and attachments wait for idle.
+      if (!trimmed || images.length || trimmed.startsWith("/")) return;
+      runner.queueSteering(trimmed);
+      dispatch({ type: "system", text: `Queued for the agent: ${trimmed}` });
+      return;
+    }
     setScrollTopLine(null);
     setOpenedMatch(null);
 
@@ -846,7 +854,7 @@ export function App(props: AppProps) {
       )}
       <Box display={searchVisible ? "none" : "flex"} flexDirection="column">
         <InputBox
-          disabled={state.running || searchBlocked || searchVisible}
+          disabled={searchBlocked || searchVisible}
           placeholder={
             state.pendingQuestion
               ? "Answer the question above…"
@@ -855,7 +863,7 @@ export function App(props: AppProps) {
                 : state.pendingPermission
                   ? "Waiting for permission…"
                   : state.running
-                    ? "Agent is running… (Ctrl-C to interrupt)"
+                    ? "Agent is running… type to steer it · Ctrl-C to interrupt"
                     : showStartupHints ? "Type a message" : "Type a message, / for commands"
           }
           showStartupHints={showStartupHints}

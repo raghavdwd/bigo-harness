@@ -103,6 +103,8 @@ export interface RunAgentOptions {
   askQuestion?: AskQuestionFn;
   confirmContinuation?: AskQuestionFn;
   signal?: AbortSignal;
+  /** Queued user steering messages typed while this run is in flight; drained at step boundaries (main agent only). */
+  getSteeringMessages?: () => Message[];
   session?: SessionStore;
   /** Absolute per-session scratchpad directory (defaults to the session's, when present). */
   scratchDir?: string;
@@ -225,6 +227,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     if ((opts.agentDepth ?? 0) === 0 && opts.subagentManager) {
       for (const note of opts.subagentManager.drainNotifications()) {
         const m: Message = { role: "user", content: note };
+        messages.push(m);
+        session?.appendMessage(m);
+      }
+    }
+    // Deliver steering messages the user typed while this run was in flight.
+    if ((opts.agentDepth ?? 0) === 0 && opts.getSteeringMessages) {
+      for (const m of opts.getSteeringMessages()) {
         messages.push(m);
         session?.appendMessage(m);
       }
@@ -464,6 +473,7 @@ async function executeToolCall(
               getProvider: opts.getProvider ?? (() => opts.provider),
               permission: opts.permission,
               permissionMode: opts.permissionMode ?? DEFAULT_PERMISSION_MODE,
+              askQuestion: opts.askQuestion,
               memorySnapshot: opts.memorySnapshot,
               scratchDir,
               checkpoints,

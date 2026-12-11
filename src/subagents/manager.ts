@@ -1,5 +1,5 @@
 import { runAgent } from "../agent/loop.js";
-import type { Message, PermissionFn, Provider, Usage } from "../agent/types.js";
+import type { AskQuestionFn, Message, PermissionFn, Provider, Usage } from "../agent/types.js";
 import { buildSystemPrompt } from "../prompt.js";
 import { loadActivePromptAddendum } from "../learning/prompts.js";
 import type { PermissionMode } from "../permissions.js";
@@ -48,6 +48,7 @@ export interface SpawnContext {
   getProvider: (providerId: string) => Provider;
   permission: PermissionFn;
   permissionMode: PermissionMode;
+  askQuestion?: AskQuestionFn;
   memorySnapshot?: string;
   scratchDir?: string;
   signal?: AbortSignal;
@@ -62,6 +63,35 @@ interface TaskRecord {
   controller: AbortController;
   promise: Promise<SubagentTaskInfo>;
   messages?: Message[];
+  toolCalls: number;
+  activities: string[];
+  partialText: string;
+}
+
+export interface SubagentTaskSnapshot extends SubagentTaskInfo {
+  toolCalls: number;
+  recentActivities: string[];
+  partialText: string;
+}
+
+/** Human-readable mid-flight progress report for one subagent task. */
+export function formatTaskStatus(snap: SubagentTaskSnapshot): string {
+  const elapsed = Math.max(0, Math.round(((snap.endedAt ?? Date.now()) - snap.startedAt) / 1000));
+  const lines = [
+    `${snap.id} (${snap.type}) · ${snap.status} · ${snap.background ? "background" : "foreground"} · ${elapsed}s`,
+    `Task: ${snap.description}`,
+    `Tool calls so far: ${snap.toolCalls}`,
+  ];
+  if (snap.recentActivities.length) {
+    lines.push("Recent activity:");
+    for (const a of snap.recentActivities.slice(-5)) lines.push(`- ${a}`);
+  }
+  if (snap.status === "running" && snap.partialText.trim()) {
+    lines.push(`Latest output: ${truncate(snap.partialText.trim().slice(-300), 300)}`);
+  }
+  if (snap.result) lines.push(`Result: ${truncate(snap.result, 500)}`);
+  if (snap.error) lines.push(`Error: ${snap.error}`);
+  return lines.join("\n");
 }
 
 const DEFAULT_TASK_TIMEOUT_MS = 300_000;
@@ -91,6 +121,26 @@ export class SubagentManager {
   listTasks(): SubagentTaskInfo[] {
     return [...this.tasks.values()]
       .map((r) => ({ ...r.info }))
+      .sort((a, b) => b.startedAt - a.startedAt);
+  }
+
+  private snapshot(record: TaskRecord): SubagentTaskSnapshot {
+    return {
+      ...record.info,
+      toolCalls: record.toolCalls,
+      recentActivities: [...record.activities],
+      partialText: record.partialText,
+    };
+  }
+
+  getTaskStatus(id: string): SubagentTaskSnapshot | undefined {
+    const record = this.tasks.get(id);
+    return record ? this.snapshot(record) : undefined;
+  }
+
+  listTaskStatuses(): SubagentTaskSnapshot[] {
+    return [...this.tasks.values()]
+      .map((r) => this.snapshot(r))
       .sort((a, b) => b.startedAt - a.startedAt);
   }
 
@@ -173,6 +223,9 @@ export class SubagentManager {
       info,
       controller,
       promise: Promise.resolve(info),
+      toolCalls: 0,
+      activities: [],
+      partialText: "",
     };
     this.tasks.set(id, record);
     record.promise = this.execute(record, def, prompt, effectiveTools, withheld.length > 0, parent);
@@ -269,8 +322,26 @@ export class SubagentManager {
         signal: controller.signal,
         onToolCall: (name, args) => {
           info.activity = activityFor(name, args);
+          record.toolCalls++;
+          record.activities.push(info.activity);
+          if (record.activities.length > 10) record.activities.shift();
           parent.onSubagentEvent?.({ type: "progress", task: { ...info }, activity: info.activity });
         },
+        onText: (delta) => {
+          record.partialText = (record.partialText + delta).slice(-2000);
+        },
+        // Foreground children ask the user (same Yes/No picker as the main
+        // agent) before stopping at the step limit; background ones stop and
+        // report partial results instead of interrupting.
+        confirmContinuation:
+          !withheldNote && parent.askQuestion
+            ? async () =>
+                parent.askQuestion!({
+                  question: `Subagent ${def.id} (${info.id}) reached its ${def.maxSteps}-step limit and is still working. Continue?`,
+                  options: ["No", "Yes"],
+                  optionsOnly: true,
+                })
+            : undefined,
         allowedTools: new Set(effectiveTools),
         agentDepth: 1,
         subagentManager: this,

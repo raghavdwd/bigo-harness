@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
 import { SubagentManager, type SpawnContext } from "../src/subagents/manager.js";
+import { subagentStatus } from "../src/tools/subagentStatus.js";
+import { getToolDefinitions } from "../src/tools/registry.js";
 import { getSubagentDefs, parseSubagentFile } from "../src/subagents/registry.js";
 import { createInitialState, tuiReducer } from "../src/tui/state.js";
 
@@ -240,6 +242,127 @@ describe("loop integration", () => {
       (m) => m.role === "tool" && m.name === "delegate",
     );
     expect(delegateResult?.content).toContain("Background subagent");
+  });
+});
+
+describe("subagent step limits, status, and steering", () => {
+  const toolcallProvider = (counter: { n: number }) =>
+    new RoutingProvider((req) => {
+      if (!isChildCall(req)) throw new Error("unexpected parent call");
+      counter.n++;
+      return {
+        content: "",
+        toolCalls: [
+          {
+            id: `c${counter.n}`,
+            type: "function" as const,
+            function: {
+              name: "read_file",
+              arguments: JSON.stringify({ path: `f${counter.n}.txt` }),
+            },
+          },
+        ],
+      };
+    });
+
+  it("foreground subagent asks Yes/No at the step limit and continues on Yes", async () => {
+    const counter = { n: 0 };
+    const provider = toolcallProvider(counter);
+    const answers = ["Yes", "No"];
+    const questions: string[] = [];
+    const askQuestion = async (req: { question: string }) => {
+      questions.push(req.question);
+      return answers.shift() ?? "No";
+    };
+    const def = { ...manager.getDefs().find((d) => d.id === "general")!, maxSteps: 2 };
+    const info = await manager.runForeground(def, "keep reading", "loop forever", makeParent(provider, { askQuestion }));
+    expect(questions).toHaveLength(2);
+    expect(questions[0]).toContain("general");
+    expect(questions[0]).toContain("step limit");
+    expect(counter.n).toBeGreaterThan(2);
+    expect(info.result).toContain("max steps");
+  });
+
+  it("background subagent stops at the step limit without asking", async () => {
+    const counter = { n: 0 };
+    const provider = toolcallProvider(counter);
+    let asked = 0;
+    const askQuestion = async () => {
+      asked++;
+      return "Yes";
+    };
+    const def = { ...manager.getDefs().find((d) => d.id === "general")!, maxSteps: 2 };
+    manager.spawnBackground(def, "keep reading", "loop forever", makeParent(provider, { askQuestion }));
+    const info = await manager.waitForTask("general-1");
+    expect(asked).toBe(0);
+    expect(info.result).toContain("max steps");
+    expect(manager.getTaskStatus("general-1")?.toolCalls).toBeGreaterThan(0);
+  });
+
+  it("subagent_status reports progress and is main-agent only", async () => {
+    const provider = new RoutingProvider((req) =>
+      isChildCall(req) ? { content: "child done", toolCalls: [] } : { content: "", toolCalls: [] },
+    );
+    const parent = makeParent(provider);
+    const def = manager.getDefs().find((d) => d.id === "general")!;
+    await manager.runForeground(def, "quick job", "quick job", parent);
+
+    const ctx = { cwd: dir, subagents: { manager, parent } };
+    const text = await subagentStatus.execute({ task_id: "general-1" }, ctx);
+    expect(text).toContain("general-1");
+    expect(text).toContain("done");
+    expect(text).toContain("child done");
+    await expect(subagentStatus.execute({ task_id: "nope-9" }, ctx)).rejects.toThrow(/Unknown subagent task/);
+    await expect(subagentStatus.execute({}, { cwd: dir })).rejects.toThrow(/main agent/);
+
+    const depth1 = getToolDefinitions({ agentDepth: 1 }).map((t) => t.function.name);
+    expect(depth1).not.toContain("delegate");
+    expect(depth1).not.toContain("subagent_status");
+    const depth0 = getToolDefinitions({ agentDepth: 0 }).map((t) => t.function.name);
+    expect(depth0).toContain("subagent_status");
+  });
+
+  it("loop injects steering messages typed mid-turn at the next step", async () => {
+    fs.writeFileSync(path.join(dir, "seed.txt"), "seed");
+    let calls = 0;
+    let drained = false;
+    const provider: Provider = {
+      async stream(_m, messages) {
+        calls++;
+        if (calls === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "c1",
+                type: "function" as const,
+                function: { name: "read_file", arguments: JSON.stringify({ path: "seed.txt" }) },
+              },
+            ],
+          };
+        }
+        const steered = messages.some(
+          (m) => m.role === "user" && typeof m.content === "string" && m.content.includes("STEER-ME"),
+        );
+        return { content: steered ? "steered ok" : "missed", toolCalls: [] };
+      },
+    };
+    const result = await runAgent({
+      provider,
+      model: "fake",
+      cwd: dir,
+      task: "start",
+      systemPrompt: "s",
+      permission: async () => false,
+      readFiles: new Set(),
+      getSteeringMessages: () => {
+        if (drained) return [];
+        drained = true;
+        return [{ role: "user", content: "STEER-ME: focus on auth" }];
+      },
+    });
+    expect(result.text).toBe("steered ok");
+    expect(result.messages.some((m) => m.content?.includes("STEER-ME"))).toBe(true);
   });
 });
 

@@ -47,6 +47,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   const readFilesRef = useRef(new Set<string>());
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
+  const steeringQueueRef = useRef<string[]>([]);
+
+  const drainSteering = useCallback(
+    () => steeringQueueRef.current.splice(0).map((text) => ({ role: "user" as const, content: text })),
+    [],
+  );
   const reflectionChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const managerRef = useRef<SubagentManager | null>(null);
   const optsRef = useRef(opts);
@@ -59,6 +65,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   const abort = useCallback(() => {
     suggestionGenRef.current++;
+    steeringQueueRef.current.length = 0;
     abortRef.current?.abort();
     managerRef.current?.cancelAll();
   }, []);
@@ -152,6 +159,11 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         o.session.appendMessage(m);
         history.push(m);
       }
+      // Steering typed just as the previous turn ended joins this run's context.
+      for (const m of drainSteering()) {
+        o.session.appendMessage(m);
+        history.push(m);
+      }
       const pricing = await provider.getPricing?.(model).catch(() => undefined);
       const result = await runAgent({
         provider,
@@ -168,6 +180,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         permission,
         askQuestion,
         confirmContinuation: askQuestion,
+        getSteeringMessages: drainSteering,
         readFiles: readFilesRef.current,
         signal: controller.signal,
         session: o.session,
@@ -322,6 +335,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   return {
     run,
     abort,
+    queueSteering: (text: string) => {
+      steeringQueueRef.current.push(text);
+    },
     resolvePermission,
     resolveQuestion,
     cancelSubagent: (id: string) => managerRef.current?.cancel(id) ?? false,

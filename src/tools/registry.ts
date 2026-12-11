@@ -7,6 +7,7 @@ import { bash } from "./bash.js";
 import { delegate } from "./delegate.js";
 import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
 import { scratchpad } from "./scratchpad.js";
+import { subagentStatus } from "./subagentStatus.js";
 import { skill } from "./skill.js";
 import { webSearch } from "./web.js";
 
@@ -44,7 +45,10 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, askQuestion, skill, scratchpad];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, subagentStatus, askQuestion, skill, scratchpad];
+
+/** Tools only the main agent (depth 0) may use. */
+export const MAIN_ONLY_TOOL_NAMES = new Set(["delegate", "subagent_status"]);
 
 export interface ToolFilter {
   allowedTools?: ReadonlySet<string>;
@@ -52,14 +56,14 @@ export interface ToolFilter {
 }
 
 export function getTool(name: string, filter?: ToolFilter): ToolSpec | undefined {
-  if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && name === "delegate") return undefined;
+  if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && MAIN_ONLY_TOOL_NAMES.has(name)) return undefined;
   if (filter?.allowedTools && !filter.allowedTools.has(name)) return undefined;
   return TOOLS.find((t) => t.name === name);
 }
 
 export function getToolDefinitions(filter?: ToolFilter): ToolDefinition[] {
   return TOOLS.filter((t) => {
-    if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && t.name === "delegate") return false;
+    if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && MAIN_ONLY_TOOL_NAMES.has(t.name)) return false;
     if (filter?.allowedTools && !filter.allowedTools.has(t.name)) return false;
     return true;
   }).map((t) => ({
