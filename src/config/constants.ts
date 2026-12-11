@@ -38,6 +38,12 @@ export const MAX_WALK_DEPTH = 6;
 export const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", SESSION_DIR_NAME]);
 
 export const MAX_DIFF_CELLS = 250_000;
+
+// File checkpoints (shadow copies taken before mutating tools, restored by /rewind)
+export const CHECKPOINT_MAX_FILE_BYTES = 2_000_000;
+export const CHECKPOINT_MAX_FILES_PER_TURN = 200;
+export const CHECKPOINT_MAX_TOTAL_BYTES = 20_000_000;
+export const CHECKPOINT_BASH_MAX_FILES = 500;
 export const DIFF_PREVIEW_LINES = 40;
 
 export const MAX_INSTRUCTIONS_CHARS = 4_000;

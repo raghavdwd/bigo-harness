@@ -65,6 +65,12 @@ and system prompt, then either runs one task, a readline REPL, or the Ink TUI
 - `src/session.ts` — JSONL session store (append-only; context compaction writes
   checkpoints, full text stays on disk). State lives under `$BIGO_HOME` or
   `~/.bigo` (`config.json`, `sessions/`, `credentials.json` 0600, project memory).
+- `src/checkpoint.ts` + `src/rewind.ts` — per-turn file checkpoints: before the
+  first mutating tool of a turn (after permission; subagents capture into the
+  parent turn via the loop callback) shadow-copies`write_file`/`edit_file`
+  targets (bash: bounded tree snapshot) to `sessions/<id>/checkpoints/`.
+  `/rewind` lists, `/rewind <n>` / `/undo` restore files + truncate context
+  (append-only `rewind` session event) and prune later checkpoints.
 - `src/prompt.ts` — system prompt assembly + `AGENTS.md` discovery (global
   `~/.agents/AGENTS.md` and `$BIGO_HOME/AGENTS.md`, then git-root → cwd, deduped
   by realpath). `src/init.ts` builds the task behind `--init` / `/init`.

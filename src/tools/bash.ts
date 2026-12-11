@@ -30,6 +30,8 @@ export const bash: ToolSpec = {
   },
   schema: bashSchema,
   requiresPermission: true,
+  // Empty marker list: the loop treats bash specially (bounded tree snapshot).
+  checkpointPaths: () => [],
   preview(raw) {
     return `$ ${bashSchema.parse(raw).command}`;
   },

@@ -51,6 +51,9 @@ export interface SpawnContext {
   memorySnapshot?: string;
   scratchDir?: string;
   signal?: AbortSignal;
+  /** Captures a child's mutation targets into the parent turn's file checkpoint. */
+  captureForCheckpoint?: (toolName: string, validated: unknown, cwd: string) => void;
+  checkpoints?: import("../checkpoint.js").CheckpointStore;
   onSubagentEvent?: (event: SubagentEvent) => void;
 }
 
@@ -260,6 +263,8 @@ export class SubagentManager {
         maxSteps: def.maxSteps,
         pricing,
         permission,
+        checkpoints: parent.checkpoints,
+        captureForCheckpoint: parent.captureForCheckpoint,
         readFiles: new Set<string>(),
         signal: controller.signal,
         onToolCall: (name, args) => {
