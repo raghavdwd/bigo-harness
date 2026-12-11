@@ -14,7 +14,7 @@ import {
   parseThemeObject,
 } from "../src/tui/themes.js";
 import { filterThemes, ThemePicker } from "../src/tui/ThemePicker.js";
-import { EntryView } from "../src/tui/Transcript.js";
+import { EntryView, latestExpandableId, TranscriptViewport } from "../src/tui/Transcript.js";
 import { InputBox } from "../src/tui/InputBox.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 
@@ -156,10 +156,34 @@ describe("tool result expansion", () => {
 
   it("hides the result by default with a ctrl+o hint", () => {
     const out = renderStripped(
-      createElement(EntryView, { spinner: "⠋", width: 80, entry }),
+      createElement(EntryView, { spinner: "⠋", width: 80, entry, showExpandHint: true }),
     );
     expect(out).not.toContain("FULLRESULTXYZ");
     expect(out).toContain("ctrl+o to see full result");
+  });
+
+  it("shows no hint line unless this is the latest completed tool call", () => {
+    const out = renderStripped(createElement(EntryView, { spinner: "⠋", width: 80, entry }));
+    expect(out).not.toContain("FULLRESULTXYZ");
+    expect(out).not.toContain("ctrl+o to see full result");
+
+    const first = { ...entry, id: 1 };
+    const second = { ...entry, id: 2 };
+    const running = { ...entry, id: 3, status: "running" as const };
+    // Active entries win over static ones; a running last entry doesn't steal the hint.
+    expect(latestExpandableId([first], [second, running])).toBe(2);
+    expect(latestExpandableId([], [])).toBeUndefined();
+
+    const frame = renderStripped(
+      createElement(TranscriptViewport, {
+        entries: [],
+        active: [first, second],
+        spinner: "⠋",
+        width: 80,
+        offset: 0,
+      }),
+    );
+    expect(frame.split("ctrl+o to see full result")).toHaveLength(2);
   });
 
   it("shows the full result when expanded", () => {

@@ -45,10 +45,12 @@ function ToolCard({
   entry,
   spinner,
   expanded,
+  showExpandHint = false,
 }: {
   entry: Extract<Entry, { kind: "tool" }>;
   spinner: string;
   expanded: boolean;
+  showExpandHint?: boolean;
 }) {
   const theme = useTheme();
   const c = theme.colors;
@@ -76,11 +78,11 @@ function ToolCard({
               </Text>
             ))}
           </Box>
-        ) : (
+        ) : showExpandHint ? (
           <Text color={entry.status === "error" ? c.error : c.muted}>
             {"  "}ctrl+o to see full result
           </Text>
-        ))}
+        ) : null)}
     </Box>
   );
 }
@@ -89,10 +91,12 @@ function SubagentCard({
   entry,
   spinner,
   expanded,
+  showExpandHint = false,
 }: {
   entry: Extract<Entry, { kind: "subagent" }>;
   spinner: string;
   expanded: boolean;
+  showExpandHint?: boolean;
 }) {
   const theme = useTheme();
   const c = theme.colors;
@@ -122,11 +126,11 @@ function SubagentCard({
               </Text>
             ))}
           </Box>
-        ) : (
+        ) : showExpandHint ? (
           <Text color={entry.status === "error" ? c.error : c.muted}>
             {"  "}ctrl+o to see full result
           </Text>
-        ))}
+        ) : null)}
     </Box>
   );
 }
@@ -159,16 +163,34 @@ function SystemEntry({ text }: { text: string }) {
   );
 }
 
+/** Completed tool/subagent entry whose result Ctrl+O can expand. */
+export function isExpandableEntry(entry: Entry): boolean {
+  return (
+    (entry.kind === "tool" || entry.kind === "subagent") &&
+    entry.status !== "running" &&
+    Boolean(entry.result ?? entry.resultPreview)
+  );
+}
+
+/** Id of the most recent expandable entry — the only one that shows the Ctrl+O hint. */
+export function latestExpandableId(entries: Entry[], active: Entry[]): number | undefined {
+  for (let i = active.length - 1; i >= 0; i--) if (isExpandableEntry(active[i])) return active[i].id;
+  for (let i = entries.length - 1; i >= 0; i--) if (isExpandableEntry(entries[i])) return entries[i].id;
+  return undefined;
+}
+
 export function EntryView({
   entry,
   spinner,
   width = 80,
   showFullResults = false,
+  showExpandHint = false,
 }: {
   entry: Entry;
   spinner: string;
   width?: number;
   showFullResults?: boolean;
+  showExpandHint?: boolean;
 }) {
   const theme: Theme = useTheme();
   const c = theme.colors;
@@ -207,7 +229,7 @@ export function EntryView({
     case "subagent":
       return (
         <Box marginTop={1}>
-          <SubagentCard entry={entry} spinner={spinner} expanded={showFullResults} />
+          <SubagentCard entry={entry} spinner={spinner} expanded={showFullResults} showExpandHint={showExpandHint} />
         </Box>
       );
     case "user":
@@ -236,7 +258,7 @@ export function EntryView({
     case "tool":
       return (
         <Box marginTop={1}>
-          <ToolCard entry={entry} spinner={spinner} expanded={showFullResults} />
+          <ToolCard entry={entry} spinner={spinner} expanded={showFullResults} showExpandHint={showExpandHint} />
         </Box>
       );
     case "system":
@@ -392,6 +414,7 @@ export function TranscriptViewport({
   focusedEntryId?: number;
   focusedEntryRef?: Ref<DOMElement>;
 }) {
+  const hintEntryId = latestExpandableId(entries, active);
   return (
     <Box ref={viewportRef} flexDirection="column" width={width} overflowY="hidden" contentOffsetY={offset}>
       <Box ref={contentRef} flexDirection="column" flexShrink={0}>
@@ -404,6 +427,7 @@ export function TranscriptViewport({
               spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
               width={width}
               showFullResults={showFullResults || focused}
+              showExpandHint={entry.id === hintEntryId}
             />
           );
           return focused ? (
@@ -441,17 +465,18 @@ export function Transcript({
     firstKept = i;
   }
   const visibleActive = active.slice(firstKept);
+  const hintEntryId = latestExpandableId(entries, active);
 
   return (
     <Box flexDirection="column" width={width}>
       <Static items={entries}>
         {(entry: Entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
+          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} showExpandHint={entry.id === hintEntryId} />
         )}
       </Static>
       <Box flexDirection="column">
         {visibleActive.map((entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
+          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} showExpandHint={entry.id === hintEntryId} />
         ))}
       </Box>
     </Box>
