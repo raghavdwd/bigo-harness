@@ -25,6 +25,7 @@ import { ApiKeyPrompt } from "./ApiKeyPrompt.js";
 import { InputBox } from "./InputBox.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
+import { TodoPanel } from "./TodoPanel.js";
 import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionsPicker } from "./PermissionsPicker.js";
@@ -869,6 +870,7 @@ export function App(props: AppProps) {
         />
       )}
       <Box display={searchVisible ? "none" : "flex"} flexDirection="column">
+        <TodoPanel store={runner.todos} width={width} />
         <InputBox
           disabled={searchBlocked || searchVisible}
           placeholder={

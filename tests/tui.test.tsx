@@ -15,6 +15,7 @@ import { findTranscriptMatches, locateTranscriptMatch } from "../src/tui/Transcr
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
 import { createMouseWheelReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
+import { TodoPanel, todoProgress } from "../src/tui/TodoPanel.js";
 import { getTheme } from "../src/tui/themes.js";
 import {
   addToHistory,
@@ -555,6 +556,32 @@ describe("component smoke renders", () => {
     expect(frame).toContain("Thinking… 3s");
     expect(frame).toContain("openrouter/free");
     expect(frame).toContain("ask");
+  });
+
+  it("renders the todo panel with progress and active items", async () => {
+    const store = {
+      nextId: 9,
+      items: [
+        { id: 1, text: "Explore codebase", status: "completed" as const },
+        { id: 2, text: "Implement feature", status: "in_progress" as const },
+        { id: 3, text: "Run tests", status: "pending" as const },
+        { id: 4, text: "Dropped idea", status: "cancelled" as const },
+      ],
+    };
+    expect(todoProgress(store)).toEqual({ done: 1, live: 3 });
+    const frame = await renderFrame(createElement(TodoPanel, { store, width: 80 }));
+    expect(frame).toContain("☑ 1/3");
+    expect(frame).toContain("▸ ▶ Implement feature");
+    expect(frame).toContain("○ Run tests");
+    expect(frame).not.toContain("Explore codebase");
+    expect(frame).not.toContain("Dropped idea");
+  });
+
+  it("renders nothing when the todo list is empty", async () => {
+    const frame = await renderFrame(
+      createElement(TodoPanel, { store: { items: [], nextId: 1 }, width: 80 }),
+    );
+    expect(frame).not.toContain("☑");
   });
 
   it("renders cache percent, cached tokens, write tokens and cost in the status bar", async () => {

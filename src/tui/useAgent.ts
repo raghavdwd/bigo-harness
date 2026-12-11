@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { runAgent } from "../agent/loop.js";
 import { priceUsage, type AskQuestionFn, type PermissionFn, type Provider, type Usage } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
@@ -48,13 +48,18 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   const readFilesRef = useRef(new Set<string>());
   const todosRef = useRef<TodoStore>(createTodoStore());
   const todosSessionRef = useRef<string | null>(null);
+  const [todoVersion, setTodoVersion] = useState(0);
+  const bumpTodos = useCallback((store: TodoStore) => {
+    todosRef.current = store;
+    setTodoVersion((v) => v + 1);
+  }, []);
   const syncTodos = useCallback((session: SessionStore) => {
     todosSessionRef.current = session.id;
-    todosRef.current = deriveTodos(session.loadContextMessages());
-  }, []);
+    bumpTodos(deriveTodos(session.loadContextMessages()));
+  }, [bumpTodos]);
   const resetTodos = useCallback(() => {
-    todosRef.current = createTodoStore();
-  }, []);
+    bumpTodos(createTodoStore());
+  }, [bumpTodos]);
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
   const steeringQueueRef = useRef<string[]>([]);
@@ -165,6 +170,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       // delivered into this run's context (and persisted to the session).
       const history = o.session.loadContextMessages();
       if (todosSessionRef.current !== o.session.id) syncTodos(o.session);
+      void todoVersion;
       for (const note of manager.drainNotifications()) {
         const m = { role: "user" as const, content: note };
         o.session.appendMessage(m);
@@ -228,6 +234,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         },
         onToolResult: (name, resultText, isError) => {
           if (name === "delegate" || name === "ask_question") return;
+          if (name === "todo" && !isError) bumpTodos(todosRef.current);
           o.dispatch({ type: "tool_result", name, result: resultText, isError });
         },
       });
@@ -357,6 +364,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     listSubagents: () => managerRef.current?.listTasks() ?? [],
     syncTodos,
     resetTodos,
+    todos: todosRef.current,
     getTodos: () => todosRef.current,
   };
 }
