@@ -142,14 +142,16 @@ export class OpenRouterProvider implements Provider {
     messages: Message[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const models = [model, ...(this.fallbackModel && this.fallbackModel !== model ? [this.fallbackModel] : [])];
     let lastErr: unknown;
     for (const m of models) {
       try {
-        return await this.streamWithRetries(m, messages, tools, onText);
+        return await this.streamWithRetries(m, messages, tools, onText, signal);
       } catch (err) {
         lastErr = err;
+        if (signal?.aborted) throw err;
         // If output already reached the user, retrying/falling back would duplicate it.
         if (err instanceof ProviderError && err.emitted) throw err;
       }
@@ -162,10 +164,11 @@ export class OpenRouterProvider implements Provider {
     messages: Message[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.streamOnce(model, messages, tools, onText);
+        return await this.streamOnce(model, messages, tools, onText, signal);
       } catch (err) {
         const pErr =
           err instanceof ProviderError
@@ -182,8 +185,12 @@ export class OpenRouterProvider implements Provider {
     messages: Message[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
+    if (signal?.aborted) throw new ProviderError("Request aborted by user");
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let emitted = false;
     const emit = (d: string) => {
@@ -242,6 +249,9 @@ export class OpenRouterProvider implements Provider {
         if (emitted && !err.emitted) throw new ProviderError(err.message, err.status, err.retryable, true);
         throw err;
       }
+      if (signal?.aborted) {
+        throw new ProviderError("Request aborted by user", undefined, false, emitted);
+      }
       const timedOut = controller.signal.aborted;
       throw new ProviderError(
         timedOut ? `OpenRouter request timed out after ${this.timeoutMs}ms` : (err as Error).message,
@@ -251,6 +261,7 @@ export class OpenRouterProvider implements Provider {
       );
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onExternalAbort);
     }
   }
 }

@@ -12,9 +12,22 @@ export OPENROUTER_API_KEY=sk-or-...        # https://openrouter.ai/keys
 export AI_HARNESS_MODEL=openai/gpt-4o-mini # optional, this is the default
 
 npm start -- "explore this repo and tell me how the tests are laid out"
-npm start                                  # interactive REPL (/help, /exit)
+npm start                                  # interactive TUI (Claude Code-style)
+npm start -- --no-tui                      # plain readline REPL instead
 npm test                                   # no API key needed
 ```
+
+## TUI (v3)
+
+In a terminal, interactive mode opens an Ink TUI inspired by Claude Code:
+
+- **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it.
+- **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
+- **Status bar** — spinner + elapsed while running, model, cumulative tokens/cost, permission mode.
+- **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
+- **Interrupt** — Ctrl-C cancels the current run (provider request abort + running shell commands are killed via a threaded `AbortSignal`); Ctrl-C again / Ctrl-D exits when idle.
+
+Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; one-shot and `--print` modes are unchanged. `--tui` forces the TUI, `--no-tui` forces the REPL.
 
 ## How it works
 
@@ -75,6 +88,7 @@ ai-harness --print "<task>"     stdout = model's text only (tools → stderr)
   --fallback-model <id>         fallback if the primary model fails
   --timeout <sec> / --retries <n>  per-request deadline / retry count
   --session <id> / --resume     session selection
+  --tui / --no-tui              force TUI / force readline REPL (interactive)
 ```
 
 REPL commands: `/help`, `/model [id]`, `/tools`, `/session`, `/clear`, `/exit`.
@@ -92,6 +106,12 @@ src/tools/files.ts      read/list/grep/write/edit
 src/tools/bash.ts       shell tool (timeout, secret-stripped env)
 src/tools/paths.ts      path confinement + walking
 src/tools/diff.ts       unified-diff preview generation
+src/tui/App.tsx         Ink root: layout, global keys, slash commands
+src/tui/state.ts        pure TUI reducer, slash filter, history (unit-tested)
+src/tui/useAgent.ts     bridges loop callbacks + keypress permissions to state
+src/tui/Transcript.tsx  transcript, tool cards, diff rendering
+src/tui/InputBox.tsx    pinned input box, slash menu, history
+src/tui/StatusBar.tsx   spinner + model/tokens/cost/mode bar
 src/permissions.ts      prompt/auto-allow policy
 src/session.ts          JSONL session store
 src/prompt.ts           system-prompt assembly
@@ -104,8 +124,8 @@ The loop depends only on the small `Provider` interface (`types.ts`), which is w
 
 ```bash
 npm test            # vitest: path safety (incl. symlink escape), file tools,
-                    # SSE assembly, session store, and the full agent loop
-                    # driven by a scripted fake provider in a temp dir
+                    # SSE assembly, session store, the full agent loop with a
+                    # scripted fake provider, and TUI reducer/component tests
 npm run typecheck
 ```
 
@@ -116,10 +136,11 @@ npm run typecheck
 - **Why `rg` with a JS fallback?** Speed on big repos when `rg` exists; deterministic pure-JS walker in CI/minimal environments. `rg` is invoked via `execFile` (no shell), and its exit-1 (no matches) vs exit-2 (bad regex) semantics are handled separately.
 - **Why preview-before-permission from a separate `preview()` per tool?** The loop validates args, asks the tool for a human-readable preview of *that exact change*, and only then prompts — so what you approve is what executes, and read-only tools never pay the cost.
 - **Failure handling:** every failure mode in tool execution is an observation, not an exception out of the loop. The model is part of the error-recovery path.
+- **Why Ink for the TUI?** It's the stack Claude Code popularized: declarative components map cleanly to transcript/tool-card/input, and `<Static>` keeps finished history in scrollback so streaming doesn't re-render everything. The core stays framework-free — Ink only renders; the reducer in `state.ts` is pure and terminal-independent, which is what makes the TUI logic unit-testable.
 
 ## Limitations / roadmap
 
-Still intentionally excluded: rich TUI, sub-agents, MCP/plugins, a server mode, Windows support. Natural v3 candidates: MCP client support for external tools, an `explore` sub-agent, per-step live cost display in the REPL, and SQLite sessions if querying matters.
+Still intentionally excluded: fullscreen/mouse TUI modes, markdown rendering in the TUI (plain wrapped text), sub-agents, MCP/plugins, a server mode, Windows support. Natural next candidates: MCP client support for external tools, an `explore` sub-agent, markdown rendering, and SQLite sessions if querying matters.
 
 ## License
 

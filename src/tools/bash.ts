@@ -32,22 +32,30 @@ export const bash: ToolSpec = {
     const env = { ...process.env };
     for (const k of SECRET_ENV) delete env[k];
 
+    if (ctx.signal?.aborted) return `$ ${args.command}\n[interrupted before start]`;
+
     return await new Promise<string>((resolve) => {
       const child = spawn("bash", ["-c", args.command], { cwd: ctx.cwd, env });
       let out = "";
       const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+      const onAbort = () => child.kill("SIGTERM");
+      ctx.signal?.addEventListener("abort", onAbort, { once: true });
       const collect = (d: Buffer) => {
         if (out.length < 200_000) out += d.toString();
       };
       child.stdout.on("data", collect);
       child.stderr.on("data", collect);
-      child.on("error", (err) => {
+      const cleanup = () => {
         clearTimeout(timer);
+        ctx.signal?.removeEventListener("abort", onAbort);
+      };
+      child.on("error", (err) => {
+        cleanup();
         resolve(`$ ${args.command}\n[failed to start: ${err.message}]`);
       });
       child.on("close", (code, signal) => {
-        clearTimeout(timer);
-        const status = signal ? `killed by ${signal} (timeout?)` : `exit ${code}`;
+        cleanup();
+        const status = signal ? `killed by ${signal} (timeout or interrupted)` : `exit ${code}`;
         resolve(truncate(`$ ${args.command}\n[${status}]\n${out}`));
       });
     });

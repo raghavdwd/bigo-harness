@@ -1,0 +1,176 @@
+import { createElement } from "react";
+import { renderToString } from "ink";
+import { describe, expect, it } from "vitest";
+import { runAgent } from "../src/agent/loop.js";
+import type { Provider } from "../src/agent/types.js";
+import { bash } from "../src/tools/bash.js";
+import { EntryView } from "../src/tui/Transcript.js";
+import { StatusBar } from "../src/tui/StatusBar.js";
+import {
+  addToHistory,
+  createInitialState,
+  filterSlashCommands,
+  formatCost,
+  formatTokens,
+  historyNext,
+  historyPrevious,
+  tuiReducer,
+  type TuiState,
+} from "../src/tui/state.js";
+
+function applyAll(state: TuiState, actions: Parameters<typeof tuiReducer>[1][]) {
+  return actions.reduce(tuiReducer, state);
+}
+
+describe("tui reducer", () => {
+  it("runs a full turn: submit → stream → tool → done moves entries to static", () => {
+    const s = applyAll(createInitialState(), [
+      { type: "submit", text: "fix it" },
+      { type: "stream_delta", text: "Hel" },
+      { type: "stream_delta", text: "lo" },
+      { type: "tool_start", name: "read_file", argsSummary: '{"path":"a"}' },
+      { type: "tool_result", name: "read_file", result: "line1\nline2", isError: false },
+      { type: "stream_delta", text: " done" },
+    ]);
+    expect(s.running).toBe(true);
+    expect(s.active).toHaveLength(4);
+    expect(s.active[1]).toMatchObject({ kind: "assistant", text: "Hello" });
+    expect(s.active[2]).toMatchObject({ kind: "tool", status: "done" });
+
+    const done = tuiReducer(s, {
+      type: "turn_done",
+      usage: { promptTokens: 10, completionTokens: 5, costUsd: 0.001 },
+    });
+    expect(done.running).toBe(false);
+    expect(done.active).toHaveLength(0);
+    expect(done.entries).toHaveLength(4);
+    expect(done.usage).toEqual({ promptTokens: 10, completionTokens: 5, costUsd: 0.001 });
+  });
+
+  it("attaches permission preview to the running tool and clears on resolve", () => {
+    const s = applyAll(createInitialState(), [
+      { type: "submit", text: "edit" },
+      { type: "tool_start", name: "edit_file", argsSummary: "{}" },
+      { type: "permission_pending", toolName: "edit_file", argsSummary: "{}", preview: "-old\n+new" },
+    ]);
+    expect(s.pendingPermission).toMatchObject({ toolName: "edit_file" });
+    expect(s.active[1]).toMatchObject({ kind: "tool", preview: "-old\n+new" });
+    expect(tuiReducer(s, { type: "permission_resolved" }).pendingPermission).toBeNull();
+  });
+
+  it("interrupted turn appends a system note", () => {
+    const s = applyAll(createInitialState(), [
+      { type: "submit", text: "x" },
+      { type: "turn_done", usage: { promptTokens: 0, completionTokens: 0 }, interrupted: true },
+    ]);
+    expect(s.entries[s.entries.length - 1]).toMatchObject({ kind: "system", text: "Interrupted." });
+  });
+});
+
+describe("slash menu + history helpers", () => {
+  it("filters slash commands only for a bare command prefix", () => {
+    expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model"]);
+    expect(filterSlashCommands("/model x")).toEqual([]);
+    expect(filterSlashCommands("hello")).toEqual([]);
+    expect(filterSlashCommands("/")).toHaveLength(6);
+  });
+
+  it("navigates history and restores the draft", () => {
+    const history = addToHistory(addToHistory([], "first"), "second");
+    const cursor = { index: null, draft: "draft" };
+    const up1 = historyPrevious(history, cursor);
+    expect(up1.value).toBe("second");
+    const up2 = historyPrevious(history, up1.cursor);
+    expect(up2.value).toBe("first");
+    const down1 = historyNext(history, up2.cursor);
+    expect(down1.value).toBe("second");
+    const down2 = historyNext(history, down1.cursor);
+    expect(down2.cursor.index).toBeNull();
+    expect(down2.value).toBe("draft");
+    expect(addToHistory(history, "second")).toBe(history);
+  });
+
+  it("formats tokens and cost", () => {
+    expect(formatTokens(999)).toBe("999");
+    expect(formatTokens(4900)).toBe("4.9k");
+    expect(formatCost(undefined)).toBe("$-");
+    expect(formatCost(0.0012)).toBe("$0.001200");
+  });
+});
+
+describe("abort plumbing", () => {
+  it("loop returns interrupted when signal is already aborted", async () => {
+    const provider: Provider = {
+      async stream() {
+        throw new Error("should not be called");
+      },
+    };
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runAgent({
+      provider,
+      model: "fake",
+      cwd: ".",
+      task: "x",
+      systemPrompt: "s",
+      permission: async () => true,
+      signal: controller.signal,
+    });
+    expect(result.interrupted).toBe(true);
+    expect(result.steps).toBe(0);
+  });
+
+  it("bash tool kills the child on abort", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+    const promise = bash.execute({ command: "sleep 10" }, { cwd: ".", signal: controller.signal });
+    setTimeout(() => controller.abort(), 100);
+    const out = await promise;
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(out).toContain("SIGTERM");
+  });
+});
+
+// -- component smoke renders -------------------------------------------------
+
+async function renderFrame(element: ReturnType<typeof createElement>): Promise<string> {
+  return renderToString(element, { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
+describe("component smoke renders", () => {
+  it("renders a tool entry with a colored diff preview", async () => {
+    const frame = await renderFrame(
+      createElement(EntryView, {
+        spinner: "⠋",
+        entry: {
+          id: 1,
+          kind: "tool",
+          name: "edit_file",
+          argsSummary: '{"path":"m.js"}',
+          status: "done",
+          preview: "--- a/m.js\n+++ b/m.js\n@@ -1,1 +1,1 @@\n-return a - b;\n+return a + b;",
+        },
+      }),
+    );
+    expect(frame).toContain("edit_file");
+    expect(frame).toContain("-return a - b;");
+    expect(frame).toContain("+return a + b;");
+  });
+
+  it("renders the status bar with model, tokens and mode", async () => {
+    const frame = await renderFrame(
+      createElement(StatusBar, {
+        running: true,
+        elapsedMs: 3000,
+        tick: 0,
+        model: "openrouter/free",
+        usage: { promptTokens: 4900, completionTokens: 300, costUsd: 0.0012 },
+        autoAllow: false,
+        width: 100,
+      }),
+    );
+    expect(frame).toContain("Thinking… 3s");
+    expect(frame).toContain("openrouter/free");
+    expect(frame).toContain("ask");
+  });
+});

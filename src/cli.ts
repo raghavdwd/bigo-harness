@@ -1,11 +1,14 @@
 #!/usr/bin/env node
+import { createElement } from "react";
 import readline from "node:readline";
+import { render } from "ink";
 import { runAgent } from "./agent/loop.js";
 import { OpenRouterProvider } from "./agent/provider.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { createPermissionFn } from "./permissions.js";
 import { SessionStore } from "./session.js";
 import { TOOLS } from "./tools/registry.js";
+import { App } from "./tui/App.js";
 
 const HELP = `ai-harness — a lean coding-agent CLI
 
@@ -24,6 +27,8 @@ Options:
   --retries <n>       retries on retryable provider errors (default 2)
   --session <id>      use/create this session id
   --resume            resume the most recent session
+  --tui               force the Ink TUI (interactive mode)
+  --no-tui            use the plain readline REPL instead of the TUI
   -h, --help          show this help
 
 Env: OPENROUTER_API_KEY (required), AI_HARNESS_MODEL, AI_HARNESS_FALLBACK_MODEL, AI_HARNESS_HOME
@@ -40,6 +45,8 @@ interface Args {
   maxCostUsd?: number;
   timeoutMs: number;
   retries: number;
+  tui: boolean;
+  noTui: boolean;
   sessionId?: string;
   resume: boolean;
   help: boolean;
@@ -47,7 +54,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, maxSteps: 25, timeoutMs: 120_000, retries: 2, resume: false, help: false,
+    print: false, yes: false, maxSteps: 25, timeoutMs: 120_000, retries: 2, tui: false, noTui: false, resume: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -56,6 +63,8 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--print") args.print = true;
     else if (a === "--yes" || a === "-y") args.yes = true;
     else if (a === "--resume") args.resume = true;
+    else if (a === "--tui") args.tui = true;
+    else if (a === "--no-tui") args.noTui = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
@@ -128,6 +137,29 @@ async function main(): Promise<void> {
 
   if (args.task) {
     await runTask(args.task, args.resume || args.sessionId ? session.loadMessages() : []);
+    return;
+  }
+
+  const isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  if (args.tui && !isTty) {
+    process.stderr.write("[warn] --tui needs a TTY; falling back to the readline REPL\n");
+  }
+  if (!args.noTui && isTty) {
+    const app = render(
+      createElement(App, {
+        provider,
+        cwd,
+        systemPrompt,
+        session,
+        initialModel: model,
+        autoAllow: args.yes,
+        maxSteps: args.maxSteps,
+        maxCostUsd: args.maxCostUsd,
+        resumed: Boolean(args.resume || args.sessionId),
+      }),
+      { exitOnCtrlC: false },
+    );
+    await app.waitUntilExit();
     return;
   }
 

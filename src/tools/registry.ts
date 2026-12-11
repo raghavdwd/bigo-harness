@@ -5,6 +5,7 @@ import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
 
 export interface ToolContext {
   cwd: string;
+  signal?: AbortSignal;
 }
 
 export interface ToolSpec {

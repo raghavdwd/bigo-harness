@@ -15,6 +15,7 @@ export interface RunAgentOptions {
   maxCostUsd?: number;
   pricing?: Pricing;
   permission: PermissionFn;
+  signal?: AbortSignal;
   session?: SessionStore;
   onText?: (delta: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
@@ -27,6 +28,7 @@ export interface RunAgentResult {
   usage: Usage;
   /** Total estimated/reported spend in USD, if known. */
   costUsd?: number;
+  interrupted?: boolean;
 }
 
 /**
@@ -48,16 +50,26 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const usage: Usage = { promptTokens: 0, completionTokens: 0 };
   let costUsd = 0;
   let costKnown = false;
-  const result = (text: string, steps: number): RunAgentResult => ({
+  const result = (text: string, steps: number, interrupted = false): RunAgentResult => ({
     text,
     steps,
     usage: { ...usage, costUsd: costKnown ? costUsd : undefined },
     costUsd: costKnown ? costUsd : undefined,
+    ...(interrupted ? { interrupted: true } : {}),
   });
   let lastText = "";
 
   for (let step = 1; step <= maxSteps; step++) {
-    const response = await opts.provider.stream(opts.model, messages, tools, opts.onText ?? (() => {}));
+    if (opts.signal?.aborted) {
+      return result(`${lastText}\n[interrupted]`.trim(), step - 1, true);
+    }
+    let response;
+    try {
+      response = await opts.provider.stream(opts.model, messages, tools, opts.onText ?? (() => {}), opts.signal);
+    } catch (err) {
+      if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
+      throw err;
+    }
     if (response.usage) {
       usage.promptTokens += response.usage.promptTokens;
       usage.completionTokens += response.usage.completionTokens;
@@ -148,7 +160,7 @@ async function executeToolCall(
   }
 
   try {
-    const output = await tool.execute(validated, { cwd: opts.cwd });
+    const output = await tool.execute(validated, { cwd: opts.cwd, signal: opts.signal });
     return done(output, false);
   } catch (err) {
     return done(`Error in ${name}: ${(err as Error).message}`, true);

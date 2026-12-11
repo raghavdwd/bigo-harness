@@ -1,0 +1,274 @@
+export type ToolStatus = "running" | "done" | "error";
+
+export type Entry =
+  | { id: number; kind: "user"; text: string }
+  | { id: number; kind: "assistant"; text: string }
+  | {
+      id: number;
+      kind: "tool";
+      name: string;
+      argsSummary: string;
+      status: ToolStatus;
+      resultPreview?: string;
+      preview?: string;
+    }
+  | { id: number; kind: "system"; text: string };
+
+export interface PendingPermission {
+  toolName: string;
+  argsSummary: string;
+  preview?: string;
+}
+
+export interface UsageTotals {
+  promptTokens: number;
+  completionTokens: number;
+  costUsd?: number;
+}
+
+export interface TuiState {
+  /** Completed entries rendered via <Static> (terminal scrollback). */
+  entries: Entry[];
+  /** Current turn's entries, re-rendered live below the static region. */
+  active: Entry[];
+  running: boolean;
+  startedAt: number | null;
+  pendingPermission: PendingPermission | null;
+  usage: UsageTotals;
+  nextId: number;
+}
+
+export function createInitialState(): TuiState {
+  return {
+    entries: [],
+    active: [],
+    running: false,
+    startedAt: null,
+    pendingPermission: null,
+    usage: { promptTokens: 0, completionTokens: 0 },
+    nextId: 1,
+  };
+}
+
+export type TuiAction =
+  | { type: "submit"; text: string }
+  | { type: "stream_delta"; text: string }
+  | { type: "tool_start"; name: string; argsSummary: string }
+  | { type: "tool_preview"; preview: string }
+  | { type: "tool_result"; name: string; result: string; isError: boolean }
+  | { type: "permission_pending"; toolName: string; argsSummary: string; preview?: string }
+  | { type: "permission_resolved" }
+  | { type: "system"; text: string }
+  | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
+  | { type: "turn_error"; message: string }
+  | { type: "clear_context" };
+
+function previewResult(result: string): string {
+  const lines = result.split("\n").slice(0, 5);
+  const text = lines.join("\n");
+  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+}
+
+function latestRunningTool(active: Entry[]): (Extract<Entry, { kind: "tool" }>) | undefined {
+  for (let i = active.length - 1; i >= 0; i--) {
+    const e = active[i];
+    if (e.kind === "tool" && e.status === "running") return e;
+  }
+  return undefined;
+}
+
+export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
+  const nextId = () => {
+    const id = state.nextId;
+    state = { ...state, nextId: id + 1 };
+    return id;
+  };
+
+  switch (action.type) {
+    case "submit": {
+      const id = nextId();
+      return {
+        ...state,
+        active: [...state.active, { id, kind: "user", text: action.text }],
+        running: true,
+        startedAt: Date.now(),
+      };
+    }
+    case "stream_delta": {
+      const last = state.active[state.active.length - 1];
+      if (last?.kind === "assistant") {
+        const active = state.active.slice();
+        active[active.length - 1] = { ...last, text: last.text + action.text };
+        return { ...state, active };
+      }
+      const id = nextId();
+      return { ...state, active: [...state.active, { id, kind: "assistant", text: action.text }] };
+    }
+    case "tool_start": {
+      const id = nextId();
+      return {
+        ...state,
+        active: [
+          ...state.active,
+          { id, kind: "tool", name: action.name, argsSummary: action.argsSummary, status: "running" },
+        ],
+      };
+    }
+    case "tool_preview": {
+      const tool = latestRunningTool(state.active);
+      if (!tool) return state;
+      return {
+        ...state,
+        active: state.active.map((e) => (e.id === tool.id ? { ...e, preview: action.preview } : e)),
+      };
+    }
+    case "tool_result": {
+      const tool = latestRunningTool(state.active);
+      if (!tool) return state;
+      return {
+        ...state,
+        active: state.active.map((e) =>
+          e.id === tool.id
+            ? { ...e, status: action.isError ? ("error" as const) : ("done" as const), resultPreview: previewResult(action.result) }
+            : e,
+        ),
+      };
+    }
+    case "permission_pending": {
+      const tool = latestRunningTool(state.active);
+      const active = tool && action.preview
+        ? state.active.map((e) => (e.id === tool.id ? { ...e, preview: action.preview } : e))
+        : state.active;
+      return {
+        ...state,
+        active,
+        pendingPermission: {
+          toolName: action.toolName,
+          argsSummary: action.argsSummary,
+          preview: action.preview,
+        },
+      };
+    }
+    case "permission_resolved":
+      return { ...state, pendingPermission: null };
+    case "system": {
+      const id = nextId();
+      const entry: Entry = { id, kind: "system", text: action.text };
+      return state.running
+        ? { ...state, active: [...state.active, entry] }
+        : { ...state, entries: [...state.entries, entry] };
+    }
+    case "turn_done": {
+      let entries = [...state.entries, ...state.active];
+      if (action.interrupted) {
+        entries = [...entries, { id: nextId(), kind: "system" as const, text: "Interrupted." }];
+      }
+      const usage: UsageTotals = {
+        promptTokens: state.usage.promptTokens + action.usage.promptTokens,
+        completionTokens: state.usage.completionTokens + action.usage.completionTokens,
+        costUsd:
+          action.usage.costUsd === undefined
+            ? state.usage.costUsd
+            : (state.usage.costUsd ?? 0) + action.usage.costUsd,
+      };
+      return {
+        ...state,
+        entries,
+        active: [],
+        running: false,
+        startedAt: null,
+        pendingPermission: null,
+        usage,
+      };
+    }
+    case "turn_error": {
+      const id = nextId();
+      return {
+        ...state,
+        entries: [...state.entries, ...state.active, { id, kind: "system" as const, text: `Error: ${action.message}` }],
+        active: [],
+        running: false,
+        startedAt: null,
+        pendingPermission: null,
+      };
+    }
+    case "clear_context":
+      return {
+        ...state,
+        active: [],
+        pendingPermission: null,
+        usage: { promptTokens: 0, completionTokens: 0 },
+      };
+  }
+}
+
+// ----- slash commands -------------------------------------------------------
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+}
+
+export const SLASH_COMMANDS: SlashCommand[] = [
+  { name: "/help", description: "show help" },
+  { name: "/model", description: "show or set model (/model <id>)" },
+  { name: "/tools", description: "list tools" },
+  { name: "/session", description: "show session id and file" },
+  { name: "/clear", description: "clear context for next task" },
+  { name: "/exit", description: "quit" },
+];
+
+export function filterSlashCommands(input: string): SlashCommand[] {
+  if (!input.startsWith("/") || input.includes(" ")) return [];
+  const q = input.toLowerCase();
+  return SLASH_COMMANDS.filter((c) => c.name.startsWith(q));
+}
+
+// ----- input history --------------------------------------------------------
+
+export interface HistoryCursor {
+  /** null = editing a fresh draft; otherwise index into history. */
+  index: number | null;
+  /** The in-progress draft, restored when navigating past the newest entry. */
+  draft: string;
+}
+
+export function addToHistory(history: string[], text: string): string[] {
+  const t = text.trim();
+  if (!t || history[history.length - 1] === t) return history;
+  return [...history, t].slice(-100);
+}
+
+export function historyPrevious(
+  history: string[],
+  cursor: HistoryCursor,
+): { cursor: HistoryCursor; value: string } {
+  if (!history.length) return { cursor, value: cursor.index === null ? cursor.draft : history[cursor.index] };
+  const index = cursor.index === null ? history.length - 1 : Math.max(0, cursor.index - 1);
+  return { cursor: { index, draft: cursor.draft }, value: history[index] };
+}
+
+export function historyNext(
+  history: string[],
+  cursor: HistoryCursor,
+): { cursor: HistoryCursor; value: string } {
+  if (cursor.index === null) return { cursor, value: cursor.draft };
+  if (cursor.index < history.length - 1) {
+    const index = cursor.index + 1;
+    return { cursor: { index, draft: cursor.draft }, value: history[index] };
+  }
+  return { cursor: { index: null, draft: cursor.draft }, value: cursor.draft };
+}
+
+// ----- formatting -----------------------------------------------------------
+
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 10_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+export function formatCost(costUsd?: number): string {
+  if (costUsd === undefined) return "$-";
+  return costUsd < 0.01 ? `$${costUsd.toFixed(6)}` : `$${costUsd.toFixed(4)}`;
+}

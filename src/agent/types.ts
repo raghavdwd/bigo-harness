@@ -52,6 +52,7 @@ export interface Provider {
     messages: Message[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse>;
   /** Best-effort per-token pricing for cost estimates; undefined = unknown. */
   getPricing?(model: string): Promise<Pricing | undefined>;
