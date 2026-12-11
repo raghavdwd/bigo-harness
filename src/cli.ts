@@ -66,10 +66,10 @@ Options:
   -c, --continue      resume the most recent session for this project
   --tui               force the Ink TUI (interactive mode)
   --no-tui            use the plain readline REPL instead of the TUI
-  --inline            render TUI inline (keeps transcript in scrollback after exit)
+  --alt-screen        render TUI in the alternate screen (clean exit, no scrollback while running)
+                      by default the TUI renders inline so you can scroll the chat; screen clears on exit
   --no-subagents      disable the delegate tool (no subagents)
   --no-suggestions    disable ghost follow-up suggestions in the input box
-                      by default the TUI uses the alternate screen and exits cleanly
   -h, --help          show this help
 
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
@@ -96,6 +96,7 @@ interface Args {
   tui: boolean;
   noTui: boolean;
   inline: boolean;
+  altScreen: boolean;
   noSubagents: boolean;
   noSuggestions: boolean;
   sessionId?: string;
@@ -106,7 +107,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -119,6 +120,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--tui") args.tui = true;
     else if (a === "--no-tui") args.noTui = true;
     else if (a === "--inline") args.inline = true;
+    else if (a === "--alt-screen") args.altScreen = true;
     else if (a === "--no-subagents") args.noSubagents = true;
     else if (a === "--no-suggestions") args.noSuggestions = true;
     else if (a === "--model") args.model = argv[++i];
@@ -389,6 +391,11 @@ async function main(): Promise<void> {
     process.stderr.write("[warn] --tui needs a TTY; falling back to the readline REPL\n");
   }
   if (!args.noTui && isTty) {
+    const useAltScreen =
+      !args.inline &&
+      (args.altScreen ||
+        (env.altScreen !== undefined &&
+          ["1", "true", "yes"].includes(env.altScreen.toLowerCase())));
     const app = render(
       createElement(App, {
         getProvider,
@@ -412,14 +419,15 @@ async function main(): Promise<void> {
       }),
       {
         exitOnCtrlC: false,
-        alternateScreen: args.inline
-          ? false
-          : env.altScreen === undefined
-            ? true
-            : !["0", "false", "no"].includes(env.altScreen.toLowerCase()),
+        alternateScreen: useAltScreen,
       },
     );
     await app.waitUntilExit();
+    if (!useAltScreen) {
+      // Inline default: clear the visible screen on exit so relaunching feels
+      // clean, while the transcript remains in terminal scrollback.
+      process.stdout.write("\x1b[2J\x1b[H");
+    }
     return;
   }
 
