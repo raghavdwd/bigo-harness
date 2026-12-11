@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
+import { Markdown } from "../src/tui/markdown.js";
 import { EntryView } from "../src/tui/Transcript.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
@@ -136,6 +137,56 @@ describe("abort plumbing", () => {
 async function renderFrame(element: ReturnType<typeof createElement>): Promise<string> {
   return renderToString(element, { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
+
+describe("markdown rendering", () => {
+  const md = (text: string) => renderFrame(createElement(Markdown, { text, width: 80 }));
+
+  it("renders headings, inline styles, lists, quotes, fences and links", async () => {
+    const frame = await md(
+      [
+        "# Big Title",
+        "Some **important** and *emphasis* and `xyzzy` and ~~gone~~ text.",
+        "- [x] finished task",
+        "- plain item",
+        "1. first numbered",
+        "> quoted words here",
+        "```ts",
+        "const zzz = 42;",
+        "```",
+        "[Example Site](https://example.com) and <https://example.org>",
+      ].join("\n"),
+    );
+    expect(frame).toContain("Big Title");
+    expect(frame).not.toContain("# Big Title");
+    expect(frame).toContain("important");
+    expect(frame).not.toContain("**important**");
+    expect(frame).toContain("emphasis");
+    expect(frame).toContain("xyzzy");
+    expect(frame).toContain("gone");
+    expect(frame).toContain("☑");
+    expect(frame).toContain("finished task");
+    expect(frame).not.toContain("[x]");
+    expect(frame).toContain("first numbered");
+    expect(frame).toContain("quoted words here");
+    expect(frame).toContain("const zzz = 42;");
+    expect(frame).toContain("Example Site");
+    expect(frame).toContain("https://example.com");
+    expect(frame).toContain("https://example.org");
+  });
+
+  it("renders pipe tables with aligned columns", async () => {
+    const frame = await md(["| Name | Age |", "|---|---|", "| Ada | 36 |", "| Bo | 7 |"].join("\n"));
+    expect(frame).toContain("Name");
+    expect(frame).toContain("Ada");
+    expect(frame).toContain("36");
+  });
+
+  it("tolerates streaming fragments: unclosed fence and escapes", async () => {
+    expect(await md("```ts\nconst partial = 1;")).toContain("const partial = 1;");
+    expect(await md("\\*literal\\* text")).toContain("*literal* text");
+    expect(await md("unclosed **bold")).toContain("**bold");
+  });
+});
 
 describe("component smoke renders", () => {
   it("renders a tool entry with a colored diff preview", async () => {

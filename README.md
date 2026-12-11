@@ -21,7 +21,7 @@ npm test                                   # no API key needed
 
 In a terminal, interactive mode opens an Ink TUI inspired by Claude Code:
 
-- **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it.
+- **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it. Assistant text is rendered as Markdown by a hand-rolled Ink renderer (`src/tui/markdown.tsx`): headings, bold/italic/code/strikethrough, fenced blocks, lists incl. task items, blockquotes, rules, pipe tables, and links — tolerant of streaming fragments (unclosed fences, partial emphasis).
 - **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
 - **Status bar** — spinner + elapsed while running, model, cumulative tokens/cost, permission mode.
 - **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
@@ -110,6 +110,7 @@ src/tui/App.tsx         Ink root: layout, global keys, slash commands
 src/tui/state.ts        pure TUI reducer, slash filter, history (unit-tested)
 src/tui/useAgent.ts     bridges loop callbacks + keypress permissions to state
 src/tui/Transcript.tsx  transcript, tool cards, diff rendering
+src/tui/markdown.tsx    hand-rolled markdown → Ink renderer
 src/tui/InputBox.tsx    pinned input box, slash menu, history
 src/tui/StatusBar.tsx   spinner + model/tokens/cost/mode bar
 src/permissions.ts      prompt/auto-allow policy
@@ -140,7 +141,7 @@ npm run typecheck
 
 ## Limitations / roadmap
 
-Still intentionally excluded: fullscreen/mouse TUI modes, markdown rendering in the TUI (plain wrapped text), sub-agents, MCP/plugins, a server mode, Windows support. Natural next candidates: MCP client support for external tools, an `explore` sub-agent, markdown rendering, and SQLite sessions if querying matters.
+Still intentionally excluded: fullscreen/mouse TUI modes, full CommonMark compliance (the TUI renderer covers the subset models emit in practice), sub-agents, MCP/plugins, a server mode, Windows support. Natural next candidates: MCP client support for external tools, an `explore` sub-agent, and SQLite sessions if querying matters.
 
 ## License
 

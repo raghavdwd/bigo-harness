@@ -1,4 +1,5 @@
 import { Box, Static, Text } from "ink";
+import { Markdown } from "./markdown.js";
 import type { Entry } from "./state.js";
 
 const ACCENT = "#d97757";
@@ -56,7 +57,15 @@ function ToolCard({ entry, spinner }: { entry: Extract<Entry, { kind: "tool" }>;
   );
 }
 
-export function EntryView({ entry, spinner }: { entry: Entry; spinner: string }) {
+export function EntryView({
+  entry,
+  spinner,
+  width = 80,
+}: {
+  entry: Entry;
+  spinner: string;
+  width?: number;
+}) {
   switch (entry.kind) {
     case "user":
       return (
@@ -70,7 +79,7 @@ export function EntryView({ entry, spinner }: { entry: Entry; spinner: string })
     case "assistant":
       return (
         <Box marginTop={1} paddingLeft={2}>
-          <Text>{entry.text}</Text>
+          <Markdown text={entry.text} width={Math.max(20, width - 4)} />
         </Box>
       );
     case "tool":
@@ -118,11 +127,11 @@ export function Transcript({
   return (
     <Box flexDirection="column" width={width}>
       <Static items={entries}>
-        {(entry: Entry) => <EntryView key={entry.id} entry={entry} spinner={spinner} />}
+        {(entry: Entry) => <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} />}
       </Static>
       <Box flexDirection="column">
         {active.map((entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} />
+          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} />
         ))}
       </Box>
     </Box>
