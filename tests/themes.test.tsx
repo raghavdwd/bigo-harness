@@ -13,7 +13,12 @@ import {
   listThemes,
   parseThemeObject,
 } from "../src/tui/themes.js";
+import { filterThemes, ThemePicker } from "../src/tui/ThemePicker.js";
 import { EntryView } from "../src/tui/Transcript.js";
+
+function renderStripped(element: ReturnType<typeof createElement>): string {
+  return renderToString(element, { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
 
 let home: string;
 let cwd: string;
@@ -112,6 +117,56 @@ describe("themed rendering", () => {
     expect(out).toContain("edit_file");
     expect(out).toContain("-old line");
     expect(out).toContain("+new line");
+  });
+});
+
+describe("theme picker", () => {
+  it("filters by name/label and renders the list with the current marked", () => {
+    expect(filterThemes(BUILTIN_THEMES, "dra").map((t) => t.name)).toEqual(["dracula"]);
+    expect(filterThemes(BUILTIN_THEMES, "warm")).toEqual([]);
+
+    const out = renderStripped(
+      createElement(ThemePicker, {
+        themes: BUILTIN_THEMES,
+        currentThemeName: "midnight",
+        onSelect: () => {},
+        onClose: () => {},
+        width: 100,
+      }),
+    );
+    expect(out).toContain("Select theme");
+    expect(out).toContain("midnight");
+    expect(out).toContain("dracula");
+    expect(out).toContain("✓");
+  });
+});
+
+describe("tool result expansion", () => {
+  const entry = {
+    id: 9,
+    kind: "tool" as const,
+    name: "web_search",
+    argsSummary: '"gamma thing"',
+    status: "done" as const,
+    result: "FULLRESULTXYZ\nsecond line",
+    resultPreview: "FULLRESULTXYZ",
+  };
+
+  it("hides the result by default with a ctrl+o hint", () => {
+    const out = renderStripped(
+      createElement(EntryView, { spinner: "⠋", width: 80, entry }),
+    );
+    expect(out).not.toContain("FULLRESULTXYZ");
+    expect(out).toContain("ctrl+o to see full result");
+  });
+
+  it("shows the full result when expanded", () => {
+    const out = renderStripped(
+      createElement(EntryView, { spinner: "⠋", width: 80, entry, showFullResults: true }),
+    );
+    expect(out).toContain("FULLRESULTXYZ");
+    expect(out).toContain("second line");
+    expect(out).not.toContain("ctrl+o to see full result");
   });
 });
 

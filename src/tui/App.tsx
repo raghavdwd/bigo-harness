@@ -12,6 +12,7 @@ import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
 import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
+import { ThemePicker } from "./ThemePicker.js";
 import { createInitialState, tuiReducer } from "./state.js";
 import { useAgentRun } from "./useAgent.js";
 
@@ -54,6 +55,9 @@ export function App(props: AppProps) {
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [theme, setTheme] = useState(props.initialTheme);
+  const [themePickerOpen, setThemePickerOpen] = useState(false);
+  const [themeList, setThemeList] = useState<Theme[]>([]);
+  const [showFullResults, setShowFullResults] = useState(false);
 
   const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
     createInitialStateWithWelcome(props),
@@ -61,10 +65,10 @@ export function App(props: AppProps) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!state.running && !pickerOpen) return;
+    if (!state.running && !pickerOpen && !themePickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, pickerOpen]);
+  }, [state.running, pickerOpen, themePickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -181,16 +185,8 @@ export function App(props: AppProps) {
         case "/theme": {
           const themes = listThemes(props.cwd);
           if (!arg) {
-            dispatch({
-              type: "system",
-              text: [
-                "Themes (built-in + ~/.bigo/themes + .bigo/themes):",
-                ...themes.map(
-                  (t) => `${t.name === theme.name ? "✓" : " "} ${t.name} — ${t.label}${t.description ? ` · ${t.description}` : ""} (${t.source})`,
-                ),
-                "Switch with /theme <name>.",
-              ].join("\n"),
-            });
+            setThemeList(themes);
+            setThemePickerOpen(true);
           } else {
             const found = getTheme(arg, props.cwd);
             if (!found) {
@@ -235,7 +231,11 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen) return; // the picker owns the keyboard while open
+    if (pickerOpen || themePickerOpen) return; // pickers own the keyboard while open
+    if (key.ctrl && input === "o") {
+      setShowFullResults((v) => !v);
+      return;
+    }
     if (state.pendingPermission) {
       if (input === "y" || input === "Y") runner.resolvePermission(true);
       else if (input === "n" || input === "N" || key.escape) runner.resolvePermission(false);
@@ -251,11 +251,31 @@ export function App(props: AppProps) {
   return (
     <ThemeProvider theme={theme}>
       <Box flexDirection="column" width={width}>
-      <Transcript entries={state.entries} active={state.active} spinner={spinner} width={width} />
+      <Transcript
+        entries={state.entries}
+        active={state.active}
+        spinner={spinner}
+        width={width}
+        showFullResults={showFullResults}
+      />
       {state.pendingPermission && (
         <PermissionPrompt
           toolName={state.pendingPermission.toolName}
           argsSummary={state.pendingPermission.argsSummary}
+        />
+      )}
+      {themePickerOpen && (
+        <ThemePicker
+          themes={themeList}
+          currentThemeName={theme.name}
+          onSelect={(t) => {
+            setTheme(t);
+            saveSelection({ theme: t.name });
+            setThemePickerOpen(false);
+            dispatch({ type: "system", text: `Theme set to ${t.label} (${t.name})` });
+          }}
+          onClose={() => setThemePickerOpen(false)}
+          width={width}
         />
       )}
       {pickerOpen && (
@@ -271,9 +291,9 @@ export function App(props: AppProps) {
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || pickerOpen}
+        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen}
         placeholder={
-          pickerOpen
+          pickerOpen || themePickerOpen
             ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
@@ -292,6 +312,7 @@ export function App(props: AppProps) {
         providerId={providerId}
         usage={state.usage}
         autoAllow={props.autoAllow}
+        showFullResults={showFullResults}
         width={width}
       />
       </Box>

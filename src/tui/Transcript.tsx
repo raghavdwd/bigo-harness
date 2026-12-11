@@ -36,7 +36,15 @@ export function DiffText({ text, maxLines = DIFF_PREVIEW_LINES }: { text: string
   );
 }
 
-function ToolCard({ entry, spinner }: { entry: Extract<Entry, { kind: "tool" }>; spinner: string }) {
+function ToolCard({
+  entry,
+  spinner,
+  expanded,
+}: {
+  entry: Extract<Entry, { kind: "tool" }>;
+  spinner: string;
+  expanded: boolean;
+}) {
   const theme = useTheme();
   const c = theme.colors;
   const icon = entry.status === "running" ? spinner : entry.status === "done" ? "✓" : "✗";
@@ -54,15 +62,21 @@ function ToolCard({ entry, spinner }: { entry: Extract<Entry, { kind: "tool" }>;
         <Text color={c.muted}>{entry.argsSummary}</Text>
       </Text>
       {entry.preview && <DiffText text={entry.preview} />}
-      {entry.resultPreview && entry.status !== "running" && (
-        <Box flexDirection="column" paddingLeft={2}>
-          {entry.resultPreview.split("\n").map((line, i) => (
-            <Text key={i} color={c.muted}>
-              {line}
-            </Text>
-          ))}
-        </Box>
-      )}
+      {entry.status !== "running" &&
+        (entry.result ?? entry.resultPreview) &&
+        (expanded ? (
+          <Box flexDirection="column" paddingLeft={2}>
+            {(entry.result ?? entry.resultPreview ?? "").split("\n").map((line, i) => (
+              <Text key={i} color={c.muted}>
+                {line || " "}
+              </Text>
+            ))}
+          </Box>
+        ) : (
+          <Text color={entry.status === "error" ? c.error : c.muted}>
+            {"  "}ctrl+o to see full result
+          </Text>
+        ))}
     </Box>
   );
 }
@@ -99,10 +113,12 @@ export function EntryView({
   entry,
   spinner,
   width = 80,
+  showFullResults = false,
 }: {
   entry: Entry;
   spinner: string;
   width?: number;
+  showFullResults?: boolean;
 }) {
   const theme: Theme = useTheme();
   const c = theme.colors;
@@ -131,7 +147,7 @@ export function EntryView({
     case "tool":
       return (
         <Box marginTop={1}>
-          <ToolCard entry={entry} spinner={spinner} />
+          <ToolCard entry={entry} spinner={spinner} expanded={showFullResults} />
         </Box>
       );
     case "system":
@@ -164,20 +180,24 @@ export function Transcript({
   active,
   spinner,
   width,
+  showFullResults = false,
 }: {
   entries: Entry[];
   active: Entry[];
   spinner: string;
   width: number;
+  showFullResults?: boolean;
 }) {
   return (
     <Box flexDirection="column" width={width}>
       <Static items={entries}>
-        {(entry: Entry) => <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} />}
+        {(entry: Entry) => (
+          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
+        )}
       </Static>
       <Box flexDirection="column">
         {active.map((entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} />
+          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
         ))}
       </Box>
     </Box>

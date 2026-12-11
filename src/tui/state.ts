@@ -17,6 +17,8 @@ export type Entry =
       argsSummary: string;
       status: ToolStatus;
       resultPreview?: string;
+      /** Full result text, shown only when the user expands with Ctrl+O. */
+      result?: string;
       preview?: string;
     }
   | { id: number; kind: "system"; text: string };
@@ -136,7 +138,12 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         ...state,
         active: state.active.map((e) =>
           e.id === tool.id
-            ? { ...e, status: action.isError ? ("error" as const) : ("done" as const), resultPreview: previewResult(action.result) }
+            ? {
+                ...e,
+                status: action.isError ? ("error" as const) : ("done" as const),
+                resultPreview: previewResult(action.result),
+                result: action.result,
+              }
             : e,
         ),
       };

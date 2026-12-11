@@ -26,13 +26,14 @@ In a terminal, interactive mode opens an Ink TUI inspired by Claude Code:
 - **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
 - **Status bar** — spinner + elapsed while running, model, cumulative tokens/cost, permission mode.
 - **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
+- **Collapsed tool results** — finished tool calls show only a `ctrl+o to see full result` hint; press **Ctrl+O** to expand/collapse full results (the status bar shows `ctrl+o full` while expanded).
 - **Interrupt** — Ctrl-C cancels the current run (provider request abort + running shell commands are killed via a threaded `AbortSignal`); Ctrl-C again / Ctrl-D exits when idle.
 
 Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; one-shot and `--print` modes are unchanged. `--tui` forces the TUI, `--no-tui` forces the REPL.
 
 ## Themes
 
-The TUI is fully themed (accents, panels, diff/code backgrounds, status bar). Built-ins: `midnight` (default), `ember`, `dracula`, `matrix`, `mono`. Switch with `/theme` (list) or `/theme <name>` in the TUI/REPL, `--theme <name>`, or `BIGO_THEME`; the choice persists in `~/.bigo/config.json`.
+The TUI is fully themed (accents, panels, diff/code backgrounds, status bar). Built-ins: `midnight` (default), `ember`, `dracula`, `matrix`, `mono`. In the TUI, `/theme` opens a searchable picker (↑/↓ + Enter, with palette swatches); `/theme <name>` switches directly in TUI/REPL. Also `--theme <name>` or `BIGO_THEME`; the choice persists in `~/.bigo/config.json`.
 
 Custom themes are plain JSON files — **BigO can create its own**: ask it to write `.bigo/themes/ocean.json` (project-local, so its file tools can reach it) or drop one in `~/.bigo/themes/` yourself, then `/theme ocean`. Project themes override global ones with the same name. Partial files are fine — unspecified colors fall back to Midnight, invalid values are ignored:
 

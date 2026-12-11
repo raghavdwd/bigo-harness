@@ -18,6 +18,7 @@ export function StatusBar({
   providerId,
   usage,
   autoAllow,
+  showFullResults,
   width,
 }: {
   running: boolean;
@@ -27,6 +28,7 @@ export function StatusBar({
   providerId?: string;
   usage: UsageTotals;
   autoAllow: boolean;
+  showFullResults?: boolean;
   width: number;
 }) {
   const theme = useTheme();
@@ -69,6 +71,12 @@ export function StatusBar({
         <Text color={costColor}>{formatCost(usage.costUsd)}</Text>
         <Text color={c.muted}> · </Text>
         <Text color={autoAllow ? c.warning : c.muted}>{autoAllow ? "--yes" : "ask"}</Text>
+        {showFullResults && (
+          <>
+            <Text color={c.muted}> · </Text>
+            <Text color={c.accent}>ctrl+o full</Text>
+          </>
+        )}
       </Text>
     </Box>
   );
