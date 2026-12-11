@@ -12,13 +12,15 @@ import {
   TOOL_CALL_LOG_CHARS,
   TOOL_RESULT_LOG_CHARS,
 } from "./config/constants.js";
-import { getApiKey, readEnv } from "./config/env.js";
+import { saveCredential } from "./config/credentials.js";
+import { readEnv } from "./config/env.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
 import { buildSystemPrompt, joinInstructions } from "./prompt.js";
 import { createPermissionFn } from "./permissions.js";
 import {
   createProvider,
+  getEffectiveApiKey,
   getProviderDef,
   listProviderStatuses,
   pickDefaultProviderId,
@@ -58,7 +60,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -113,6 +115,55 @@ function parseArgs(argv: string[]): Args {
   return args;
 }
 
+/** Read a line with masked echo (TTY raw mode). Returns "" on cancel/non-TTY. */
+async function promptMaskedKey(prompt: string): Promise<string> {
+  const stdin = process.stdin as NodeJS.ReadStream & { setRawMode?: (v: boolean) => void };
+  if (!stdin.isTTY || typeof stdin.setRawMode !== "function") return "";
+  process.stdout.write(prompt);
+  stdin.setRawMode(true);
+  stdin.resume();
+  let value = "";
+  let cancelled = false;
+  await new Promise<void>((resolve) => {
+    let skip = 0;
+    const done = () => {
+      stdin.removeListener("data", onData);
+      stdin.setRawMode?.(false);
+      stdin.pause();
+      process.stdout.write("\n");
+      resolve();
+    };
+    const onData = (data: Buffer) => {
+      for (const byte of data) {
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+        if (byte === 27) {
+          skip = 2; // escape sequence (arrows etc.)
+        } else if (byte === 3) {
+          cancelled = true;
+          done();
+          return;
+        } else if (byte === 13 || byte === 10) {
+          done();
+          return;
+        } else if (byte === 127 || byte === 8) {
+          if (value) {
+            value = value.slice(0, -1);
+            process.stdout.write("\b \b");
+          }
+        } else if (byte >= 32 && byte < 127) {
+          value += String.fromCharCode(byte);
+          process.stdout.write("•");
+        }
+      }
+    };
+    stdin.on("data", onData);
+  });
+  return cancelled ? "" : value;
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -132,14 +183,17 @@ async function main(): Promise<void> {
     );
     process.exit(2);
   }
-  if (initialDef.requiresKey && !getApiKey(initialDef.envKey)) {
+  const missingKey = initialDef.requiresKey && !getEffectiveApiKey(initialDef);
+  if (missingKey && (args.task || args.init)) {
     console.error(
-      `Missing ${initialDef.envKey} for provider ${initialDef.id}. Set it, or pick another provider with --provider (configured: ${
-        providerStatuses.filter((s) => s.configured).map((s) => s.def.id).join(", ") || "none"
-      }).`,
+      `Missing ${initialDef.envKey} for provider ${initialDef.id}. Set ${initialDef.envKey} in your environment, ` +
+        `pick another provider with --provider (configured: ${
+          providerStatuses.filter((s) => s.configured).map((s) => s.def.id).join(", ") || "none"
+        }), or run \`bigo\` interactively and set it via /providers.`,
     );
     process.exit(2);
   }
+  // Interactive launches proceed without a key: the TUI/REPL lets the user set one.
 
   let currentProviderId = initialProviderId;
   let model =
@@ -165,6 +219,10 @@ async function main(): Promise<void> {
     return p;
   };
   let provider = getProvider(initialProviderId);
+  const refreshProvider = (id: string) => {
+    providerCache.delete(id);
+    if (id === currentProviderId) provider = getProvider(id);
+  };
 
   const themeName = args.theme ?? env.theme ?? saved.theme ?? DEFAULT_THEME_NAME;
   const initialTheme = getTheme(themeName, cwd);
@@ -250,6 +308,7 @@ async function main(): Promise<void> {
     const app = render(
       createElement(App, {
         getProvider,
+        refreshProvider,
         providerStatuses,
         initialProviderId,
         initialTheme,
@@ -271,6 +330,9 @@ async function main(): Promise<void> {
   }
 
   console.log(`BigO · ${currentProviderId} · ${model} · session ${session.id}\nType /help for commands, /exit to quit.`);
+  if (missingKey) {
+    console.log(`⚠ No API key for ${initialDef.id} — set ${initialDef.envKey}, or use /setkey [providerId]`);
+  }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const ask = (prompt: string): Promise<string> =>
     new Promise((resolve) => rl.question(prompt, resolve));
@@ -358,6 +420,35 @@ async function main(): Promise<void> {
         } finally {
           rl.resume();
         }
+        continue;
+      }
+      if (line.startsWith("/setkey")) {
+        const targetId = line.split(/\s+/)[1] || currentProviderId;
+        const def = getProviderDef(targetId);
+        if (!def) {
+          console.log(`unknown provider: ${targetId}`);
+          continue;
+        }
+        rl.pause();
+        let key = "";
+        try {
+          key = await promptMaskedKey(`API key for ${def.label} (input hidden): `);
+        } finally {
+          rl.resume();
+        }
+        if (!key) {
+          console.log("cancelled — no key saved");
+          continue;
+        }
+        saveCredential(targetId, key);
+        providerCache.delete(targetId);
+        if (targetId !== currentProviderId) {
+          currentProviderId = targetId;
+          model = def.defaultModel ?? def.staticModels[0] ?? model;
+          saveSelection({ providerId: targetId, model });
+        }
+        provider = getProvider(targetId);
+        console.log(`API key saved for ${def.label}`);
         continue;
       }
       if (line === "/tools") {

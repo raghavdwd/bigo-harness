@@ -1,6 +1,7 @@
 import { OpenAICompatibleProvider } from "../agent/provider.js";
 import type { Provider } from "../agent/types.js";
 import { DEFAULT_MODEL } from "../config/constants.js";
+import { getStoredApiKey } from "../config/credentials.js";
 import { ENV_KEYS, getApiKey, readEnv } from "../config/env.js";
 
 export interface ProviderDef {
@@ -113,8 +114,14 @@ export function getProviderDef(id: string, env: NodeJS.ProcessEnv = process.env)
   return undefined;
 }
 
+/** Env key wins, then the key saved via the TUI (`~/.bigo/credentials.json`). */
+export function getEffectiveApiKey(def: ProviderDef, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const fromEnv = def.id === "custom" ? readEnv(env).customApiKey : getApiKey(def.envKey, env);
+  return fromEnv ?? getStoredApiKey(def.id, env);
+}
+
 export function isConfigured(def: ProviderDef, env: NodeJS.ProcessEnv = process.env): boolean {
-  return !def.requiresKey || Boolean(getApiKey(def.envKey, env));
+  return !def.requiresKey || Boolean(getEffectiveApiKey(def, env));
 }
 
 export function listProviderStatuses(env: NodeJS.ProcessEnv = process.env): ProviderStatus[] {
@@ -146,7 +153,7 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
       `Unknown provider: ${idOrDef}. Available: ${listProviderDefs().map((d) => d.id).join(", ")}`,
     );
   }
-  const apiKey = def.id === "custom" ? readEnv().customApiKey : getApiKey(def.envKey);
+  const apiKey = getEffectiveApiKey(def);
   return new OpenAICompatibleProvider(apiKey, {
     fetchFn: opts.fetchFn,
     baseUrl: def.baseUrl,

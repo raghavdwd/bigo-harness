@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { ModelInfo } from "../agent/types.js";
 import { useTheme } from "./theme.js";
-import type { ProviderStatus } from "../providers/registry.js";
+import type { ProviderDef, ProviderStatus } from "../providers/registry.js";
 
 export function filterProviders(statuses: ProviderStatus[], query: string): ProviderStatus[] {
   const q = query.trim().toLowerCase();
@@ -56,6 +56,8 @@ export interface ModelPickerProps {
   currentModel: string;
   loadModels: (providerId: string) => Promise<ModelInfo[]>;
   onSelect: (providerId: string, model: string) => void;
+  /** Called when the user tries to use a provider that has no API key yet. */
+  onRequestApiKey?: (def: ProviderDef) => void;
   onClose: () => void;
   spinner?: string;
   width?: number;
@@ -67,6 +69,7 @@ export function ModelPicker({
   currentModel,
   loadModels,
   onSelect,
+  onRequestApiKey,
   onClose,
   spinner = "⠋",
   width = 100,
@@ -153,9 +156,13 @@ export function ModelPicker({
     if (key.return) {
       if (mode === "providers") {
         if (selectedStatus) {
-          setMode("models");
-          setModelQuery("");
-          setModelIndex(0);
+          if (!selectedStatus.configured && selectedStatus.def.requiresKey && onRequestApiKey) {
+            onRequestApiKey(selectedStatus.def);
+          } else {
+            setMode("models");
+            setModelQuery("");
+            setModelIndex(0);
+          }
         }
       } else {
         const model = filteredModels[mIdx];
@@ -179,6 +186,18 @@ export function ModelPicker({
 
     if (input && !key.ctrl && !key.meta) {
       const clean = input.replace(/[\r\n]+/g, " ");
+      if (
+        mode === "providers" &&
+        !providerQuery &&
+        clean === "k" &&
+        selectedStatus &&
+        !selectedStatus.configured &&
+        selectedStatus.def.requiresKey &&
+        onRequestApiKey
+      ) {
+        onRequestApiKey(selectedStatus.def);
+        return;
+      }
       if (mode === "providers") {
         setProviderQuery((q) => q + clean);
         setProviderIndex(0);
@@ -262,7 +281,9 @@ export function ModelPicker({
 
       <Text color={col.muted}>
         {mode === "providers"
-          ? "↑↓ navigate · Enter choose provider · type to filter"
+          ? selectedStatus && !selectedStatus.configured && selectedStatus.def.requiresKey
+            ? "Enter/K set API key · ↑↓ navigate · type to filter"
+            : "↑↓ navigate · Enter choose provider · type to filter"
           : "↑↓ navigate · Enter select model · type to search"}
       </Text>
     </Box>

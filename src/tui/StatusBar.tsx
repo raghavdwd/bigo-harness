@@ -18,6 +18,7 @@ export function StatusBar({
   providerId,
   usage,
   autoAllow,
+  keyMissing,
   showFullResults,
   width,
 }: {
@@ -28,6 +29,7 @@ export function StatusBar({
   providerId?: string;
   usage: UsageTotals;
   autoAllow: boolean;
+  keyMissing?: boolean;
   showFullResults?: boolean;
   width: number;
 }) {
@@ -62,7 +64,7 @@ export function StatusBar({
       <Text>
         {providerId && (
           <>
-            <Text color={c.accent} bold>{providerId}</Text>
+            <Text color={keyMissing ? c.warning : c.accent} bold>{providerId}</Text>
             <Text color={c.muted}> · </Text>
           </>
         )}
@@ -71,6 +73,12 @@ export function StatusBar({
         <Text color={costColor}>{formatCost(usage.costUsd)}</Text>
         <Text color={c.muted}> · </Text>
         <Text color={autoAllow ? c.warning : c.muted}>{autoAllow ? "--yes" : "ask"}</Text>
+        {keyMissing && (
+          <>
+            <Text color={c.muted}> · </Text>
+            <Text color={c.warning}>no key — /providers to set</Text>
+          </>
+        )}
         {showFullResults && (
           <>
             <Text color={c.muted}> · </Text>

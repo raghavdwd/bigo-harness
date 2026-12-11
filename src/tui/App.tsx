@@ -2,10 +2,12 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Box, useApp, useInput, useStdout } from "ink";
 import type { ModelInfo, Provider } from "../agent/types.js";
 import { saveSelection } from "../config/userConfig.js";
-import type { ProviderStatus } from "../providers/registry.js";
+import { saveCredential } from "../config/credentials.js";
+import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
 import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import { TOOLS } from "../tools/registry.js";
+import { ApiKeyPrompt } from "./ApiKeyPrompt.js";
 import { InputBox } from "./InputBox.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
@@ -19,6 +21,7 @@ import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
   getProvider: (providerId: string) => Provider;
+  refreshProvider?: (providerId: string) => void;
   providerStatuses: ProviderStatus[];
   initialProviderId: string;
   initialTheme: Theme;
@@ -61,6 +64,8 @@ export function App(props: AppProps) {
   const [theme, setTheme] = useState(props.initialTheme);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [themeList, setThemeList] = useState<Theme[]>([]);
+  const [providerStatuses, setProviderStatuses] = useState(props.providerStatuses);
+  const [apiKeyDef, setApiKeyDef] = useState<ProviderDef | null>(null);
   const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
@@ -80,7 +85,7 @@ export function App(props: AppProps) {
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
       const provider = props.getProvider(id);
-      const def = props.providerStatuses.find((s) => s.def.id === id)?.def;
+      const def = providerStatuses.find((s) => s.def.id === id)?.def;
       const fallback = (): ModelInfo[] => (def?.staticModels ?? []).map((m) => ({ id: m }));
       if (!provider.listModels) return fallback();
       try {
@@ -102,11 +107,11 @@ export function App(props: AppProps) {
   };
 
   const setProviderOnly = (id: string): boolean => {
-    const status = props.providerStatuses.find((s) => s.def.id === id);
+    const status = providerStatuses.find((s) => s.def.id === id);
     if (!status) {
       dispatch({
         type: "system",
-        text: `Unknown provider: ${id}. Available: ${props.providerStatuses.map((s) => s.def.id).join(", ")}`,
+        text: `Unknown provider: ${id}. Available: ${providerStatuses.map((s) => s.def.id).join(", ")}`,
       });
       return false;
     }
@@ -114,6 +119,24 @@ export function App(props: AppProps) {
     applySelection(id, nextModel);
     return true;
   };
+
+  const handleSaveApiKey = (key: string) => {
+    if (!apiKeyDef) return;
+    const def = apiKeyDef;
+    saveCredential(def.id, key);
+    props.refreshProvider?.(def.id);
+    setProviderStatuses(listProviderStatuses());
+    setApiKeyDef(null);
+    setPickerOpen(false);
+    if (def.id !== providerRef.current) setProviderOnly(def.id);
+    dispatch({
+      type: "system",
+      text: `API key saved for ${def.label} (stored in ~/.bigo/credentials.json)`,
+    });
+  };
+
+  const currentStatus = providerStatuses.find((s) => s.def.id === providerId);
+  const keyMissing = Boolean(currentStatus?.def.requiresKey && !currentStatus?.configured);
 
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
@@ -242,7 +265,7 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen || themePickerOpen || sessionPickerOpen) return; // pickers own the keyboard while open
+    if (pickerOpen || themePickerOpen || sessionPickerOpen || apiKeyDef) return; // pickers/prompts own the keyboard while open
     if (key.ctrl && input === "o") {
       setShowFullResults((v) => !v);
       return;
@@ -313,22 +336,31 @@ export function App(props: AppProps) {
           width={width}
         />
       )}
-      {pickerOpen && (
+      {apiKeyDef && (
+        <ApiKeyPrompt
+          def={apiKeyDef}
+          onSubmit={handleSaveApiKey}
+          onClose={() => setApiKeyDef(null)}
+          width={width}
+        />
+      )}
+      {pickerOpen && !apiKeyDef && (
         <ModelPicker
-          statuses={props.providerStatuses}
+          statuses={providerStatuses}
           currentProviderId={providerId}
           currentModel={model}
           loadModels={loadModels}
           onSelect={applySelection}
+          onRequestApiKey={(def) => setApiKeyDef(def)}
           onClose={() => setPickerOpen(false)}
           spinner={spinner}
           width={width}
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen || sessionPickerOpen}
+        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen || sessionPickerOpen || apiKeyDef !== null}
         placeholder={
-          pickerOpen || themePickerOpen || sessionPickerOpen
+          pickerOpen || themePickerOpen || sessionPickerOpen || apiKeyDef
             ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
@@ -347,6 +379,7 @@ export function App(props: AppProps) {
         providerId={providerId}
         usage={state.usage}
         autoAllow={props.autoAllow}
+        keyMissing={keyMissing}
         showFullResults={showFullResults}
         width={width}
       />
@@ -359,10 +392,15 @@ function createInitialStateWithWelcome(props: AppProps) {
   const welcome = props.resumed
     ? `BigO · resumed session ${props.session.id} · ${props.initialProviderId} · ${props.initialModel}`
     : `BigO · ${props.initialProviderId} · ${props.initialModel} · session ${props.session.id}`;
+  const initialStatus = props.providerStatuses.find((s) => s.def.id === props.initialProviderId);
+  const keyWarning =
+    initialStatus?.def.requiresKey && !initialStatus.configured
+      ? `\n⚠ No API key for ${props.initialProviderId} yet — run /providers, select it, and press Enter to set one.`
+      : "";
   const replay = (props.initialEntries ?? []).map((e, i) => ({ ...e, id: i + 2 }));
   return {
     ...createInitialState(),
-    entries: [{ id: 1, kind: "system" as const, text: `${welcome}\n${HELP}` }, ...replay],
+    entries: [{ id: 1, kind: "system" as const, text: `${welcome}${keyWarning}\n${HELP}` }, ...replay],
     nextId: 2 + replay.length,
   };
 }

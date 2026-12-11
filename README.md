@@ -50,6 +50,7 @@ Custom themes are plain JSON files — **BigO can create its own**: ask it to wr
 Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `BIGO_BASE_URL` (+ optional `BIGO_API_KEY`). Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none).
 
 - **In the TUI:** `/model` or `/providers` opens a searchable picker — ↑/↓ through providers (configured/missing-key marked), Enter, then type to search that provider's live model list (`GET /models`, non-chat models filtered, built-in fallback list offline), Enter to select. Selections persist to `~/.bigo/config.json` and are restored on next launch.
+- **No key yet? No problem:** interactive launches (`bigo`, TUI or REPL) open without any key set — the header/status bar warns `no key`, and in `/providers` pressing Enter (or `K`) on an unconfigured provider opens a masked key prompt. Keys save to `~/.bigo/credentials.json` (`0600`); env vars still take precedence over stored keys. REPL: `/setkey [providerId]`. Non-interactive one-shots still require a key and say so.
 - **Precedence:** `--provider`/`--model` flags > `BIGO_PROVIDER`/`BIGO_MODEL` env > saved selection > first keyed provider > OpenRouter default.
 - **One-shot/REPL:** `--provider <id> --model <id>`, or `/providers` + `/provider <id>` in the readline REPL.
 
