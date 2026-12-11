@@ -7,7 +7,7 @@ import {
   RETRY_BASE_MS,
   RETRY_MAX_MS,
 } from "../config/constants.js";
-import type { Message, Pricing, Provider, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
+import type { Message, ModelInfo, Pricing, Provider, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
 
 type DeltaToolCall = {
   index?: number;
@@ -79,6 +79,10 @@ export class ProviderError extends Error {
 export interface OpenRouterOptions {
   fetchFn?: typeof fetch;
   baseUrl?: string;
+  /** Display name in errors (defaults to "Provider"). */
+  name?: string;
+  /** Send the X-Title header (OpenRouter attribution). */
+  title?: boolean;
   /** Per-attempt deadline for the whole streamed response. */
   timeoutMs?: number;
   /** Extra attempts after the first failure (default 2). */
@@ -91,7 +95,10 @@ export interface OpenRouterOptions {
 
 const isRetryableStatus = (s: number) => s === 429 || s >= 500;
 
-export class OpenRouterProvider implements Provider {
+const NON_CHAT_MODEL_RE = /(embed|whisper|tts|audio|moderation|dall-e|image|rerank|classifier|speech|transcrib)/i;
+
+/** OpenAI-compatible chat-completions backend (OpenRouter, OpenAI, Groq, Ollama, …). */
+export class OpenAICompatibleProvider implements Provider {
   private fetchFn: typeof fetch;
   private baseUrl: string;
   private timeoutMs: number;
@@ -99,10 +106,13 @@ export class OpenRouterProvider implements Provider {
   private fallbackModel?: string;
   private sleepFn: (ms: number) => Promise<void>;
   private retryBaseMs: number;
+  private name: string;
+  private title: boolean;
   private pricingCache = new Map<string, Pricing | undefined>();
+  private modelsCache?: Promise<ModelInfo[]>;
 
   constructor(
-    private apiKey: string,
+    private apiKey: string | undefined,
     fetchFnOrOptions: typeof fetch | OpenRouterOptions = fetch,
     baseUrl?: string,
   ) {
@@ -110,11 +120,61 @@ export class OpenRouterProvider implements Provider {
       typeof fetchFnOrOptions === "function" ? { fetchFn: fetchFnOrOptions } : fetchFnOrOptions;
     this.fetchFn = opts.fetchFn ?? fetch;
     this.baseUrl = baseUrl ?? opts.baseUrl ?? OPENROUTER_BASE_URL;
+    this.name = opts.name ?? "Provider";
+    this.title = opts.title ?? false;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
     this.fallbackModel = opts.fallbackModel;
     this.retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+      ...(this.title ? { "X-Title": APP_NAME } : {}),
+      ...extra,
+    };
+  }
+
+  async listModels(): Promise<ModelInfo[]> {
+    this.modelsCache ??= this.fetchModels();
+    return this.modelsCache;
+  }
+
+  private async fetchModels(): Promise<ModelInfo[]> {
+    const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: this.authHeaders() });
+    if (!res.ok) {
+      throw new ProviderError(
+        `${this.name} models request failed (${res.status})`,
+        res.status,
+        isRetryableStatus(res.status),
+      );
+    }
+    const json = (await res.json()) as {
+      data?: {
+        id?: string;
+        name?: string;
+        context_length?: number;
+        context_window?: number;
+        pricing?: { prompt?: string; completion?: string };
+      }[];
+    };
+    return (json.data ?? [])
+      .filter((m): m is typeof m & { id: string } => typeof m.id === "string" && m.id.length > 0)
+      .filter((m) => !NON_CHAT_MODEL_RE.test(`${m.id} ${m.name ?? ""}`))
+      .map((m) => {
+        const prompt = Number(m.pricing?.prompt);
+        const completion = Number(m.pricing?.completion);
+        return {
+          id: m.id,
+          ...(m.name && m.name !== m.id ? { name: m.name } : {}),
+          ...((m.context_length ?? m.context_window) ? { contextLength: m.context_length ?? m.context_window } : {}),
+          ...(Number.isFinite(prompt) && Number.isFinite(completion)
+            ? { pricing: { promptPerToken: prompt, completionPerToken: completion } }
+            : {}),
+        } satisfies ModelInfo;
+      });
   }
 
   setFallbackModel(model: string | undefined): void {
@@ -125,20 +185,7 @@ export class OpenRouterProvider implements Provider {
     if (this.pricingCache.has(model)) return this.pricingCache.get(model);
     let pricing: Pricing | undefined;
     try {
-      const res = await this.fetchFn(`${this.baseUrl}/models`, {
-        headers: { Authorization: `Bearer ${this.apiKey}` },
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          data?: { id: string; pricing?: { prompt?: string; completion?: string } }[];
-        };
-        const found = json.data?.find((m) => m.id === model);
-        const prompt = Number(found?.pricing?.prompt);
-        const completion = Number(found?.pricing?.completion);
-        if (Number.isFinite(prompt) && Number.isFinite(completion)) {
-          pricing = { promptPerToken: prompt, completionPerToken: completion };
-        }
-      }
+      pricing = (await this.listModels()).find((m) => m.id === model)?.pricing;
     } catch {
       pricing = undefined;
     }
@@ -210,11 +257,7 @@ export class OpenRouterProvider implements Provider {
     try {
       const res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          "Content-Type": "application/json",
-          "X-Title": APP_NAME,
-        },
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ model, messages, tools, stream: true }),
         signal: controller.signal,
       });
@@ -222,12 +265,12 @@ export class OpenRouterProvider implements Provider {
       if (!res.ok) {
         const body = await res.text();
         throw new ProviderError(
-          `OpenRouter request failed (${res.status}): ${body.slice(0, PROVIDER_ERROR_BODY_CHARS)}`,
+          `${this.name} request failed (${res.status}): ${body.slice(0, PROVIDER_ERROR_BODY_CHARS)}`,
           res.status,
           isRetryableStatus(res.status),
         );
       }
-      if (!res.body) throw new ProviderError("OpenRouter response had no body (streaming unsupported?)");
+      if (!res.body) throw new ProviderError(`${this.name} response had no body (streaming unsupported?)`);
 
       const assembler = new StreamAssembler();
       const reader = res.body.getReader();
@@ -263,7 +306,7 @@ export class OpenRouterProvider implements Provider {
       }
       const timedOut = controller.signal.aborted;
       throw new ProviderError(
-        timedOut ? `OpenRouter request timed out after ${this.timeoutMs}ms` : (err as Error).message,
+        timedOut ? `${this.name} request timed out after ${this.timeoutMs}ms` : (err as Error).message,
         undefined,
         true,
         emitted,
@@ -274,3 +317,6 @@ export class OpenRouterProvider implements Provider {
     }
   }
 }
+
+/** Backwards-compatible name for the original OpenRouter-only export. */
+export { OpenAICompatibleProvider as OpenRouterProvider };

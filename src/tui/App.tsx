@@ -1,16 +1,21 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Box, useApp, useInput, useStdout } from "ink";
-import type { Provider } from "../agent/types.js";
+import type { ModelInfo, Provider } from "../agent/types.js";
+import { saveSelection } from "../config/userConfig.js";
+import type { ProviderStatus } from "../providers/registry.js";
 import type { SessionStore } from "../session.js";
 import { TOOLS } from "../tools/registry.js";
 import { InputBox } from "./InputBox.js";
+import { ModelPicker } from "./ModelPicker.js";
 import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
 import { createInitialState, tuiReducer } from "./state.js";
 import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
-  provider: Provider;
+  getProvider: (providerId: string) => Provider;
+  providerStatuses: ProviderStatus[];
+  initialProviderId: string;
   cwd: string;
   systemPrompt: string;
   session: SessionStore;
@@ -21,7 +26,7 @@ export interface AppProps {
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /model [id] /tools /session /clear /exit
+const HELP = `Commands: /help /model [id] /providers /provider <id> /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -34,19 +39,63 @@ export function App(props: AppProps) {
   const modelRef = useRef(model);
   modelRef.current = model;
 
+  const [providerId, setProviderId] = useState(props.initialProviderId);
+  const providerRef = useRef(providerId);
+  providerRef.current = providerId;
+
+  const [pickerOpen, setPickerOpen] = useState(false);
+
   const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
     createInitialStateWithWelcome(props),
   );
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!state.running) return;
+    if (!state.running && !pickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running]);
+  }, [state.running, pickerOpen]);
+
+  const loadModels = useCallback(
+    async (id: string): Promise<ModelInfo[]> => {
+      const provider = props.getProvider(id);
+      const def = props.providerStatuses.find((s) => s.def.id === id)?.def;
+      const fallback = (): ModelInfo[] => (def?.staticModels ?? []).map((m) => ({ id: m }));
+      if (!provider.listModels) return fallback();
+      try {
+        return await provider.listModels();
+      } catch (err) {
+        if (fallback().length) return fallback();
+        throw err;
+      }
+    },
+    [props],
+  );
+
+  const applySelection = (nextProviderId: string, nextModel: string) => {
+    setProviderId(nextProviderId);
+    setModel(nextModel);
+    saveSelection({ providerId: nextProviderId, model: nextModel });
+    setPickerOpen(false);
+    dispatch({ type: "system", text: `Model set to ${nextProviderId} · ${nextModel}` });
+  };
+
+  const setProviderOnly = (id: string): boolean => {
+    const status = props.providerStatuses.find((s) => s.def.id === id);
+    if (!status) {
+      dispatch({
+        type: "system",
+        text: `Unknown provider: ${id}. Available: ${props.providerStatuses.map((s) => s.def.id).join(", ")}`,
+      });
+      return false;
+    }
+    const nextModel = status.def.defaultModel ?? status.def.staticModels[0] ?? modelRef.current;
+    applySelection(id, nextModel);
+    return true;
+  };
 
   const runner = useAgentRun({
-    provider: props.provider,
+    getProvider: () => props.getProvider(providerRef.current),
     cwd: props.cwd,
     systemPrompt: props.systemPrompt,
     session: props.session,
@@ -71,10 +120,22 @@ export function App(props: AppProps) {
         case "/model":
           if (arg) {
             setModel(arg);
-            dispatch({ type: "system", text: `Model set to ${arg}` });
+            saveSelection({ providerId: providerRef.current, model: arg });
+            dispatch({ type: "system", text: `Model set to ${providerRef.current} · ${arg}` });
           } else {
-            dispatch({ type: "system", text: `Current model: ${modelRef.current}` });
+            setPickerOpen(true);
           }
+          return;
+        case "/providers":
+          setPickerOpen(true);
+          return;
+        case "/provider":
+          if (arg) setProviderOnly(arg);
+          else
+            dispatch({
+              type: "system",
+              text: `Current provider: ${providerRef.current} (use /providers to pick, or /provider <id>)`,
+            });
           return;
         case "/tools":
           dispatch({
@@ -105,6 +166,7 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
+    if (pickerOpen) return; // the picker owns the keyboard while open
     if (state.pendingPermission) {
       if (input === "y" || input === "Y") runner.resolvePermission(true);
       else if (input === "n" || input === "N" || key.escape) runner.resolvePermission(false);
@@ -126,14 +188,28 @@ export function App(props: AppProps) {
           argsSummary={state.pendingPermission.argsSummary}
         />
       )}
+      {pickerOpen && (
+        <ModelPicker
+          statuses={props.providerStatuses}
+          currentProviderId={providerId}
+          currentModel={model}
+          loadModels={loadModels}
+          onSelect={applySelection}
+          onClose={() => setPickerOpen(false)}
+          spinner={spinner}
+          width={width}
+        />
+      )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null}
+        disabled={state.running || state.pendingPermission !== null || pickerOpen}
         placeholder={
-          state.pendingPermission
-            ? "Waiting for permission…"
-            : state.running
-              ? "Agent is running… (Ctrl-C to interrupt)"
-              : "Type a message, / for commands"
+          pickerOpen
+            ? "Close the picker (Esc) to type"
+            : state.pendingPermission
+              ? "Waiting for permission…"
+              : state.running
+                ? "Agent is running… (Ctrl-C to interrupt)"
+                : "Type a message, / for commands"
         }
         onSubmit={handleSubmit}
         onExit={() => exit()}
@@ -143,6 +219,7 @@ export function App(props: AppProps) {
         elapsedMs={elapsedMs}
         tick={tick}
         model={model}
+        providerId={providerId}
         usage={state.usage}
         autoAllow={props.autoAllow}
         width={width}
@@ -153,8 +230,8 @@ export function App(props: AppProps) {
 
 function createInitialStateWithWelcome(props: AppProps) {
   const welcome = props.resumed
-    ? `ai-harness · resumed session ${props.session.id} · model ${props.initialModel}`
-    : `ai-harness · model ${props.initialModel} · session ${props.session.id}`;
+    ? `ai-harness · resumed session ${props.session.id} · ${props.initialProviderId} · ${props.initialModel}`
+    : `ai-harness · ${props.initialProviderId} · ${props.initialModel} · session ${props.session.id}`;
   return {
     ...createInitialState(),
     entries: [{ id: 1, kind: "system" as const, text: `${welcome}\n${HELP}` }],

@@ -1,0 +1,158 @@
+import { OpenAICompatibleProvider } from "../agent/provider.js";
+import type { Provider } from "../agent/types.js";
+import { DEFAULT_MODEL } from "../config/constants.js";
+import { ENV_KEYS, getApiKey, readEnv } from "../config/env.js";
+
+export interface ProviderDef {
+  id: string;
+  label: string;
+  baseUrl: string;
+  /** Env var holding the API key, if any. */
+  envKey?: string;
+  requiresKey: boolean;
+  title?: boolean;
+  defaultModel?: string;
+  /** Fallback model ids shown when the live `/models` fetch fails. */
+  staticModels: string[];
+}
+
+export interface ProviderStatus {
+  def: ProviderDef;
+  configured: boolean;
+}
+
+export const PROVIDER_CATALOG: ProviderDef[] = [
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    envKey: "OPENROUTER_API_KEY",
+    requiresKey: true,
+    title: true,
+    defaultModel: DEFAULT_MODEL,
+    staticModels: ["openai/gpt-4o-mini", "openrouter/free", "anthropic/claude-3.5-sonnet"],
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    envKey: "OPENAI_API_KEY",
+    requiresKey: true,
+    defaultModel: "gpt-4o-mini",
+    staticModels: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+  },
+  {
+    id: "groq",
+    label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    envKey: "GROQ_API_KEY",
+    requiresKey: true,
+    defaultModel: "llama-3.3-70b-versatile",
+    staticModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+  },
+  {
+    id: "together",
+    label: "Together",
+    baseUrl: "https://api.together.xyz/v1",
+    envKey: "TOGETHER_API_KEY",
+    requiresKey: true,
+    staticModels: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"],
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    envKey: "DEEPSEEK_API_KEY",
+    requiresKey: true,
+    defaultModel: "deepseek-chat",
+    staticModels: ["deepseek-chat", "deepseek-reasoner"],
+  },
+  {
+    id: "mistral",
+    label: "Mistral",
+    baseUrl: "https://api.mistral.ai/v1",
+    envKey: "MISTRAL_API_KEY",
+    requiresKey: true,
+    staticModels: ["mistral-large-latest", "mistral-medium-latest"],
+  },
+  {
+    id: "ollama",
+    label: "Ollama (local)",
+    baseUrl: "http://localhost:11434/v1",
+    requiresKey: false,
+    staticModels: [],
+  },
+  {
+    id: "lmstudio",
+    label: "LM Studio (local)",
+    baseUrl: "http://localhost:1234/v1",
+    requiresKey: false,
+    staticModels: [],
+  },
+];
+
+function customDef(env: NodeJS.ProcessEnv): ProviderDef {
+  return {
+    id: "custom",
+    label: "Custom (OpenAI-compatible)",
+    baseUrl: readEnv(env).baseUrl ?? "",
+    envKey: ENV_KEYS.customApiKey,
+    requiresKey: false,
+    staticModels: [],
+  };
+}
+
+export function listProviderDefs(env: NodeJS.ProcessEnv = process.env): ProviderDef[] {
+  return [...PROVIDER_CATALOG, ...(readEnv(env).baseUrl ? [customDef(env)] : [])];
+}
+
+export function getProviderDef(id: string, env: NodeJS.ProcessEnv = process.env): ProviderDef | undefined {
+  const found = PROVIDER_CATALOG.find((d) => d.id === id);
+  if (found) return found;
+  if (id === "custom" && readEnv(env).baseUrl) return customDef(env);
+  return undefined;
+}
+
+export function isConfigured(def: ProviderDef, env: NodeJS.ProcessEnv = process.env): boolean {
+  return !def.requiresKey || Boolean(getApiKey(def.envKey, env));
+}
+
+export function listProviderStatuses(env: NodeJS.ProcessEnv = process.env): ProviderStatus[] {
+  return listProviderDefs(env).map((def) => ({ def, configured: isConfigured(def, env) }));
+}
+
+/** Explicit AI_HARNESS_PROVIDER wins, else the first keyed provider, else openrouter. */
+export function pickDefaultProviderId(env: NodeJS.ProcessEnv = process.env): string {
+  const wanted = readEnv(env).providerId;
+  if (wanted && getProviderDef(wanted, env)) return wanted;
+  const statuses = listProviderStatuses(env);
+  return (
+    statuses.find((s) => s.configured && (s.def.requiresKey || s.def.id === "custom"))?.def.id ??
+    "openrouter"
+  );
+}
+
+export interface CreateProviderOptions {
+  fetchFn?: typeof fetch;
+  fallbackModel?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}): Provider {
+  const def = typeof idOrDef === "string" ? getProviderDef(idOrDef) : idOrDef;
+  if (!def) {
+    throw new Error(
+      `Unknown provider: ${idOrDef}. Available: ${listProviderDefs().map((d) => d.id).join(", ")}`,
+    );
+  }
+  return new OpenAICompatibleProvider(getApiKey(def.envKey), {
+    fetchFn: opts.fetchFn,
+    baseUrl: def.baseUrl,
+    name: def.label,
+    title: def.title,
+    fallbackModel: opts.fallbackModel,
+    timeoutMs: opts.timeoutMs,
+    maxRetries: opts.maxRetries,
+  });
+}

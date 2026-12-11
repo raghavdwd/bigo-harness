@@ -15,6 +15,7 @@ export function StatusBar({
   elapsedMs,
   tick,
   model,
+  providerId,
   usage,
   autoAllow,
   width,
@@ -23,6 +24,7 @@ export function StatusBar({
   elapsedMs: number;
   tick: number;
   model: string;
+  providerId?: string;
   usage: UsageTotals;
   autoAllow: boolean;
   width: number;
@@ -43,6 +45,7 @@ export function StatusBar({
         )}
       </Text>
       <Text dimColor>
+        {providerId ? `${providerId} · ` : ""}
         {model} · {formatTokens(tokens)} tok · {formatCost(usage.costUsd)} ·{" "}
         {autoAllow ? "--yes" : "ask"}
       </Text>

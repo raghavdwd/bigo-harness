@@ -3,19 +3,25 @@ import { createElement } from "react";
 import readline from "node:readline";
 import { render } from "ink";
 import { runAgent } from "./agent/loop.js";
-import { OpenRouterProvider } from "./agent/provider.js";
+import type { Provider } from "./agent/types.js";
 import {
   DEFAULT_MAX_STEPS,
-  DEFAULT_MODEL,
   DEFAULT_RETRIES,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_TIMEOUT_SEC,
   TOOL_CALL_LOG_CHARS,
   TOOL_RESULT_LOG_CHARS,
 } from "./config/constants.js";
-import { readEnv } from "./config/env.js";
+import { getApiKey, readEnv } from "./config/env.js";
+import { loadSelection, saveSelection } from "./config/userConfig.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { createPermissionFn } from "./permissions.js";
+import {
+  createProvider,
+  getProviderDef,
+  listProviderStatuses,
+  pickDefaultProviderId,
+} from "./providers/registry.js";
 import { SessionStore } from "./session.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -28,7 +34,8 @@ Usage:
   ai-harness --print "<task>"     one task; stdout is only the model's text
 
 Options:
-  --model <id>        OpenRouter model id (default: $AI_HARNESS_MODEL or openai/gpt-4o-mini)
+  --model <id>        model id for the selected provider (default: $AI_HARNESS_MODEL or provider default)
+  --provider <id>     provider id: openrouter, openai, groq, together, deepseek, mistral, ollama, lmstudio, custom
   --yes               auto-allow write/bash tools (use carefully)
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
@@ -41,15 +48,17 @@ Options:
   --no-tui            use the plain readline REPL instead of the TUI
   -h, --help          show this help
 
-Env: OPENROUTER_API_KEY (required), AI_HARNESS_MODEL, AI_HARNESS_FALLBACK_MODEL, AI_HARNESS_HOME
+Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, AI_HARNESS_PROVIDER, AI_HARNESS_MODEL,
+     AI_HARNESS_FALLBACK_MODEL, AI_HARNESS_BASE_URL (custom provider), AI_HARNESS_HOME
 
-REPL commands: /help /model [id] /tools /session /clear /exit`;
+REPL commands: /help /model [id] /providers /provider <id> /tools /session /clear /exit`;
 
 interface Args {
   task?: string;
   print: boolean;
   yes: boolean;
   model?: string;
+  providerId?: string;
   fallbackModel?: string;
   maxSteps: number;
   maxCostUsd?: number;
@@ -76,12 +85,13 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--tui") args.tui = true;
     else if (a === "--no-tui") args.noTui = true;
     else if (a === "--model") args.model = argv[++i];
+    else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
     else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
     else if (a === "--retries") args.retries = Number(argv[++i]) || 0;
     else if (a === "--session") args.sessionId = argv[++i];
-    else if (a === "--max-steps") args.maxSteps = Number(argv[++i]) || 25;
+    else if (a === "--max-steps") args.maxSteps = Number(argv[++i]) || DEFAULT_MAX_STEPS;
     else positional.push(a);
   }
   if (positional.length) args.task = positional.join(" ");
@@ -96,19 +106,50 @@ async function main(): Promise<void> {
   }
 
   const env = readEnv();
-  const apiKey = env.openRouterApiKey;
-  if (!apiKey) {
-    console.error("Missing OPENROUTER_API_KEY. Set it in your environment (see https://openrouter.ai).");
+  const saved = loadSelection();
+  const providerStatuses = listProviderStatuses();
+  const initialProviderId =
+    args.providerId ?? env.providerId ?? saved.providerId ?? pickDefaultProviderId();
+  const initialDef = getProviderDef(initialProviderId);
+  if (!initialDef) {
+    console.error(
+      `Unknown provider: ${initialProviderId}. Available: ${providerStatuses.map((s) => s.def.id).join(", ")}`,
+    );
+    process.exit(2);
+  }
+  if (initialDef.requiresKey && !getApiKey(initialDef.envKey)) {
+    console.error(
+      `Missing ${initialDef.envKey} for provider ${initialDef.id}. Set it, or pick another provider with --provider (configured: ${
+        providerStatuses.filter((s) => s.configured).map((s) => s.def.id).join(", ") || "none"
+      }).`,
+    );
     process.exit(2);
   }
 
-  let model = args.model ?? env.defaultModel ?? DEFAULT_MODEL;
+  let currentProviderId = initialProviderId;
+  let model =
+    args.model ??
+    env.defaultModel ??
+    (saved.providerId === initialProviderId ? saved.model : undefined) ??
+    initialDef.defaultModel ??
+    initialDef.staticModels[0] ??
+    "";
   const cwd = process.cwd();
-  const provider = new OpenRouterProvider(apiKey, {
-    timeoutMs: args.timeoutMs,
-    maxRetries: args.retries,
-    fallbackModel: args.fallbackModel ?? env.fallbackModel,
-  });
+
+  const providerCache = new Map<string, Provider>();
+  const getProvider = (id: string): Provider => {
+    let p = providerCache.get(id);
+    if (!p) {
+      p = createProvider(id, {
+        timeoutMs: args.timeoutMs,
+        maxRetries: args.retries,
+        fallbackModel: id === initialProviderId ? (args.fallbackModel ?? env.fallbackModel) : undefined,
+      });
+      providerCache.set(id, p);
+    }
+    return p;
+  };
+  let provider = getProvider(initialProviderId);
   const permission = createPermissionFn(args.yes);
   const session = new SessionStore(
     args.sessionId ?? (args.resume ? SessionStore.latestId() : undefined),
@@ -116,8 +157,8 @@ async function main(): Promise<void> {
   const systemPrompt = buildSystemPrompt(cwd);
 
   const runTask = async (task: string, history: ReturnType<SessionStore["loadMessages"]>) => {
-    process.stderr.write(`\n[session ${session.id} · model ${model}]\n`);
-    const pricing = await provider.getPricing(model).catch(() => undefined);
+    process.stderr.write(`\n[session ${session.id} · ${currentProviderId} · ${model}]\n`);
+    const pricing = await provider.getPricing?.(model).catch(() => undefined);
     const result = await runAgent({
       provider,
       model,
@@ -158,7 +199,9 @@ async function main(): Promise<void> {
   if (!args.noTui && isTty) {
     const app = render(
       createElement(App, {
-        provider,
+        getProvider,
+        providerStatuses,
+        initialProviderId,
         cwd,
         systemPrompt,
         session,
@@ -174,7 +217,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.log(`ai-harness · model ${model} · session ${session.id}\nType /help for commands, /exit to quit.`);
+  console.log(`ai-harness · ${currentProviderId} · ${model} · session ${session.id}\nType /help for commands, /exit to quit.`);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const ask = (prompt: string): Promise<string> =>
     new Promise((resolve) => rl.question(prompt, resolve));
@@ -192,8 +235,31 @@ async function main(): Promise<void> {
         const next = line.split(/\s+/)[1];
         if (next) {
           model = next;
-          console.log(`model set to ${model}`);
-        } else console.log(`current model: ${model}`);
+          saveSelection({ providerId: currentProviderId, model });
+          console.log(`model set to ${currentProviderId} · ${model}`);
+        } else console.log(`current model: ${currentProviderId} · ${model}`);
+        continue;
+      }
+      if (line === "/providers") {
+        for (const s of providerStatuses) {
+          console.log(
+            `  ${s.def.id === currentProviderId ? "✓" : " "} ${s.def.id} — ${s.def.label} (${s.configured ? (s.def.envKey ?? "local") : `needs ${s.def.envKey}`})`,
+          );
+        }
+        continue;
+      }
+      if (line.startsWith("/provider")) {
+        const next = line.split(/\s+/)[1];
+        const def = next ? getProviderDef(next) : undefined;
+        if (!next) console.log(`current provider: ${currentProviderId} (or use /providers)`);
+        else if (!def) console.log(`unknown provider: ${next}`);
+        else {
+          currentProviderId = next;
+          provider = getProvider(next);
+          model = def.defaultModel ?? def.staticModels[0] ?? model;
+          saveSelection({ providerId: currentProviderId, model });
+          console.log(`provider set to ${next} · ${model}`);
+        }
         continue;
       }
       if (line === "/tools") {

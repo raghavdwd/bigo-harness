@@ -29,6 +29,19 @@ In a terminal, interactive mode opens an Ink TUI inspired by Claude Code:
 
 Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; one-shot and `--print` modes are unchanged. `--tui` forces the TUI, `--no-tui` forces the REPL.
 
+## Providers & model picker
+
+Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `AI_HARNESS_BASE_URL` (+ optional `AI_HARNESS_API_KEY`). Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none).
+
+- **In the TUI:** `/model` or `/providers` opens a searchable picker — ↑/↓ through providers (configured/missing-key marked), Enter, then type to search that provider's live model list (`GET /models`, non-chat models filtered, built-in fallback list offline), Enter to select. Selections persist to `~/.ai-harness/config.json` and are restored on next launch.
+- **Precedence:** `--provider`/`--model` flags > `AI_HARNESS_PROVIDER`/`AI_HARNESS_MODEL` env > saved selection > first keyed provider > OpenRouter default.
+- **One-shot/REPL:** `--provider <id> --model <id>`, or `/providers` + `/provider <id>` in the readline REPL.
+
+```bash
+ai-harness --provider groq --model llama-3.3-70b-versatile "fix the tests"
+AI_HARNESS_PROVIDER=ollama ai-harness        # local models, no key
+```
+
 ## How it works
 
 ```
@@ -81,7 +94,8 @@ you ──► CLI (REPL / one-shot)
 ai-harness                      interactive REPL
 ai-harness "<task>"             one-shot task
 ai-harness --print "<task>"     stdout = model's text only (tools → stderr)
-  --model <id>                  OpenRouter model id
+  --model <id>                  model id for the selected provider
+  --provider <id>               openrouter|openai|groq|together|deepseek|mistral|ollama|lmstudio|custom
   --yes                         auto-allow write/bash tools
   --max-steps <n>               step cap per task (default 25)
   --max-cost <usd>              stop when estimated spend exceeds budget
@@ -100,6 +114,8 @@ System prompt includes the cwd, a shallow file tree, and `AGENTS.md`/`README.md`
 src/cli.ts              entrypoint: args, REPL, slash commands
 src/config/env.ts       all env reads (typed readEnv/secret keys/home resolution)
 src/config/constants.ts shared tunables: defaults, limits, colors
+src/config/userConfig.ts persisted provider/model selection (~/.ai-harness/config.json)
+src/providers/registry.ts provider catalog, defaults, factory (OpenAI-compatible)
 src/agent/loop.ts       the agent loop
 src/agent/provider.ts   OpenRouter SSE client + StreamAssembler
 src/agent/types.ts      Message / ToolCall / Provider interface
@@ -115,6 +131,7 @@ src/tui/Transcript.tsx  transcript, tool cards, diff rendering
 src/tui/markdown.tsx    hand-rolled markdown → Ink renderer
 src/tui/InputBox.tsx    pinned input box, slash menu, history
 src/tui/StatusBar.tsx   spinner + model/tokens/cost/mode bar
+src/tui/ModelPicker.tsx searchable provider/model picker
 src/permissions.ts      prompt/auto-allow policy
 src/session.ts          JSONL session store
 src/prompt.ts           system-prompt assembly

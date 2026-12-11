@@ -45,6 +45,13 @@ export interface ProviderResponse {
   usage?: Usage;
 }
 
+export interface ModelInfo {
+  id: string;
+  name?: string;
+  contextLength?: number;
+  pricing?: Pricing;
+}
+
 /** A model backend. The loop only depends on this interface, so tests can fake it. */
 export interface Provider {
   stream(
@@ -56,6 +63,8 @@ export interface Provider {
   ): Promise<ProviderResponse>;
   /** Best-effort per-token pricing for cost estimates; undefined = unknown. */
   getPricing?(model: string): Promise<Pricing | undefined>;
+  /** List models available from this backend (for provider/model pickers). */
+  listModels?(): Promise<ModelInfo[]>;
 }
 
 export type PermissionRequest = {

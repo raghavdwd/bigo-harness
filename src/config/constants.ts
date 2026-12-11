@@ -2,7 +2,7 @@ export const APP_NAME = "ai-harness";
 export const SESSION_DIR_NAME = ".ai-harness";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
-export const DEFAULT_MODEL = "openai/gpt-4o-mini";
+export const DEFAULT_MODEL = "meta/muse-ember-1.1:free";
 
 export const DEFAULT_MAX_STEPS = 25;
 export const DEFAULT_TIMEOUT_SEC = 120;

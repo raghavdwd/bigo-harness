@@ -6,7 +6,7 @@ import type { SessionStore } from "../session.js";
 import type { TuiAction } from "./state.js";
 
 export interface AgentRunnerOptions {
-  provider: Provider;
+  getProvider: () => Provider;
   cwd: string;
   systemPrompt: string;
   session: SessionStore;
@@ -55,9 +55,10 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
     try {
       const model = o.getModel();
-      const pricing = await o.provider.getPricing?.(model).catch(() => undefined);
+      const provider = o.getProvider();
+      const pricing = await provider.getPricing?.(model).catch(() => undefined);
       const result = await runAgent({
-        provider: o.provider,
+        provider,
         model,
         cwd: o.cwd,
         task,
