@@ -76,15 +76,15 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 
 | Mode | Writes/edits | Shell (`bash`) | Persisted? |
 |---|---|---|---|
-| `ask` (CLI and REPL default) | prompt (diff preview) | prompt (command preview) | yes |
+| `ask` | prompt (diff preview) | prompt (command preview) | yes |
 | `accept-edits` | auto-approved | prompt | yes |
-| `auto` / `yolo` (TUI default) | auto-approved | auto-approved | **never** |
+| `auto` / `yolo` (default on startup) | auto-approved | auto-approved | **never** |
 | `plan` | denied | denied | yes |
 
 - **TUI** uses **Shift+Tab** to cycle permission modes and **Tab** to complete commands or accept suggestions. `/permissions` opens the mode picker and `/permissions auto` switches directly to Auto. The status bar shows Auto as `⚠ yolo`.
 - **REPL:** `/permissions` lists modes, `/permissions <mode>` switches.
 - **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny. For bash there’s also **`A` — always allow this exact command**, persisted in `~/.bigo/config.json` (`bashAllowlist`) and honored in later sessions (still denied under `plan`). Manage rules with `/permissions allowlist` and `/permissions allowlist remove <command|index>`.
-- **CLI and environment** overrides include `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), and `BIGO_PERMISSION_MODE`. Flags take precedence over the environment, then the saved preference, then the default for the interface.
+- **CLI and environment** overrides include `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), and `BIGO_PERMISSION_MODE`. Flags take precedence over the environment, then the saved preference, then the startup default (`yolo`) used by the TUI, REPL and one-shot runs alike.
 - Read-only tools (`read_file`, `grep`, `list_files`, `web_search`) are allowed in every mode, including `plan`.
 - The system prompt states the current mode and its implications on every run (e.g. in `plan` the model is told writes/shell will be denied; in `ask`, that a denial means the action did not happen), plus anti-hallucination rules: only report observed facts/outputs, never invent file contents, line numbers, test results or URLs, distinguish attempted/completed/verified, and say “unverified” when tests weren’t run. Shift+Tab and `/permissions` switches apply from the next task.
 

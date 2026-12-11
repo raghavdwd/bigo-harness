@@ -16,7 +16,7 @@ import {
   DEFAULT_MAX_STEPS,
   DENIED_ARGS_PREVIEW_CHARS,
 } from "../config/constants.js";
-import type { PermissionMode } from "../permissions.js";
+import { DEFAULT_PERMISSION_MODE, type PermissionMode } from "../permissions.js";
 import type { SubagentEvent, SubagentManager } from "../subagents/manager.js";
 import { getTool, getToolDefinitions } from "../tools/registry.js";
 import { ZodError } from "zod";
@@ -407,7 +407,7 @@ async function executeToolCall(
               model: opts.model,
               getProvider: opts.getProvider ?? (() => opts.provider),
               permission: opts.permission,
-              permissionMode: opts.permissionMode ?? "ask",
+              permissionMode: opts.permissionMode ?? DEFAULT_PERMISSION_MODE,
               memorySnapshot: opts.memorySnapshot,
               signal: opts.signal,
               onSubagentEvent: opts.onSubagentEvent,

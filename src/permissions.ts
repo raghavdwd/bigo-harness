@@ -7,6 +7,8 @@ import type { PermissionFn } from "./agent/types.js";
 
 export type PermissionMode = "ask" | "accept-edits" | "yolo" | "plan";
 
+export const DEFAULT_PERMISSION_MODE: PermissionMode = "yolo";
+
 export interface PermissionModeInfo {
   id: PermissionMode;
   label: string;

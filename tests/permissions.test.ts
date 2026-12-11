@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   addBashAllowRule,
   decidePermission,
+  DEFAULT_PERMISSION_MODE,
   loadBashAllowlist,
   nextPermissionMode,
   parsePermissionMode,
@@ -16,6 +17,12 @@ import {
 import { PermissionsPicker } from "../src/tui/PermissionsPicker.js";
 
 const none = new Set<string>();
+
+describe("DEFAULT_PERMISSION_MODE", () => {
+  it("is yolo (startup default in every interface)", () => {
+    expect(DEFAULT_PERMISSION_MODE).toBe("yolo");
+  });
+});
 
 describe("parsePermissionMode", () => {
   it("accepts canonical names and aliases", () => {

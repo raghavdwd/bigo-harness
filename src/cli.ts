@@ -20,6 +20,7 @@ import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
 import { buildSystemPrompt, joinInstructions } from "./prompt.js";
 import {
   createPermissionFn,
+  DEFAULT_PERMISSION_MODE,
   loadBashAllowlist,
   parsePermissionMode,
   PERMISSION_MODES,
@@ -75,7 +76,7 @@ Options:
   --init              generate AGENTS.md for the current project, then exit
   --theme <name>      UI theme (built-in or ~/.bigo/themes/*.json / .bigo/themes/*.json)
   --yes               auto-allow write/bash tools (use carefully; same as --yolo)
-  --yolo              bypass all permission prompts, session only (use carefully)
+  --yolo              bypass all permission prompts, session only (use carefully; also the startup default)
   --permission-mode <mode>  ask | accept-edits | auto (yolo) | plan
   --max-steps <n>     model steps before a checkpoint or unattended stop (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
@@ -381,7 +382,7 @@ async function main(): Promise<void> {
     (args.yolo || args.yes ? "yolo" : undefined) ??
     parsePermissionMode(env.permissionMode ?? "") ??
     (savedParsedMode && savedParsedMode !== "yolo" ? savedParsedMode : undefined);
-  let currentPermissionMode: PermissionMode = preferredPermissionMode ?? "ask";
+  let currentPermissionMode: PermissionMode = preferredPermissionMode ?? DEFAULT_PERMISSION_MODE;
   const permission = createPermissionFn(() => currentPermissionMode);
   let initialSessionId = args.sessionId;
   let resumedExisting = false;
@@ -637,7 +638,7 @@ async function main(): Promise<void> {
       suggestionsEnabled:
         !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
       learningEnabled,
-      initialPermissionMode: preferredPermissionMode ?? "yolo",
+      initialPermissionMode: preferredPermissionMode ?? DEFAULT_PERMISSION_MODE,
       alternateScreen: useAltScreen,
       maxSteps: args.maxSteps,
       maxCostUsd: args.maxCostUsd,
