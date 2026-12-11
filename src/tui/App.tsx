@@ -40,6 +40,8 @@ export function App(props: AppProps) {
   const { stdout } = useStdout();
   const columns = (stdout as { columns?: number }).columns;
   const width = columns && columns > 0 ? columns : 80;
+  const rows = (stdout as { rows?: number }).rows;
+  const height = rows && rows > 0 ? rows : 24;
 
   const [model, setModel] = useState(props.initialModel);
   const modelRef = useRef(model);
@@ -256,6 +258,7 @@ export function App(props: AppProps) {
         active={state.active}
         spinner={spinner}
         width={width}
+        height={height}
         showFullResults={showFullResults}
       />
       {state.pendingPermission && (

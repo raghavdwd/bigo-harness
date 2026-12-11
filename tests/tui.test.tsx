@@ -5,7 +5,7 @@ import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
-import { EntryView } from "../src/tui/Transcript.js";
+import { EntryView, Transcript } from "../src/tui/Transcript.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
   addToHistory,
@@ -185,6 +185,23 @@ describe("markdown rendering", () => {
     expect(await md("```ts\nconst partial = 1;")).toContain("const partial = 1;");
     expect(await md("\\*literal\\* text")).toContain("*literal* text");
     expect(await md("unclosed **bold")).toContain("**bold");
+  });
+});
+
+describe("transcript height budget", () => {
+  it("keeps only the latest active entries live in a short terminal", async () => {
+    const active = [0, 1, 2, 3, 4].map((i) => ({
+      id: i + 1,
+      kind: "user" as const,
+      text: `unique-msg-${i}`,
+    }));
+    const frame = await renderFrame(
+      createElement(Transcript, { entries: [], active, spinner: "⠋", width: 80, height: 10 }),
+    );
+    expect(frame).toContain("unique-msg-4");
+    expect(frame).toContain("2 earlier entries in this turn");
+    expect(frame).not.toContain("unique-msg-0");
+    expect(frame).not.toContain("unique-msg-1");
   });
 });
 

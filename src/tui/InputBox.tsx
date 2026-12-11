@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { useTheme } from "./theme.js";
 import {
@@ -28,6 +28,9 @@ export function InputBox({
   const [histCursor, setHistCursor] = useState<HistoryCursor>({ index: null, draft: "" });
   const [slashIndex, setSlashIndex] = useState(0);
   const [menuDismissedFor, setMenuDismissedFor] = useState<string | null>(null);
+  // Guard against duplicate Enter events (CRLF/key-repeat) submitting twice
+  // before React state updates flush: reset on any non-Return key.
+  const submittedRef = useRef(false);
 
   const commands = filterSlashCommands(value);
   const menuOpen = !disabled && commands.length > 0 && menuDismissedFor !== value;
@@ -41,15 +44,18 @@ export function InputBox({
   };
 
   const submit = (text: string) => {
-    if (!text.trim()) return;
+    if (submittedRef.current || !text.trim()) return;
+    submittedRef.current = true;
     setHistory((h) => addToHistory(h, text));
     setHistCursor({ index: null, draft: "" });
     setText("");
+    submittedRef.current = true;
     onSubmit(text);
   };
 
   useInput(
     (input, key) => {
+      if (!key.return) submittedRef.current = false;
       if (key.ctrl) {
         switch (input) {
           case "c":

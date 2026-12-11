@@ -37,6 +37,8 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   );
 
   const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
+    // Ref guard (not state): duplicate Enter events in one batch see stale state.
+    if (abortRef.current) return;
     const o = optsRef.current;
     const controller = new AbortController();
     abortRef.current = controller;

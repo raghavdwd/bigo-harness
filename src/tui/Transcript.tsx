@@ -175,19 +175,65 @@ export function PermissionPrompt({
   );
 }
 
+function wrappedLines(text: string, w: number): number {
+  const width = Math.max(10, w);
+  return text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / width)), 0);
+}
+
+/** Rough rendered height of an entry, used to keep the dynamic region within the terminal. */
+export function estimateEntryLines(entry: Entry, width: number, expanded: boolean): number {
+  switch (entry.kind) {
+    case "user":
+      return 1 + wrappedLines(entry.text, width - 4);
+    case "assistant":
+      return 1 + wrappedLines(entry.text, width - 5);
+    case "system":
+      return 1 + wrappedLines(entry.text, width - 3);
+    case "tool": {
+      let lines = 2;
+      if (entry.preview) {
+        const n = entry.preview.split("\n").length;
+        lines += Math.min(n, DIFF_PREVIEW_LINES) + (n > DIFF_PREVIEW_LINES ? 1 : 0);
+      }
+      if (entry.status !== "running" && (entry.result ?? entry.resultPreview)) {
+        lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : 1;
+      }
+      return lines;
+    }
+  }
+}
+
 export function Transcript({
   entries,
   active,
   spinner,
   width,
+  height,
   showFullResults = false,
 }: {
   entries: Entry[];
   active: Entry[];
   spinner: string;
   width: number;
+  height?: number;
   showFullResults?: boolean;
 }) {
+  // Keep the live region shorter than the terminal: Ink repaints overflowing
+  // dynamic output into scrollback, duplicating lines (observed in practice).
+  // Entries beyond the budget still land in <Static> scrollback at turn end.
+  const budget = height ? Math.max(6, height - 8) : Number.POSITIVE_INFINITY;
+  let used = 0;
+  let firstKept = active.length;
+  for (let i = active.length - 1; i >= 0; i--) {
+    const lines = estimateEntryLines(active[i], width, showFullResults);
+    if (i < active.length - 1 && used + lines > budget) break;
+    used += lines;
+    firstKept = i;
+  }
+  const visibleActive = active.slice(firstKept);
+  const dropped = firstKept;
+  const theme = useTheme();
+
   return (
     <Box flexDirection="column" width={width}>
       <Static items={entries}>
@@ -196,7 +242,12 @@ export function Transcript({
         )}
       </Static>
       <Box flexDirection="column">
-        {active.map((entry) => (
+        {dropped > 0 && (
+          <Text color={theme.colors.muted}>
+            ⋮ {dropped} earlier {dropped === 1 ? "entry" : "entries"} in this turn
+          </Text>
+        )}
+        {visibleActive.map((entry) => (
           <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
         ))}
       </Box>
