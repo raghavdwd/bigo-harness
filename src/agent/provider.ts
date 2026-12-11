@@ -91,6 +91,8 @@ export interface OpenRouterOptions {
   maxRetries?: number;
   /** Model tried (with its own retries) after the primary model fails. */
   fallbackModel?: string;
+  /** Drop live-list models that don't serve `/chat/completions` (per `supported_endpoints`). */
+  chatCompletionsOnly?: boolean;
   sleepFn?: (ms: number) => Promise<void>;
   retryBaseMs?: number;
 }
@@ -106,6 +108,7 @@ export class OpenAICompatibleProvider implements Provider {
   private timeoutMs: number;
   private maxRetries: number;
   private fallbackModel?: string;
+  private chatCompletionsOnly: boolean;
   private sleepFn: (ms: number) => Promise<void>;
   private retryBaseMs: number;
   private name: string;
@@ -129,6 +132,7 @@ export class OpenAICompatibleProvider implements Provider {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
     this.fallbackModel = opts.fallbackModel;
+    this.chatCompletionsOnly = opts.chatCompletionsOnly ?? false;
     this.retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
@@ -171,11 +175,18 @@ export class OpenAICompatibleProvider implements Provider {
         context_length?: number;
         context_window?: number;
         pricing?: { prompt?: string; completion?: string };
+        supported_endpoints?: string[];
       }[];
     };
     return (json.data ?? [])
       .filter((m): m is typeof m & { id: string } => typeof m.id === "string" && m.id.length > 0)
       .filter((m) => !NON_CHAT_MODEL_RE.test(`${m.id} ${m.name ?? ""}`))
+      .filter(
+        (m) =>
+          !this.chatCompletionsOnly ||
+          !Array.isArray(m.supported_endpoints) ||
+          m.supported_endpoints.includes("/chat/completions"),
+      )
       .map((m) => {
         const prompt = Number(m.pricing?.prompt);
         const completion = Number(m.pricing?.completion);

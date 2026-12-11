@@ -12,6 +12,8 @@ export interface ProviderDef {
   envKey?: string;
   requiresKey: boolean;
   title?: boolean;
+  /** Only list models serving `/chat/completions` (some providers gate models to other routes). */
+  chatCompletionsOnly?: boolean;
   defaultModel?: string;
   /** Fallback model ids shown when the live `/models` fetch fails. */
   staticModels: string[];
@@ -41,6 +43,18 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     requiresKey: true,
     defaultModel: "gpt-4o-mini",
     staticModels: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+  },
+  {
+    // Command Code Provider API (OpenAI-compatible). Claude models there are
+    // /messages-only, so the live list is filtered to chat-capable models.
+    id: "commandcode",
+    label: "Command Code",
+    baseUrl: "https://api.commandcode.ai/provider/v1",
+    envKey: "CMD_API_KEY",
+    requiresKey: true,
+    chatCompletionsOnly: true,
+    defaultModel: "deepseek/deepseek-v4-flash",
+    staticModels: ["deepseek/deepseek-v4-flash", "gpt-5.5", "moonshotai/Kimi-K2.7-Code"],
   },
   {
     id: "groq",
@@ -107,8 +121,10 @@ export function listProviderDefs(env: NodeJS.ProcessEnv = process.env): Provider
   return [...PROVIDER_CATALOG, ...(readEnv(env).baseUrl ? [customDef(env)] : [])];
 }
 
+const PROVIDER_ALIASES: Record<string, string> = { "command-code": "commandcode" };
+
 export function getProviderDef(id: string, env: NodeJS.ProcessEnv = process.env): ProviderDef | undefined {
-  const found = PROVIDER_CATALOG.find((d) => d.id === id);
+  const found = PROVIDER_CATALOG.find((d) => d.id === (PROVIDER_ALIASES[id] ?? id));
   if (found) return found;
   if (id === "custom" && readEnv(env).baseUrl) return customDef(env);
   return undefined;
@@ -161,6 +177,7 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
     title: def.title,
     cachePrompt: def.id === "openrouter",
     fallbackModel: opts.fallbackModel,
+    chatCompletionsOnly: def.chatCompletionsOnly,
     timeoutMs: opts.timeoutMs,
     maxRetries: opts.maxRetries,
   });

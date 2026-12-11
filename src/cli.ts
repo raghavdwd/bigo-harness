@@ -69,7 +69,7 @@ Usage:
 
 Options:
   --model <id>        model id for the selected provider (default: $BIGO_MODEL or provider default)
-  --provider <id>     provider id: openrouter, openai, groq, together, deepseek, mistral, ollama, lmstudio, custom
+  --provider <id>     provider id: openrouter, openai, commandcode, groq, together, deepseek, mistral, ollama, lmstudio, custom
   --instructions <text>  extra custom instructions for this session
   --init              generate AGENTS.md for the current project, then exit
   --theme <name>      UI theme (built-in or ~/.bigo/themes/*.json / .bigo/themes/*.json)

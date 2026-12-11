@@ -61,6 +61,8 @@ export const SECRET_ENV_KEYS = [
   "ANTHROPIC_API_KEY",
   "BIGO_API_KEY",
   "AI_HARNESS_API_KEY",
+  "CMD_API_KEY",
+  "COMMAND_CODE_API_KEY",
 ] as const;
 
 export interface AppEnv {

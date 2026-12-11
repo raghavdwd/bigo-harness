@@ -24,6 +24,7 @@ import {
 
 afterEach(() => {
   delete process.env.OPENAI_API_KEY;
+  delete process.env.CMD_API_KEY;
 });
 
 describe("provider registry", () => {
@@ -47,6 +48,19 @@ describe("provider registry", () => {
     expect(statuses.find((s) => s.def.id === "openai")?.configured).toBe(true);
     expect(statuses.find((s) => s.def.id === "openrouter")?.configured).toBe(false);
     expect(isConfigured(getProviderDef("ollama")!, {})).toBe(true);
+  });
+
+  it("registers Command Code (CMD_API_KEY, command-code alias, default pick)", () => {
+    const def = getProviderDef("commandcode")!;
+    expect(def.baseUrl).toBe("https://api.commandcode.ai/provider/v1");
+    expect(def.envKey).toBe("CMD_API_KEY");
+    expect(def.requiresKey).toBe(true);
+    expect(def.chatCompletionsOnly).toBe(true);
+    expect(def.defaultModel).toBe("deepseek/deepseek-v4-flash");
+    expect(getProviderDef("command-code")?.id).toBe("commandcode");
+    expect(isConfigured(def, { CMD_API_KEY: "k" })).toBe(true);
+    expect(isConfigured(def, {})).toBe(false);
+    expect(pickDefaultProviderId({ CMD_API_KEY: "k" })).toBe("commandcode");
   });
 
   it("saved selection round-trips through config.json", () => {
@@ -82,6 +96,29 @@ describe("createProvider + listModels", () => {
     expect(auth).toBe("Bearer test-key");
     expect(models.map((m) => m.id)).toEqual(["gpt-x", "gpt-y"]);
     expect(models[1].contextLength).toBe(128000);
+  });
+
+  it("filters Command Code models to chat-completions-capable ones", async () => {
+    process.env.CMD_API_KEY = "cmd-test-key";
+    let auth = "";
+    let url = "";
+    const fetchFn = (async (u: string, init?: { headers?: Record<string, string> }) => {
+      url = u;
+      auth = init?.headers?.Authorization ?? "";
+      return Response.json({
+        data: [
+          { id: "deepseek/deepseek-v4-flash", supported_endpoints: ["/chat/completions", "/responses"] },
+          { id: "claude-sonnet-4-6", supported_endpoints: ["/messages"] },
+          { id: "some/model-no-field" },
+        ],
+      });
+    }) as unknown as typeof fetch;
+
+    const provider = createProvider("commandcode", { fetchFn });
+    const models = await provider.listModels!();
+    expect(url).toBe("https://api.commandcode.ai/provider/v1/models");
+    expect(auth).toBe("Bearer cmd-test-key");
+    expect(models.map((m) => m.id)).toEqual(["deepseek/deepseek-v4-flash", "some/model-no-field"]);
   });
 
   it("throws for unknown providers", () => {
