@@ -6,7 +6,7 @@ import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
-import { EntryView, estimateEntryLines, Transcript } from "../src/tui/Transcript.js";
+import { computeViewportWindow, EntryView, estimateEntryLines, Transcript } from "../src/tui/Transcript.js";
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
@@ -326,12 +326,22 @@ describe("transcript height budget", () => {
         height: 12,
         alternateScreen: true,
         chromeLines: 8,
-        scrollLines: 4,
+        scrollTopLine: 4,
       }),
     );
     expect(scrolled).toContain("alt-msg-2");
     expect(scrolled).toContain("alt-msg-3");
     expect(scrolled).not.toContain("alt-msg-5");
+
+    // Overscroll clamps to the top instead of blanking the viewport.
+    const entries2 = [0, 1, 2, 3, 4, 5].map((i) => ({
+      id: i + 1,
+      kind: "user" as const,
+      text: `alt-msg-${i}`,
+    }));
+    const win = computeViewportWindow(entries2, 80, false, 4, 9999);
+    expect(win.startLine).toBe(win.maxStart);
+    expect(win.visible.map((e) => e.id)).toEqual([5, 6]);
   });
 
   it("estimates markdown heights including block margins", () => {

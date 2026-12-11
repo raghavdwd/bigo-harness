@@ -23,7 +23,7 @@ import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionsPicker } from "./PermissionsPicker.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
-import { PermissionPrompt, Transcript } from "./Transcript.js";
+import { computeViewportWindow, PermissionPrompt, Transcript } from "./Transcript.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -96,7 +96,7 @@ export function App(props: AppProps) {
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
-  const [scrollLines, setScrollLines] = useState(0);
+  const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
   const [skillCommands] = useState(() =>
     loadSkills(props.cwd)
       .filter((s) => s.userInvocable)
@@ -210,7 +210,7 @@ export function App(props: AppProps) {
   const handleSubmit = (raw: string) => {
     const text = raw.trim();
     if (!text || state.running || state.pendingPermission) return;
-    setScrollLines(0);
+    setScrollTopLine(null);
 
     if (text.startsWith("/")) {
       const [cmd, ...rest] = text.split(/\s+/);
@@ -414,6 +414,20 @@ export function App(props: AppProps) {
     void runner.run(text);
   };
 
+  const chromeLines =
+    8 +
+    (state.pendingPermission || state.pendingQuestion ? 3 : 0) +
+    (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion
+      ? 12
+      : 0);
+  const viewport = computeViewportWindow(
+    [...state.entries, ...state.active],
+    width,
+    showFullResults,
+    Math.max(4, height - chromeLines),
+    scrollTopLine,
+  );
+
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
     if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion) return; // pickers/prompts own the keyboard while open
@@ -430,13 +444,17 @@ export function App(props: AppProps) {
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;
     }
-    if (key.pageUp) {
-      setScrollLines((v) => v + Math.max(5, height - 12));
-      return;
-    }
-    if (key.pageDown) {
-      setScrollLines((v) => Math.max(0, v - Math.max(5, height - 12)));
-      return;
+    if (props.alternateScreen) {
+      const pageStep = Math.max(5, height - 12);
+      if (key.pageUp || ((key.ctrl || key.meta || key.shift) && key.upArrow)) {
+        setScrollTopLine(Math.max(0, viewport.startLine - (key.pageUp ? pageStep : 3)));
+        return;
+      }
+      if (key.pageDown || ((key.ctrl || key.meta || key.shift) && key.downArrow)) {
+        const next = viewport.startLine + (key.pageDown ? pageStep : 3);
+        setScrollTopLine(next >= viewport.maxStart ? null : next);
+        return;
+      }
     }
     if (state.running && key.ctrl && input === "c") runner.abort();
   });
@@ -455,14 +473,8 @@ export function App(props: AppProps) {
         height={height}
         showFullResults={showFullResults}
         alternateScreen={props.alternateScreen}
-        scrollLines={scrollLines}
-        chromeLines={
-          8 +
-          (state.pendingPermission || state.pendingQuestion ? 3 : 0) +
-          (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion
-            ? 12
-            : 0)
-        }
+        scrollTopLine={scrollTopLine}
+        chromeLines={chromeLines}
       />
       {state.pendingPermission && (
         <PermissionPrompt
@@ -510,7 +522,7 @@ export function App(props: AppProps) {
             store.ensureMeta(props.cwd);
             store.touch(props.cwd);
             setActiveSession(store);
-            setScrollLines(0);
+            setScrollTopLine(null);
             const welcome = `BigO · resumed session ${store.id} · ${providerId} · ${model}`;
             const replay = entriesFromMessages(store.loadMessages(), 2);
             dispatch({
@@ -595,7 +607,7 @@ export function App(props: AppProps) {
         permissionMode={permissionMode}
         keyMissing={keyMissing}
         showFullResults={showFullResults}
-        scrolled={scrollLines > 0}
+        scrolled={scrollTopLine !== null}
         width={width}
       />
       </Box>

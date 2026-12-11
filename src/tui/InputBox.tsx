@@ -161,6 +161,7 @@ export function InputBox({
       }
 
       if (key.upArrow) {
+        if (key.shift || key.meta) return; // modified arrows scroll the transcript (App-level)
         if (menuOpen) {
           setSlashIndex((i) => (i - 1 + commands.length) % commands.length);
         } else {
@@ -172,6 +173,7 @@ export function InputBox({
         return;
       }
       if (key.downArrow) {
+        if (key.shift || key.meta) return; // modified arrows scroll the transcript (App-level)
         if (menuOpen) {
           setSlashIndex((i) => (i + 1) % commands.length);
         } else {
@@ -182,8 +184,12 @@ export function InputBox({
         }
         return;
       }
-      if (key.leftArrow) return setCursor((c) => Math.max(0, c - 1));
+      if (key.leftArrow) {
+        if (key.shift || key.meta) return;
+        return setCursor((c) => Math.max(0, c - 1));
+      }
       if (key.rightArrow) {
+        if (key.shift || key.meta) return;
         if (!value && suggestionVisible) return acceptSuggestion();
         return setCursor((c) => Math.min(value.length, c + 1));
       }

@@ -55,13 +55,13 @@ export function StatusBar({
             <Text color={c.accent} bold>{frame}</Text>{" "}
             <Text color={c.text}>Thinking… {formatElapsed(elapsedMs)}</Text>{" "}
             <Text color={c.muted}>· Ctrl-C to interrupt</Text>
-            {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn)</Text>}
+            {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn/Ctrl+↓)</Text>}
           </>
         ) : (
           <>
             <Text color={c.success}>● </Text>
             <Text color={c.muted}>ready · Tab: mode</Text>
-            {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn)</Text>}
+            {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn/Ctrl+↓)</Text>}
           </>
         )}
       </Text>

@@ -336,6 +336,42 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
   }
 }
 
+export interface ViewportWindow {
+  visible: Entry[];
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  maxStart: number;
+}
+
+/**
+ * Slice entries intersecting [scrollTopLine, scrollTopLine+budget).
+ * scrollTopLine=null follows the tail; otherwise it's an absolute line
+ * anchor (clamped), so the view doesn't drift as new output arrives.
+ */
+export function computeViewportWindow(
+  all: Entry[],
+  width: number,
+  expanded: boolean,
+  budget: number,
+  scrollTopLine: number | null,
+): ViewportWindow {
+  const estimates = all.map((e) => estimateEntryLines(e, width, expanded));
+  const totalLines = estimates.reduce((a, b) => a + b, 0);
+  const effectiveBudget = Number.isFinite(budget) ? budget : totalLines;
+  const maxStart = Math.max(0, totalLines - effectiveBudget);
+  const startLine =
+    scrollTopLine === null ? maxStart : Math.min(Math.max(0, scrollTopLine), maxStart);
+  const endLine = Math.min(totalLines, startLine + effectiveBudget);
+  let acc = 0;
+  const visible = all.filter((e, i) => {
+    const start = acc;
+    acc += estimates[i];
+    return acc > startLine && start < endLine;
+  });
+  return { visible, startLine, endLine, totalLines, maxStart };
+}
+
 export function Transcript({
   entries,
   active,
@@ -344,7 +380,7 @@ export function Transcript({
   height,
   showFullResults = false,
   alternateScreen = false,
-  scrollLines = 0,
+  scrollTopLine = null,
   chromeLines = 8,
 }: {
   entries: Entry[];
@@ -354,26 +390,22 @@ export function Transcript({
   height?: number;
   showFullResults?: boolean;
   alternateScreen?: boolean;
-  scrollLines?: number;
+  scrollTopLine?: number | null;
   chromeLines?: number;
 }) {
   const budget = height ? Math.max(4, height - chromeLines) : Number.POSITIVE_INFINITY;
 
   if (alternateScreen) {
-    // No <Static>: render only the viewport window (scrollLines back from
-    // the tail). The frame never exceeds the terminal height, so Ink never
-    // repaints scrolled-off lines into scrollback.
-    const all = [...entries, ...active];
-    const estimates = all.map((e) => estimateEntryLines(e, width, showFullResults));
-    const total = estimates.reduce((a, b) => a + b, 0);
-    const endLine = Math.max(0, total - scrollLines);
-    const startLine = Math.max(0, endLine - budget);
-    let acc = 0;
-    const visible = all.filter((e, i) => {
-      const start = acc;
-      acc += estimates[i];
-      return acc > startLine && start < endLine;
-    });
+    // No <Static>: render only the viewport window. The frame never exceeds
+    // the terminal height, so Ink never repaints scrolled-off lines into
+    // scrollback.
+    const { visible } = computeViewportWindow(
+      [...entries, ...active],
+      width,
+      showFullResults,
+      budget,
+      scrollTopLine,
+    );
     return (
       <Box flexDirection="column" width={width}>
         {visible.map((entry) => (
