@@ -1,5 +1,6 @@
 import {
-  estimateCost,
+  addUsage,
+  priceUsage,
   type AskQuestionFn,
   type PermissionFn,
   type Pricing,
@@ -11,6 +12,7 @@ import {
   COMPACT_KEEP_RECENT_TOOL_RESULTS,
   COMPACT_OLD_TOOL_RESULT_CHARS,
   CONTEXT_BUDGET_CHARS,
+  CONTEXT_CHECKPOINT_TARGET_CHARS,
   DEFAULT_MAX_STEPS,
   DENIED_ARGS_PREVIEW_CHARS,
 } from "../config/constants.js";
@@ -23,6 +25,7 @@ import type { ToolContext } from "../tools/registry.js";
 import type { SessionStore } from "../session.js";
 import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
+import { limitToolResultForContext } from "./context.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
 
@@ -89,6 +92,7 @@ export interface RunAgentOptions {
   task: string;
   images?: readonly DraftImage[];
   systemPrompt: string;
+  memorySnapshot?: string;
   history?: Message[];
   maxSteps?: number;
   /** Stop (without executing pending tools) once estimated spend exceeds this USD budget. */
@@ -140,21 +144,20 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   });
   const session = opts.recordSession === false ? undefined : opts.session;
   if (opts.images?.length && !session) throw new Error("A saved session is required to send images.");
+  const history = opts.history ?? opts.session?.loadContextMessages() ?? [];
   const userMessage: Message = session?.appendUserMessage(opts.task, opts.images) ?? { role: "user", content: opts.task };
   const messages: Message[] = [
     { role: "system", content: opts.systemPrompt },
-    ...(opts.history ?? []),
+    ...history.map(limitToolResultForContext),
     userMessage,
   ];
 
-  const usage: Usage = { promptTokens: 0, completionTokens: 0 };
-  let costUsd = 0;
-  let costKnown = false;
+  let usage: Usage = { promptTokens: 0, completionTokens: 0 };
   const result = (text: string, steps: number, interrupted = false): RunAgentResult => ({
     text,
     steps,
-    usage: { ...usage, costUsd: costKnown ? costUsd : undefined },
-    costUsd: costKnown ? costUsd : undefined,
+    usage,
+    costUsd: usage.costUsd,
     ...(interrupted ? { interrupted: true } : {}),
     messages: [...messages],
   });
@@ -174,7 +177,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         session?.appendMessage(m);
       }
     }
-    compactMessagesForContext(messages);
+    if (messages.reduce((total, message) => total + messageChars(message), 0) > CONTEXT_BUDGET_CHARS) {
+      const before = session ? messages.slice(1) : undefined;
+      if (compactMessagesForContext(messages, CONTEXT_CHECKPOINT_TARGET_CHARS) && before) {
+        session?.appendContextCheckpoint(before, messages.slice(1));
+      }
+    }
     const { outgoing, missing, omitted } = prepareImageMessages(messages, opts.session);
     const warning = [
       missing && `Unavailable image attachments: ${missing}.`,
@@ -189,22 +197,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
       throw err;
     }
-    if (response.usage) {
-      usage.promptTokens += response.usage.promptTokens;
-      usage.completionTokens += response.usage.completionTokens;
-      if (response.usage.cachedTokens !== undefined) {
-        usage.cachedTokens = (usage.cachedTokens ?? 0) + response.usage.cachedTokens;
-      }
-      if (response.usage.cacheCreationTokens !== undefined) {
-        usage.cacheCreationTokens =
-          (usage.cacheCreationTokens ?? 0) + response.usage.cacheCreationTokens;
-      }
-      const stepCost = estimateCost(response.usage, opts.pricing);
-      if (stepCost !== undefined) {
-        costKnown = true;
-        costUsd += stepCost;
-      }
-    }
+    const stepUsage = priceUsage(response.usage, opts.pricing);
+    usage = addUsage(usage, stepUsage);
+    session?.appendUsage(stepUsage);
     lastText = response.content;
 
     const assistant: Message = {
@@ -215,9 +210,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     messages.push(assistant);
     session?.appendMessage(assistant);
 
-    if (opts.maxCostUsd !== undefined && costKnown && costUsd > opts.maxCostUsd) {
+    if (opts.maxCostUsd !== undefined && usage.costUsd !== undefined && usage.costUsd > opts.maxCostUsd) {
       return result(
-        `${lastText}\n[stopped: cost budget $${opts.maxCostUsd} exceeded ($${costUsd.toFixed(6)} spent); pending tool calls not executed]`.trim(),
+        `${lastText}\n[stopped: cost budget $${opts.maxCostUsd} exceeded ($${usage.costUsd.toFixed(6)} spent); pending tool calls not executed]`.trim(),
         step,
       );
     }
@@ -263,7 +258,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           tool_call_id: tc.id,
           name: tc.function.name,
         };
-        messages.push(toolMessage);
+        messages.push(limitToolResultForContext(toolMessage));
         session?.appendMessage(toolMessage);
       };
       if (spec?.parallelSafe) {
@@ -394,6 +389,7 @@ async function executeToolCall(
               getProvider: opts.getProvider ?? (() => opts.provider),
               permission: opts.permission,
               permissionMode: opts.permissionMode ?? "ask",
+              memorySnapshot: opts.memorySnapshot,
               signal: opts.signal,
               onSubagentEvent: opts.onSubagentEvent,
             },

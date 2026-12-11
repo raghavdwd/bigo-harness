@@ -1,4 +1,4 @@
-import type { Message, Provider } from "../agent/types.js";
+import type { Message, Provider, Usage } from "../agent/types.js";
 import { parseReflectionOutput, saveLessons, type MemoryLesson } from "./memory.js";
 
 export const REFLECTION_SYSTEM_PROMPT = [
@@ -28,6 +28,7 @@ export interface ReflectOptions {
   toolSummary: string[];
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  onUsage?: (usage: Usage | undefined) => void;
 }
 
 /** Run one reflection call and persist any lessons. Returns count added. Never throws. */
@@ -39,7 +40,7 @@ export async function reflectAndSave(opts: ReflectOptions): Promise<number> {
   const timer = setTimeout(() => controller.abort(), REFLECTION_TIMEOUT_MS);
   try {
     let text = "";
-    await opts.provider.stream(
+    const response = await opts.provider.stream(
       opts.model,
       [
         { role: "system", content: REFLECTION_SYSTEM_PROMPT },
@@ -62,7 +63,9 @@ export async function reflectAndSave(opts: ReflectOptions): Promise<number> {
       controller.signal,
     );
     const lessons: MemoryLesson[] = parseReflectionOutput(text);
-    return saveLessons(lessons, opts.cwd, opts.env);
+    const saved = saveLessons(lessons, opts.cwd, opts.env);
+    opts.onUsage?.(response.usage);
+    return saved;
   } catch {
     return 0;
   } finally {

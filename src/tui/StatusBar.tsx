@@ -40,7 +40,7 @@ export function StatusBar({
   const c = theme.colors;
   const frame = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const tokens = usage.promptTokens + usage.completionTokens;
-  const cachePct = cachedPercent(usage.promptTokens, usage.cachedTokens);
+  const cachePct = cachedPercent(usage.cacheAccountedPromptTokens ?? usage.promptTokens, usage.cachedTokens);
   const cacheWrites = usage.cacheCreationTokens ?? 0;
   const modeColor = permissionMode === "yolo" ? c.warning
     : permissionMode === "accept-edits" ? c.info
@@ -89,7 +89,7 @@ export function StatusBar({
             <Text> · +{formatTokens(cacheWrites)} write</Text>
           )}
           {usage.costUsd !== undefined && width >= 72 && (
-            <Text> · <Text color={usage.costUsd === 0 ? c.success : c.warning}>{formatCost(usage.costUsd)}</Text></Text>
+            <Text> · <Text color={usage.costUsd === 0 ? c.success : c.warning}>{usage.estimatedCostUsd !== undefined ? "~" : ""}{formatCost(usage.costUsd)}</Text></Text>
           )}
           {showFullResults && <Text color={c.accent}> · Ctrl+O full</Text>}
         </Text>

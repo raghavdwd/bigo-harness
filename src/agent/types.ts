@@ -31,9 +31,15 @@ export interface Usage {
   completionTokens: number;
   /** Prompt tokens served from the provider's prefix cache (subset of promptTokens), when reported. */
   cachedTokens?: number;
+  uncachedTokens?: number;
+  /** Only input from requests with cache-read statistics contributes to the hit rate. */
+  cacheAccountedPromptTokens?: number;
   /** Prompt tokens written to the provider's cache, when reported (Anthropic-style fields). */
   cacheCreationTokens?: number;
   costUsd?: number;
+  /** Estimated portion of costUsd, when any request used model pricing. */
+  estimatedCostUsd?: number;
+  unpricedRequests?: number;
 }
 
 /** Per-token prices, used to estimate cost when the API doesn't report it. */
@@ -42,18 +48,44 @@ export interface Pricing {
   completionPerToken: number;
   /** Optional cached-input price; estimates bill cached tokens at promptPerToken when absent. */
   cachedPromptPerToken?: number;
+  cacheWritePerToken?: number;
 }
 
 export function estimateCost(usage: Usage, pricing?: Pricing): number | undefined {
   if (usage.costUsd !== undefined) return usage.costUsd;
   if (!pricing) return undefined;
   const cached = Math.min(usage.cachedTokens ?? 0, usage.promptTokens);
-  const uncached = usage.promptTokens - cached;
+  const writes = Math.min(usage.cacheCreationTokens ?? 0, usage.promptTokens - cached);
+  const uncached = usage.promptTokens - cached - writes;
   return (
     uncached * pricing.promptPerToken +
     cached * (pricing.cachedPromptPerToken ?? pricing.promptPerToken) +
+    writes * (pricing.cacheWritePerToken ?? pricing.promptPerToken) +
     usage.completionTokens * pricing.completionPerToken
   );
+}
+
+export function priceUsage(usage: Usage | undefined, pricing?: Pricing): Usage {
+  if (!usage) return { promptTokens: 0, completionTokens: 0, unpricedRequests: 1 };
+  if (usage.costUsd !== undefined) return usage;
+  const costUsd = estimateCost(usage, pricing);
+  return costUsd === undefined
+    ? { ...usage, unpricedRequests: 1 }
+    : { ...usage, costUsd, estimatedCostUsd: costUsd };
+}
+
+export function addUsage(total: Usage, usage: Usage): Usage {
+  const combined: Usage = {
+    promptTokens: total.promptTokens + usage.promptTokens,
+    completionTokens: total.completionTokens + usage.completionTokens,
+  };
+  const fields = ["cachedTokens", "uncachedTokens", "cacheCreationTokens", "cacheAccountedPromptTokens", "costUsd", "estimatedCostUsd", "unpricedRequests"] as const;
+  for (const field of fields) {
+    if (total[field] !== undefined || usage[field] !== undefined) {
+      combined[field] = (total[field] ?? 0) + (usage[field] ?? 0);
+    }
+  }
+  return combined;
 }
 
 export interface ProviderResponse {

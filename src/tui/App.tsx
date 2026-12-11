@@ -39,11 +39,13 @@ import {
   clearMemory,
   forgetMemory,
   loadMemoryIndex,
+  memoryIndexForPrompt,
   saveLessons,
 } from "../learning/memory.js";
 import {
   createInitialState,
   entriesFromMessages,
+  formatUsageReport,
   SLASH_COMMANDS,
   tuiReducer,
   type Entry,
@@ -57,7 +59,7 @@ export interface AppProps {
   initialProviderId: string;
   initialTheme: Theme;
   cwd: string;
-  buildPrompt: (customInstructions?: string, permissionMode?: PermissionMode) => string;
+  buildPrompt: (customInstructions?: string, permissionMode?: PermissionMode, memorySnapshot?: string) => string;
   initialCustomInstructions?: string;
   session: SessionStore;
   initialEntries?: Entry[];
@@ -82,7 +84,7 @@ Keyboard shortcuts
   Ctrl+D · Exit an empty prompt
 
 Commands
-  Session                   /new · /sessions · /session · /clear · /exit
+  Session                   /new · /sessions · /session · /usage · /clear · /exit
   Model and settings        /providers · /provider · /model · /permissions · /theme
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
@@ -124,6 +126,7 @@ export function App(props: AppProps) {
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
+  const [memorySnapshot, setMemorySnapshot] = useState(() => memoryIndexForPrompt(props.cwd));
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [openedMatch, setOpenedMatch] = useState<{ entry: Entry; match: TranscriptMatch; offset: number; rows: number } | null>(null);
@@ -138,9 +141,10 @@ export function App(props: AppProps) {
       .map((s) => ({ name: `/${s.name}`, description: s.description.slice(0, 80) })),
   );
 
-  const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
-    createInitialStateWithWelcome(project, props.resumed, props.initialEntries ?? []),
-  );
+  const [state, dispatch] = useReducer(tuiReducer, undefined, () => ({
+    ...createInitialStateWithWelcome(project, props.resumed, props.initialEntries ?? []),
+    usage: props.session.loadUsage(),
+  }));
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -232,13 +236,15 @@ export function App(props: AppProps) {
   const currentStatus = providerStatuses.find((s) => s.def.id === providerId);
   const keyMissing = Boolean(currentStatus?.def.requiresKey && !currentStatus?.configured);
   const showStartupHints = state.entries.length === 1 && state.active.length === 0 && !keyMissing;
+  const refreshMemory = () => setMemorySnapshot(memoryIndexForPrompt(props.cwd));
 
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
     getProviderById: props.getProvider,
     getProviderId: () => providerRef.current,
     cwd: props.cwd,
-    getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current),
+    getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current, memorySnapshot),
+    memorySnapshot,
     session: activeSession,
     getPermissionMode: () => permissionModeRef.current,
     suggestionsEnabled: props.suggestionsEnabled,
@@ -364,6 +370,7 @@ export function App(props: AppProps) {
               [{ type: "feedback", title: arg.slice(0, 60), lesson: arg }],
               props.cwd,
             );
+            refreshMemory();
             dispatch({ type: "system", text: n ? `Remembered: ${arg}` : "Already remembered (duplicate)." });
           }
           return;
@@ -372,12 +379,17 @@ export function App(props: AppProps) {
           if (arg.startsWith("forget ")) {
             const q = arg.slice("forget ".length).trim();
             const n = q ? forgetMemory(q, props.cwd) : 0;
+            refreshMemory();
             dispatch({ type: "system", text: n ? `Forgot ${n} memor${n === 1 ? "y" : "ies"} matching “${q}”.` : `No memories matching: ${q}` });
           } else if (arg === "clear") {
             const n = clearMemory(props.cwd);
+            refreshMemory();
             dispatch({ type: "system", text: `Cleared ${n} memory file${n === 1 ? "" : "s"} for this project.` });
+          } else if (arg === "refresh") {
+            refreshMemory();
+            dispatch({ type: "system", text: "Project memory refreshed for the next turn." });
           } else if (arg) {
-            dispatch({ type: "system", text: "Usage: /memory | /memory forget <text> | /memory clear" });
+            dispatch({ type: "system", text: "Usage: /memory | /memory refresh | /memory forget <text> | /memory clear" });
           } else {
             const index = loadMemoryIndex(props.cwd).trim();
             dispatch({
@@ -517,10 +529,14 @@ export function App(props: AppProps) {
         case "/session":
           dispatch({ type: "system", text: `${activeSession.id}\n${activeSession.file}` });
           return;
+        case "/usage":
+          dispatch({ type: "system", text: formatUsageReport(activeSession.loadUsage()) });
+          return;
         case "/new": {
           runner.cancelAllSubagents();
           const store = new SessionStore();
           setActiveSession(store);
+          refreshMemory();
           setScrollTopLine(null);
           dispatch({
             type: "load_transcript",
@@ -535,6 +551,7 @@ export function App(props: AppProps) {
         }
         case "/clear":
           activeSession.append({ type: "clear" });
+          refreshMemory();
           dispatch({ type: "clear_context" });
           dispatch({ type: "system", text: "(context cleared for next task)" });
           return;
@@ -685,12 +702,14 @@ export function App(props: AppProps) {
             store.ensureMeta(props.cwd);
             store.touch(props.cwd);
             setActiveSession(store);
+            refreshMemory();
             setScrollTopLine(null);
             const replay = entriesFromMessages(store.loadMessages(), 2);
             dispatch({
               type: "load_transcript",
               entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
               nextId: 2 + replay.length,
+              usage: store.loadUsage(),
             });
           }}
           onClose={() => setSessionPickerOpen(false)}

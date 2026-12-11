@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { Message } from "./agent/types.js";
+import { addUsage, type Message, type Usage } from "./agent/types.js";
+import { limitToolResultForContext } from "./agent/context.js";
 import { resolveHarnessHome } from "./config/env.js";
 import { isImage, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage, type ImageAttachment } from "./images.js";
 
@@ -12,6 +13,16 @@ export function sessionsDir(env: NodeJS.ProcessEnv = process.env): string {
 export function newSessionId(): string {
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   return `${ts}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function contextFingerprint(message: Message): string {
+  return createHash("sha256").update(JSON.stringify(message)).digest("hex");
+}
+
+interface ContextUpdate {
+  index: number;
+  fingerprint: string;
+  content: string;
 }
 
 export interface SessionInfo {
@@ -220,13 +231,67 @@ export class SessionStore {
   }
 
   loadMessages(): Message[] {
+    return this.readMessages(false);
+  }
+
+  loadContextMessages(): Message[] {
+    return this.readMessages(true);
+  }
+
+  appendUsage(usage: Usage): void {
+    this.append({ type: "usage", usage });
+  }
+
+  loadUsage(): Usage {
+    let total: Usage = { promptTokens: 0, completionTokens: 0 };
+    let jsonl: string;
+    try {
+      jsonl = fs.readFileSync(this.file, "utf8");
+    } catch {
+      return total;
+    }
+    for (const line of jsonl.split("\n")) {
+      try {
+        const event = JSON.parse(line);
+        if (event.type === "usage" && Number.isFinite(event.usage?.promptTokens) && Number.isFinite(event.usage?.completionTokens)) {
+          total = addUsage(total, event.usage as Usage);
+        }
+      } catch {
+        // Skip corrupt lines.
+      }
+    }
+    return total;
+  }
+
+  appendContextCheckpoint(before: Message[], after: Message[]): void {
+    const updates: ContextUpdate[] = [];
+    for (const [index, message] of before.entries()) {
+      const replacement = after[index];
+      if (replacement === message || typeof replacement?.content !== "string" || replacement.content === message.content) continue;
+      updates.push({ index, fingerprint: contextFingerprint(message), content: replacement.content });
+    }
+    if (updates.length) this.append({ type: "context_checkpoint", updates });
+  }
+
+  private readMessages(forContext: boolean): Message[] {
     if (!fs.existsSync(this.file)) return [];
     const messages: Message[] = [];
     for (const line of fs.readFileSync(this.file, "utf8").split("\n").filter(Boolean)) {
       try {
         const ev = JSON.parse(line);
         if (ev.type === "clear") messages.length = 0;
-        else if (ev.type === "message") messages.push(ev.message as Message);
+        else if (ev.type === "message") {
+          const message = ev.message as Message;
+          messages.push(forContext ? limitToolResultForContext(message) : message);
+        } else if (forContext && ev.type === "context_checkpoint" && Array.isArray(ev.updates)) {
+          for (const update of ev.updates as ContextUpdate[]) {
+            if (!Number.isInteger(update.index) || typeof update.content !== "string") continue;
+            const message = messages[update.index];
+            if (message && contextFingerprint(message) === update.fingerprint) {
+              messages[update.index] = { ...message, content: update.content };
+            }
+          }
+        }
       } catch {
         // skip corrupt lines
       }

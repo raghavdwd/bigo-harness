@@ -17,6 +17,8 @@ export const PROVIDER_ERROR_BODY_CHARS = 500;
 
 export const MAX_TOOL_OUTPUT_CHARS = 12_000;
 export const CONTEXT_BUDGET_CHARS = 120_000;
+export const CONTEXT_CHECKPOINT_TARGET_CHARS = 90_000;
+export const MODEL_TOOL_RESULT_CHARS = 8_000;
 export const COMPACT_KEEP_RECENT_TOOL_RESULTS = 6;
 export const COMPACT_OLD_TOOL_RESULT_CHARS = 1_000;
 export const PERMISSION_PREVIEW_CHARS = 6_000;
@@ -38,9 +40,6 @@ export const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", SESSION_DIR
 export const MAX_DIFF_CELLS = 250_000;
 export const DIFF_PREVIEW_LINES = 40;
 
-export const CONTEXT_SNIPPET_CHARS = 1_200;
-export const CONTEXT_TREE_LIMIT = 80;
-export const CONTEXT_TREE_DEPTH = 3;
 export const MAX_INSTRUCTIONS_CHARS = 4_000;
 
 export const EXA_API_URL = "https://api.exa.ai/search";

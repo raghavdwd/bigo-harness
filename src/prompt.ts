@@ -1,28 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  CONTEXT_SNIPPET_CHARS,
-  CONTEXT_TREE_DEPTH,
-  CONTEXT_TREE_LIMIT,
-  MAX_INSTRUCTIONS_CHARS,
-} from "./config/constants.js";
+import { MAX_INSTRUCTIONS_CHARS } from "./config/constants.js";
 import { readEnv, resolveHarnessHome } from "./config/env.js";
 import { memoryIndexForPrompt } from "./learning/memory.js";
 import type { PermissionMode } from "./permissions.js";
 import { loadSkills } from "./skills/registry.js";
 import { getSubagentDefs } from "./subagents/registry.js";
-import { walkFiles } from "./tools/paths.js";
-
-function readSnippet(cwd: string, name: string, max = CONTEXT_SNIPPET_CHARS): string | undefined {
-  const p = path.join(cwd, name);
-  if (!fs.existsSync(p)) return undefined;
-  try {
-    return fs.readFileSync(p, "utf8").slice(0, max);
-  } catch {
-    return undefined;
-  }
-}
 
 function readInstructionFile(file: string): string | undefined {
   try {
@@ -105,6 +89,8 @@ export interface BuildPromptOptions {
   includeSkills?: boolean;
   /** Include the learned-memory index. Default true. */
   includeMemory?: boolean;
+  /** Session's learned-memory snapshot. An empty string captures an empty index. */
+  memorySnapshot?: string;
   /** Winning optimized prompt addendum (from `bigo learn --optimize`). */
   promptAddendum?: string;
   env?: NodeJS.ProcessEnv;
@@ -131,12 +117,12 @@ const PERMISSION_MODE_GUIDANCE: Record<PermissionMode, string[]> = {
 
 export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): string {
   const env = opts.env ?? process.env;
-  const tree = walkFiles(cwd, CONTEXT_TREE_DEPTH).slice(0, CONTEXT_TREE_LIMIT);
   const parts = [
     "You are BigO Harness, a coding agent running in a terminal. You help by reading and changing code in the working directory using tools.",
     "",
     "Rules:",
     "- Use tools to inspect the project before editing; do not guess file contents.",
+    "- Use list_files for the project structure and read_file for README.md or other project documentation when relevant. Request only the files and line ranges you need.",
     "- For maximum efficiency, whenever you need multiple independent operations, invoke all relevant tools simultaneously rather than sequentially.",
     "- Prefer edit_file for small changes, write_file for new files. Make minimal, focused changes.",
     "- After changing code, verify with bash (run the project's tests/build when available) and report what you ran.",
@@ -151,9 +137,6 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- Use ask_question only for a decision genuinely blocked on the user's input (with concrete options when possible); determine everything else yourself with tools.",
     "",
     `Working directory: ${cwd}`,
-    "",
-    "Project files (top levels):",
-    tree.join("\n") || "(empty)",
   ];
 
   if (opts.permissionMode) {
@@ -165,7 +148,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
   }
 
   if (opts.includeSubagents !== false) {
-    const defs = getSubagentDefs(cwd, env);
+    const defs = getSubagentDefs(cwd, env).sort((a, b) => a.id.localeCompare(b.id));
     if (defs.length) {
       parts.push(
         "",
@@ -176,7 +159,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
   }
 
   if (opts.includeSkills !== false) {
-    const skills = loadSkills(cwd, env).filter((s) => !s.disableModelInvocation);
+    const skills = loadSkills(cwd, env).filter((s) => !s.disableModelInvocation).sort((a, b) => a.name.localeCompare(b.name));
     if (skills.length) {
       parts.push(
         "",
@@ -185,9 +168,6 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
       );
     }
   }
-
-  const readme = readSnippet(cwd, "README.md");
-  if (readme) parts.push("", "README.md (excerpt):", readme);
 
   const instructions = discoverInstructionFiles(cwd, env);
   if (instructions.length) {
@@ -201,7 +181,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
   }
 
   if (opts.includeMemory !== false) {
-    const memory = memoryIndexForPrompt(cwd, env);
+    const memory = opts.memorySnapshot ?? memoryIndexForPrompt(cwd, env);
     if (memory) {
       parts.push(
         "",

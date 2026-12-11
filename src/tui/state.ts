@@ -4,7 +4,7 @@ import {
   RESULT_PREVIEW_CHARS,
   RESULT_PREVIEW_LINES,
 } from "../config/constants.js";
-import type { Message } from "../agent/types.js";
+import { addUsage, type Message, type Usage } from "../agent/types.js";
 
 export type ToolStatus = "running" | "done" | "error";
 
@@ -48,14 +48,7 @@ export interface PendingQuestion {
   options: string[];
 }
 
-export interface UsageTotals {
-  promptTokens: number;
-  completionTokens: number;
-  /** Set once any response reports cache reads; undefined = provider doesn't report them. */
-  cachedTokens?: number;
-  cacheCreationTokens?: number;
-  costUsd?: number;
-}
+export type UsageTotals = Usage;
 
 export interface TuiState {
   /** Completed entries rendered via <Static> (terminal scrollback). */
@@ -112,8 +105,9 @@ export type TuiAction =
   | { type: "suggestion_clear" }
   | { type: "suggestion_dismiss" }
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
-  | { type: "turn_error"; message: string }
-  | { type: "load_transcript"; entries: Entry[]; nextId: number }
+  | { type: "usage_recorded"; usage: UsageTotals }
+  | { type: "turn_error"; message: string; usage?: UsageTotals }
+  | { type: "load_transcript"; entries: Entry[]; nextId: number; usage?: UsageTotals }
   | { type: "clear_context" };
 
 function previewResult(result: string): string {
@@ -389,25 +383,6 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       if (action.interrupted) {
         entries = [...entries, { id: nextId(), kind: "system" as const, text: "Interrupted." }];
       }
-      const usage: UsageTotals = {
-        promptTokens: state.usage.promptTokens + action.usage.promptTokens,
-        completionTokens: state.usage.completionTokens + action.usage.completionTokens,
-        costUsd:
-          action.usage.costUsd === undefined
-            ? state.usage.costUsd
-            : (state.usage.costUsd ?? 0) + action.usage.costUsd,
-      };
-      if (action.usage.cachedTokens !== undefined) {
-        usage.cachedTokens = (state.usage.cachedTokens ?? 0) + action.usage.cachedTokens;
-      } else if (state.usage.cachedTokens !== undefined) {
-        usage.cachedTokens = state.usage.cachedTokens;
-      }
-      if (action.usage.cacheCreationTokens !== undefined) {
-        usage.cacheCreationTokens =
-          (state.usage.cacheCreationTokens ?? 0) + action.usage.cacheCreationTokens;
-      } else if (state.usage.cacheCreationTokens !== undefined) {
-        usage.cacheCreationTokens = state.usage.cacheCreationTokens;
-      }
       return {
         ...state,
         entries,
@@ -416,11 +391,13 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         startedAt: null,
         pendingPermission: null,
         pendingQuestion: null,
-        usage,
+        usage: addUsage(state.usage, action.usage),
         suggestion: null,
         suggestionDismissed: false,
       };
     }
+    case "usage_recorded":
+      return { ...state, usage: addUsage(state.usage, action.usage) };
     case "turn_error": {
       const id = nextId();
       const stillRunning = state.active.filter((e) => e.kind === "subagent" && e.status === "running");
@@ -433,6 +410,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         startedAt: null,
         pendingPermission: null,
         pendingQuestion: null,
+        usage: action.usage ?? state.usage,
         suggestion: null,
         suggestionDismissed: false,
       };
@@ -446,7 +424,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         startedAt: null,
         pendingPermission: null,
         pendingQuestion: null,
-        usage: { promptTokens: 0, completionTokens: 0 },
+        usage: action.usage ?? { promptTokens: 0, completionTokens: 0 },
         nextId: action.nextId,
         suggestion: null,
         suggestionDismissed: false,
@@ -456,7 +434,6 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         ...state,
         active: [],
         pendingPermission: null,
-        usage: { promptTokens: 0, completionTokens: 0 },
       };
   }
 }
@@ -524,6 +501,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/learning", description: "toggle self-learning for this session" },
   { name: "/learn", description: "distill/refine skills from episodes" },
   { name: "/tools", description: "list tools" },
+  { name: "/usage", description: "show token usage and session cost" },
   { name: "/session", description: "show session id and file" },
   { name: "/clear", description: "clear context for next task" },
   { name: "/exit", description: "quit" },
@@ -594,6 +572,26 @@ export function formatTokens(n: number): string {
 export function cachedPercent(promptTokens: number, cachedTokens?: number): number | undefined {
   if (cachedTokens === undefined || promptTokens <= 0) return undefined;
   return Math.round((Math.min(cachedTokens, promptTokens) / promptTokens) * 100);
+}
+
+export function formatUsageReport(usage: Usage): string {
+  const cachePercent = cachedPercent(usage.cacheAccountedPromptTokens ?? usage.promptTokens, usage.cachedTokens);
+  const count = (n?: number) => n === undefined ? "unreported" : n.toLocaleString("en-US");
+  const cost = (n: number) => `$${n.toFixed(6)}`;
+  const estimated = usage.estimatedCostUsd;
+  return [
+    "Session usage",
+    `Input          ${count(usage.promptTokens)}`,
+    `  Cache reads  ${count(usage.cachedTokens)}${cachePercent === undefined ? "" : ` (${cachePercent}% of reported input)`}`,
+    `  Uncached     ${count(usage.uncachedTokens)}`,
+    `  Cache writes ${count(usage.cacheCreationTokens)}`,
+    `Output         ${count(usage.completionTokens)}`,
+    ...(usage.costUsd === undefined ? ["Cost           unreported"] : [
+      ...(estimated === undefined || estimated !== usage.costUsd ? [`Reported cost  ${cost(usage.costUsd - (estimated ?? 0))}`] : []),
+      ...(estimated === undefined ? [] : [`Estimated cost ${cost(estimated)}`]),
+    ]),
+    ...(usage.unpricedRequests ? [`Requests without cost data  ${usage.unpricedRequests}`] : []),
+  ].join("\n");
 }
 
 export function formatCost(costUsd?: number): string {

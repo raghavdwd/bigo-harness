@@ -184,6 +184,7 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
     name: def.label,
     title: def.title,
     cachePrompt: def.id === "openrouter",
+    reportStreamUsage: def.id === "openai",
     promptCacheKey: opts.promptCacheKey ?? envPromptCacheKey(process.env),
     fallbackModel: opts.fallbackModel,
     chatCompletionsOnly: def.chatCompletionsOnly,

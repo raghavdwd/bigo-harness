@@ -51,6 +51,8 @@ describe("StreamAssembler", () => {
       promptTokens: 1000,
       completionTokens: 50,
       cachedTokens: 380,
+      uncachedTokens: 620,
+      cacheAccountedPromptTokens: 1000,
     });
 
     const deepseekStyle = new StreamAssembler();
@@ -58,14 +60,15 @@ describe("StreamAssembler", () => {
       choices: [],
       usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 },
     });
-    expect(deepseekStyle.build().usage).toMatchObject({ cachedTokens: 900, cacheCreationTokens: 100 });
+    expect(deepseekStyle.build().usage).toMatchObject({ cachedTokens: 900, uncachedTokens: 100 });
+    expect(deepseekStyle.build().usage).not.toHaveProperty("cacheCreationTokens");
 
     const anthropicStyle = new StreamAssembler();
     anthropicStyle.apply({
       choices: [],
-      usage: { prompt_tokens: 1000, completion_tokens: 50, cache_read_input_tokens: 700, cache_creation_input_tokens: 200 },
+      usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 700, cache_creation_input_tokens: 200 },
     });
-    expect(anthropicStyle.build().usage).toMatchObject({ cachedTokens: 700, cacheCreationTokens: 200 });
+    expect(anthropicStyle.build().usage).toMatchObject({ promptTokens: 1000, completionTokens: 50, cachedTokens: 700, uncachedTokens: 100, cacheCreationTokens: 200 });
   });
 });
 
@@ -82,6 +85,15 @@ describe("estimateCost with cached tokens", () => {
     expect(
       estimateCost({ ...usage, costUsd: 0.0001 }, { promptPerToken: 1e-6, completionPerToken: 2e-6 }),
     ).toBe(0.0001);
+  });
+
+  it("reads cache pricing and counts writes separately from regular input", async () => {
+    const fetchFn: typeof fetch = async () => Response.json({ data: [{
+      id: "priced", pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "0.0000001", input_cache_write: "0.00000125" },
+    }] });
+    const pricing = await new OpenRouterProvider("k", { fetchFn }).getPricing("priced");
+    expect(estimateCost({ promptTokens: 1000, completionTokens: 50, cachedTokens: 700, cacheCreationTokens: 200 }, pricing))
+      .toBeCloseTo(100 * 1e-6 + 50 * 2e-6 + 700 * 1e-7 + 200 * 1.25e-6);
   });
 });
 

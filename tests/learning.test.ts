@@ -8,6 +8,7 @@ import {
   clearMemory,
   forgetMemory,
   loadMemoryIndex,
+  memoryIndexForPrompt,
   parseReflectionOutput,
   saveLessons,
 } from "../src/learning/memory.js";
@@ -52,6 +53,20 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
 describe("memory store", () => {
+  it("keeps the session prefix stable while new project files and lessons are saved", () => {
+    saveLessons([{ type: "feedback", title: "Original", lesson: "Original durable lesson" }], cwd, env);
+    const memorySnapshot = memoryIndexForPrompt(cwd, env);
+    const prefix = buildSystemPrompt(cwd, { env, memorySnapshot });
+
+    fs.writeFileSync(path.join(cwd, "README.md"), "Unrelated file update");
+    fs.writeFileSync(path.join(cwd, "new-file.ts"), "export {};");
+    saveLessons([{ type: "feedback", title: "New", lesson: "New durable lesson" }], cwd, env);
+
+    expect(prefix).toContain("Original durable lesson");
+    expect(buildSystemPrompt(cwd, { env, memorySnapshot })).toBe(prefix);
+    expect(buildSystemPrompt(cwd, { env, memorySnapshot: memoryIndexForPrompt(cwd, env) })).toContain("New durable lesson");
+    expect(buildSystemPrompt(cwd, { env, memorySnapshot: "" })).not.toContain("Original durable lesson");
+  });
   it("saves lessons newest-first, dedupes, and loads into the prompt", () => {
     expect(
       saveLessons([{ type: "feedback", title: "Testing", lesson: "Always run npm test before finishing" }], cwd, env),

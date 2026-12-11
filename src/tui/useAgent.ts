@@ -1,6 +1,6 @@
 import { useCallback, useRef } from "react";
 import { runAgent } from "../agent/loop.js";
-import type { AskQuestionFn, PermissionFn, Provider } from "../agent/types.js";
+import { priceUsage, type AskQuestionFn, type PermissionFn, type Provider, type Usage } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
 import {
   addBashAllowRule,
@@ -22,6 +22,7 @@ export interface AgentRunnerOptions {
   getProviderId: () => string;
   cwd: string;
   getSystemPrompt: () => string;
+  memorySnapshot?: string;
   session: SessionStore;
   getPermissionMode: () => PermissionMode;
   maxSteps: number;
@@ -90,6 +91,10 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     if (abortRef.current) return;
     const suggestionGen = ++suggestionGenRef.current;
     const o = optsRef.current;
+    const recordExtraUsage = (usage: Usage) => {
+      o.session.appendUsage(usage);
+      if (optsRef.current.session === o.session) o.dispatch({ type: "usage_recorded", usage });
+    };
     const controller = new AbortController();
     abortRef.current = controller;
     o.dispatch({ type: "submit", text: runOpts?.displayText ?? task, imageCount: runOpts?.images?.length });
@@ -135,7 +140,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       const manager = getManager();
       // Background results that landed after the previous turn ended are
       // delivered into this run's context (and persisted to the session).
-      const history = o.session.loadMessages();
+      const history = o.session.loadContextMessages();
       for (const note of manager.drainNotifications()) {
         const m = { role: "user" as const, content: note };
         o.session.appendMessage(m);
@@ -149,6 +154,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         task,
         images: runOpts?.images,
         systemPrompt: o.getSystemPrompt(),
+        memorySnapshot: o.memorySnapshot,
         history,
         maxSteps: o.maxSteps,
         maxCostUsd: o.maxCostUsd,
@@ -174,6 +180,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           } else if (e.type === "progress") {
             o.dispatch({ type: "subagent_progress", taskId: e.task.id, activity: e.activity });
           } else {
+            if (e.task.usage) recordExtraUsage(e.task.usage);
             o.dispatch({
               type: "subagent_done",
               taskId: e.task.id,
@@ -192,17 +199,19 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           o.dispatch({ type: "tool_result", name, result: resultText, isError });
         },
       });
+      if (runOpts?.recordSession === false) o.session.appendUsage(result.usage);
       o.dispatch({ type: "turn_done", usage: result.usage, interrupted: result.interrupted });
       // Self-learning: record the episode and (detached, serialized) reflect
       // durable lessons into project memory for future sessions.
       if (o.learningEnabled && runOpts?.recordSession !== false) {
+        const turnMessages = result.messages.slice(history.length + 2);
         appendEpisode(
           {
             sessionId: o.session.id,
             taskPreview: task,
             toolsUsed: [
               ...new Set(
-                result.messages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool"),
+                turnMessages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool"),
               ),
             ],
             outcome: result.interrupted
@@ -220,7 +229,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           o.cwd,
         );
         if (!result.interrupted && result.text.trim()) {
-          const summary = buildToolSummary(result.messages);
+          const summary = buildToolSummary(turnMessages);
           reflectionChainRef.current = reflectionChainRef.current
             .then(() =>
               reflectAndSave({
@@ -231,6 +240,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
                 resultText: result.text,
                 toolSummary: summary,
                 signal: controller.signal,
+                onUsage: (usage) => recordExtraUsage(priceUsage(usage, pricing)),
               }),
             )
             .catch(() => 0);
@@ -246,7 +256,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         void (async () => {
           try {
             let text = "";
-            await provider.stream(
+            const response = await provider.stream(
               model,
               [
                 { role: "system", content: SUGGESTION_SYSTEM_PROMPT },
@@ -261,6 +271,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
               },
               controller.signal,
             );
+            recordExtraUsage(priceUsage(response.usage, pricing));
             const cleaned = cleanSuggestion(text);
             if (cleaned && suggestionGenRef.current === suggestionGen) {
               o.dispatch({ type: "suggestion_set", text: cleaned });
@@ -288,7 +299,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           o.cwd,
         );
       }
-      o.dispatch({ type: "turn_error", message: (err as Error).message });
+      o.dispatch({ type: "turn_error", message: (err as Error).message, usage: o.session.loadUsage() });
     } finally {
       abortRef.current = null;
       resolverRef.current = null;

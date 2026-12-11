@@ -20,8 +20,10 @@ type StreamChunk = {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    input_tokens?: number;
+    output_tokens?: number;
     cost?: number;
-    prompt_tokens_details?: { cached_tokens?: number };
+    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
     prompt_cache_hit_tokens?: number;
     prompt_cache_miss_tokens?: number;
     cache_read_input_tokens?: number;
@@ -38,16 +40,18 @@ export class StreamAssembler {
 
   apply(chunk: StreamChunk, onText?: (delta: string) => void): void {
     if (chunk.usage) {
-      const cachedTokens =
-        chunk.usage.prompt_tokens_details?.cached_tokens ??
-        chunk.usage.prompt_cache_hit_tokens ??
-        chunk.usage.cache_read_input_tokens;
-      const cacheCreationTokens =
-        chunk.usage.cache_creation_input_tokens ?? chunk.usage.prompt_cache_miss_tokens;
+      const usage = chunk.usage;
+      const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cache_read_input_tokens;
+      const cacheCreationTokens = usage.prompt_tokens_details?.cache_write_tokens ?? usage.cache_creation_input_tokens;
+      const promptTokens = usage.prompt_tokens ??
+        ((usage.input_tokens ?? usage.prompt_cache_miss_tokens ?? 0) + (cachedTokens ?? 0) + (cacheCreationTokens ?? 0));
+      const uncachedTokens = usage.prompt_cache_miss_tokens ??
+        (cachedTokens === undefined ? undefined : Math.max(0, promptTokens - cachedTokens - (cacheCreationTokens ?? 0)));
       this.usage = {
-        promptTokens: chunk.usage.prompt_tokens ?? 0,
-        completionTokens: chunk.usage.completion_tokens ?? 0,
-        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+        promptTokens,
+        completionTokens: usage.completion_tokens ?? usage.output_tokens ?? 0,
+        ...(cachedTokens !== undefined ? { cachedTokens, cacheAccountedPromptTokens: promptTokens } : {}),
+        ...(uncachedTokens !== undefined ? { uncachedTokens } : {}),
         ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
         ...(typeof chunk.usage.cost === "number" ? { costUsd: chunk.usage.cost } : {}),
       };
@@ -103,6 +107,7 @@ export interface OpenRouterOptions {
   title?: boolean;
   /** Mark the system prompt with an ephemeral cache breakpoint (OpenRouter prompt caching). */
   cachePrompt?: boolean;
+  reportStreamUsage?: boolean;
   /** Explicit `prompt_cache_key` sent on every request; `false` disables it. Default: derived from the system prompt + tools. */
   promptCacheKey?: string | false;
   /** Per-attempt deadline for the whole streamed response. */
@@ -150,6 +155,7 @@ export class OpenAICompatibleProvider implements Provider {
   private name: string;
   private title: boolean;
   private cachePrompt: boolean;
+  private reportStreamUsage: boolean;
   private promptCacheKey: string | false | undefined;
   private pricingCache = new Map<string, Pricing | undefined>();
   private modelsCache?: Promise<ModelInfo[]>;
@@ -166,6 +172,7 @@ export class OpenAICompatibleProvider implements Provider {
     this.name = opts.name ?? "Provider";
     this.title = opts.title ?? false;
     this.cachePrompt = opts.cachePrompt ?? false;
+    this.reportStreamUsage = opts.reportStreamUsage ?? false;
     this.promptCacheKey = opts.promptCacheKey;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
@@ -221,7 +228,7 @@ export class OpenAICompatibleProvider implements Provider {
         name?: string;
         context_length?: number;
         context_window?: number;
-        pricing?: { prompt?: string; completion?: string };
+        pricing?: { prompt?: string; completion?: string; input_cache_read?: string; input_cache_write?: string };
         supported_endpoints?: string[];
       }[];
     };
@@ -237,12 +244,18 @@ export class OpenAICompatibleProvider implements Provider {
       .map((m) => {
         const prompt = Number(m.pricing?.prompt);
         const completion = Number(m.pricing?.completion);
+        const cacheRead = Number(m.pricing?.input_cache_read ?? NaN);
+        const cacheWrite = Number(m.pricing?.input_cache_write ?? NaN);
         return {
           id: m.id,
           ...(m.name && m.name !== m.id ? { name: m.name } : {}),
           ...((m.context_length ?? m.context_window) ? { contextLength: m.context_length ?? m.context_window } : {}),
           ...(Number.isFinite(prompt) && Number.isFinite(completion)
-            ? { pricing: { promptPerToken: prompt, completionPerToken: completion } }
+            ? { pricing: {
+                promptPerToken: prompt, completionPerToken: completion,
+                ...(Number.isFinite(cacheRead) ? { cachedPromptPerToken: cacheRead } : {}),
+                ...(Number.isFinite(cacheWrite) ? { cacheWritePerToken: cacheWrite } : {}),
+              } }
             : {}),
         } satisfies ModelInfo;
       });
@@ -348,6 +361,7 @@ export class OpenAICompatibleProvider implements Provider {
           messages: this.requestMessages(messages),
           tools,
           stream: true,
+          ...(this.reportStreamUsage ? { stream_options: { include_usage: true } } : {}),
           ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
         }),
         signal: controller.signal,

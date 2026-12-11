@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SessionStore } from "../src/session.js";
+import { runAgent } from "../src/agent/loop.js";
+import type { Provider, ProviderMessage } from "../src/agent/types.js";
+import { MODEL_TOOL_RESULT_CHARS } from "../src/config/constants.js";
 import { countOccurrences, truncate } from "../src/util.js";
 
 let home: string;
@@ -30,6 +33,41 @@ describe("session store", () => {
       { role: "user", content: "again" },
     ]);
     expect(SessionStore.latestId()).toBe("test-session");
+  });
+
+  it("reuses the checkpoint on the next request and keeps the original tool output searchable", async () => {
+    const session = new SessionStore("checkpoint");
+    const content = `first line\n${"x".repeat(11_000)}\nlast line`;
+    for (let index = 0; index < 17; index++) {
+      session.appendMessage({
+        role: "assistant", content: null,
+        tool_calls: [{ id: `call-${index}`, type: "function", function: { name: "read_file", arguments: '{}' } }],
+      });
+      session.appendMessage({ role: "tool", content, tool_call_id: `call-${index}` });
+    }
+    const requests: ProviderMessage[][] = [];
+    const provider: Provider = { stream: async (_model, messages) => {
+      requests.push(messages.map((message) => ({ ...message })));
+      return { content: "Done", toolCalls: [], usage: { promptTokens: 400, completionTokens: 10, costUsd: 0.002 } };
+    } };
+    const options = { provider, model: "fake", cwd: home, systemPrompt: "stable", permission: async () => false };
+
+    await runAgent({ ...options, task: "first task", session });
+    const resumed = new SessionStore("checkpoint");
+    await runAgent({ ...options, task: "follow-up", session: resumed });
+
+    expect(requests[0].filter((message) => message.content === "first task")).toHaveLength(1);
+    expect(requests[1].slice(0, requests[0].length)).toEqual(requests[0]);
+    expect(requests[0][2].content).toContain("older content truncated");
+    const recentTool = requests[0].filter((message) => message.role === "tool").at(-1);
+    expect(recentTool?.content).toHaveLength(MODEL_TOOL_RESULT_CHARS);
+    expect(recentTool?.content).toContain("last line");
+    expect(resumed.loadMessages()[1].content).toBe(content);
+    expect((fs.readFileSync(session.file, "utf8").match(/context_checkpoint/g) ?? [])).toHaveLength(1);
+    expect(resumed.loadUsage()).toMatchObject({ promptTokens: 800, completionTokens: 20, costUsd: 0.004 });
+    resumed.append({ type: "clear" });
+    expect(resumed.loadContextMessages()).toEqual([]);
+    expect(resumed.loadUsage().costUsd).toBe(0.004);
   });
 });
 

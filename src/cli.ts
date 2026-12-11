@@ -4,7 +4,7 @@ import { createElement } from "react";
 import readline from "node:readline";
 import { render } from "ink";
 import { runAgent } from "./agent/loop.js";
-import type { AskQuestionFn, Provider } from "./agent/types.js";
+import { priceUsage, type AskQuestionFn, type Provider } from "./agent/types.js";
 import {
   DEFAULT_MAX_STEPS,
   DEFAULT_RETRIES,
@@ -41,6 +41,7 @@ import {
   clearMemory,
   forgetMemory,
   loadMemoryIndex,
+  memoryIndexForPrompt,
   saveLessons,
 } from "./learning/memory.js";
 import { buildToolSummary, reflectAndSave } from "./learning/reflection.js";
@@ -55,7 +56,7 @@ import {
 import { formatStatsTable } from "./learning/routing.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
-import { cachedPercent, entriesFromMessages } from "./tui/state.js";
+import { cachedPercent, entriesFromMessages, formatUsageReport } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -101,7 +102,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -396,6 +397,7 @@ async function main(): Promise<void> {
   if (resumedExisting || args.sessionId) session.ensureMeta(cwd);
   const startupHistory = resumedExisting || args.sessionId ? session.loadMessages() : [];
   let savedInstructions = saved.instructions;
+  let memorySnapshot = memoryIndexForPrompt(cwd);
   const effectiveCustom = () =>
     joinInstructions(env.instructions, savedInstructions, args.instructions);
 
@@ -403,9 +405,11 @@ async function main(): Promise<void> {
     !args.noLearning && !["0", "false", "no"].includes((env.learning ?? "").toLowerCase());
   let reflectionChain: Promise<unknown> = Promise.resolve();
 
-  const runTask = async (task: string, history: ReturnType<SessionStore["loadMessages"]>) => {
+  const runTask = async (task: string) => {
     await reflectionChain.catch(() => 0);
-    process.stderr.write(`\n[session ${session.id} · ${currentProviderId} · ${model}]\n`);
+    const taskSession = session;
+    const history = taskSession.loadContextMessages();
+    process.stderr.write(`\n[session ${taskSession.id} · ${currentProviderId} · ${model}]\n`);
     const pricing = await provider.getPricing?.(model).catch(() => undefined);
     let result;
     try {
@@ -417,8 +421,10 @@ async function main(): Promise<void> {
       systemPrompt: buildSystemPrompt(cwd, {
         customInstructions: effectiveCustom(),
         permissionMode: currentPermissionMode,
+        memorySnapshot,
         promptAddendum: loadActivePromptAddendum(cwd),
       }),
+      memorySnapshot,
       history,
       maxSteps: args.maxSteps,
       maxCostUsd: args.maxCostUsd,
@@ -426,17 +432,20 @@ async function main(): Promise<void> {
       permission,
       askQuestion: createReadlineAskQuestion(),
       readFiles: sessionReadFiles,
-      session,
+      session: taskSession,
       onImageWarning: (message) => process.stderr.write(`${message}\n`),
       subagentManager,
       getProvider: (id: string) => getProvider(id),
       providerId: currentProviderId,
-      onSubagentEvent: (e) =>
+      permissionMode: currentPermissionMode,
+      onSubagentEvent: (e) => {
+        if (e.type === "done" && e.task.usage) taskSession.appendUsage(e.task.usage);
         process.stderr.write(
           e.type === "progress"
             ? `[subagent ${e.task.id} ${e.activity}]\n`
             : `[subagent ${e.task.id} (${e.task.type}) ${e.type === "start" ? "started" : e.task.status}]\n`,
-        ),
+        );
+      },
       onText: (delta) => process.stdout.write(delta),
       onToolCall: (name, a) =>
         process.stderr.write(`\n→ ${name} ${JSON.stringify(a).slice(0, TOOL_CALL_LOG_CHARS)}\n`),
@@ -464,12 +473,13 @@ async function main(): Promise<void> {
       throw err;
     }
     if (learningEnabled) {
+      const turnMessages = result.messages.slice(history.length + 2);
       appendEpisode(
         {
           sessionId: session.id,
           taskPreview: task,
           toolsUsed: [
-            ...new Set(result.messages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool")),
+            ...new Set(turnMessages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool")),
           ],
           outcome: result.interrupted
             ? "cancelled"
@@ -488,18 +498,22 @@ async function main(): Promise<void> {
       if (!result.interrupted && result.text.trim()) {
         const p = provider;
         const m = model;
-        const summary = buildToolSummary(result.messages);
+        const summary = buildToolSummary(turnMessages);
         reflectionChain = reflectionChain
           .then(() =>
-            reflectAndSave({ provider: p, model: m, cwd, task, resultText: result.text, toolSummary: summary }),
+            reflectAndSave({
+              provider: p, model: m, cwd, task, resultText: result.text, toolSummary: summary,
+              onUsage: (usage) => taskSession.appendUsage(priceUsage(usage, pricing)),
+            }),
           )
           .catch(() => 0);
       }
     }
     if (!args.print) {
       process.stdout.write("\n");
-      const cost = result.costUsd !== undefined ? `, $${result.costUsd.toFixed(6)}` : "";
-      const cachePct = cachedPercent(result.usage.promptTokens, result.usage.cachedTokens);
+      const cost = result.costUsd !== undefined
+        ? `, ${result.usage.estimatedCostUsd !== undefined ? "estimated " : ""}$${result.costUsd.toFixed(6)}` : "";
+      const cachePct = cachedPercent(result.usage.cacheAccountedPromptTokens ?? result.usage.promptTokens, result.usage.cachedTokens);
       const cached = cachePct !== undefined ? `, ${cachePct}% cached` : "";
       process.stderr.write(
         `[done: ${result.steps} step(s), ${result.usage.promptTokens}+${result.usage.completionTokens} tokens${cached}${cost}]\n`,
@@ -570,17 +584,17 @@ async function main(): Promise<void> {
       console.error(`AGENTS.md already exists at ${getInitFilePath(cwd)} — delete or edit it directly.`);
       process.exit(2);
     }
-    await runTask(buildInitTask(), startupHistory);
+    await runTask(buildInitTask());
     return;
   }
 
   if (args.learnSkill) {
-    await runTask(buildLearnSkillTask(loadEpisodes(cwd)), startupHistory);
+    await runTask(buildLearnSkillTask(loadEpisodes(cwd)));
     return;
   }
 
   if (args.task) {
-    await runTask(args.task, startupHistory);
+    await runTask(args.task);
     return;
   }
 
@@ -601,10 +615,11 @@ async function main(): Promise<void> {
       initialProviderId,
       initialTheme,
       cwd,
-      buildPrompt: (custom?: string, permissionMode?: PermissionMode) =>
+      buildPrompt: (custom?: string, permissionMode?: PermissionMode, memorySnapshot?: string) =>
         buildSystemPrompt(cwd, {
           customInstructions: custom,
           permissionMode,
+          memorySnapshot,
           promptAddendum: loadActivePromptAddendum(cwd),
         }),
       initialCustomInstructions: effectiveCustom(),
@@ -772,7 +787,7 @@ async function main(): Promise<void> {
         }
         rl.pause();
         try {
-          await runTask(buildInitTask(), session.loadMessages());
+          await runTask(buildInitTask());
         } finally {
           rl.resume();
         }
@@ -851,6 +866,7 @@ async function main(): Promise<void> {
         else if (!learningEnabled) console.log("Self-learning is off — enable with /learning on (or drop --no-learning/BIGO_LEARNING=0).");
         else {
           const n = saveLessons([{ type: "feedback", title: text.slice(0, 60), lesson: text }], cwd);
+          memorySnapshot = memoryIndexForPrompt(cwd);
           console.log(n ? `Remembered: ${text}` : "Already remembered (duplicate).");
         }
         continue;
@@ -860,11 +876,17 @@ async function main(): Promise<void> {
         if (arg.startsWith("forget ")) {
           const q = arg.slice("forget ".length).trim();
           const n = q ? forgetMemory(q, cwd) : 0;
+          memorySnapshot = memoryIndexForPrompt(cwd);
           console.log(n ? `Forgot ${n} memor${n === 1 ? "y" : "ies"} matching “${q}”.` : `No memories matching: ${q}`);
         } else if (arg === "clear") {
           console.log(`Cleared ${clearMemory(cwd)} memory file(s) for this project.`);
+          memorySnapshot = memoryIndexForPrompt(cwd);
+        } else if (arg === "refresh") {
+          await reflectionChain.catch(() => 0);
+          memorySnapshot = memoryIndexForPrompt(cwd);
+          console.log("Project memory refreshed for the next turn.");
         } else if (arg) {
-          console.log("Usage: /memory | /memory forget <text> | /memory clear");
+          console.log("Usage: /memory | /memory refresh | /memory forget <text> | /memory clear");
         } else {
           const index = loadMemoryIndex(cwd).trim();
           console.log(index || "(no memories yet — corrections and /remember items are stored per project)");
@@ -887,7 +909,7 @@ async function main(): Promise<void> {
         if (sub === "skill") {
           rl.pause();
           try {
-            await runTask(buildLearnSkillTask(loadEpisodes(cwd)), session.loadMessages());
+            await runTask(buildLearnSkillTask(loadEpisodes(cwd)));
           } finally {
             rl.resume();
           }
@@ -901,7 +923,7 @@ async function main(): Promise<void> {
           } else {
             rl.pause();
             try {
-              await runTask(buildRefineSkillTask(def, loadEpisodes(cwd)), session.loadMessages());
+              await runTask(buildRefineSkillTask(def, loadEpisodes(cwd)));
             } finally {
               rl.resume();
             }
@@ -913,6 +935,10 @@ async function main(): Promise<void> {
       }
       if (line === "/tools") {
         for (const t of TOOLS) console.log(`  ${t.name}${t.requiresPermission ? " (permission)" : ""} — ${t.description}`);
+        continue;
+      }
+      if (line === "/usage") {
+        console.log(formatUsageReport(session.loadUsage()));
         continue;
       }
       if (line === "/sessions") {
@@ -936,6 +962,7 @@ async function main(): Promise<void> {
             console.log(`session not found: ${sid} (try /sessions)`);
           } else {
             session = store;
+            memorySnapshot = memoryIndexForPrompt(cwd);
             session.ensureMeta(cwd);
             session.touch(cwd);
             console.log(`resumed session ${sid} (${session.loadMessages().length} messages)`);
@@ -945,6 +972,7 @@ async function main(): Promise<void> {
       }
       if (line === "/new") {
         session = new SessionStore();
+        memorySnapshot = memoryIndexForPrompt(cwd);
         sessionReadFiles.clear();
         console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
         continue;
@@ -952,6 +980,7 @@ async function main(): Promise<void> {
       if (line === "/clear") {
         // Start a fresh in-memory context for subsequent turns.
         session.append({ type: "clear" });
+        memorySnapshot = memoryIndexForPrompt(cwd);
         console.log("context cleared for next task (session file kept; /new starts a fresh session)");
         continue;
       }
@@ -965,7 +994,7 @@ async function main(): Promise<void> {
           }
           rl.pause();
           try {
-            await runTask(buildSkillInvocationTask(skill, rest.join(" ")), session.loadMessages());
+            await runTask(buildSkillInvocationTask(skill, rest.join(" ")));
           } finally {
             rl.resume();
           }
@@ -974,7 +1003,7 @@ async function main(): Promise<void> {
       }
       rl.pause();
       try {
-        await runTask(line, session.loadMessages());
+        await runTask(line);
       } finally {
         rl.resume();
       }

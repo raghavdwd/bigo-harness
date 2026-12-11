@@ -1,5 +1,5 @@
 import { runAgent } from "../agent/loop.js";
-import type { Message, PermissionFn, Provider } from "../agent/types.js";
+import type { Message, PermissionFn, Provider, Usage } from "../agent/types.js";
 import { buildSystemPrompt } from "../prompt.js";
 import { loadActivePromptAddendum } from "../learning/prompts.js";
 import type { PermissionMode } from "../permissions.js";
@@ -22,7 +22,7 @@ export interface SubagentTaskInfo {
   activity?: string;
   result?: string;
   error?: string;
-  usage?: { promptTokens: number; completionTokens: number; costUsd?: number };
+  usage?: Usage;
 }
 
 export type SubagentEvent =
@@ -48,6 +48,7 @@ export interface SpawnContext {
   getProvider: (providerId: string) => Provider;
   permission: PermissionFn;
   permissionMode: PermissionMode;
+  memorySnapshot?: string;
   signal?: AbortSignal;
   onSubagentEvent?: (event: SubagentEvent) => void;
 }
@@ -203,6 +204,7 @@ export class SubagentManager {
       permissionMode: parent.permissionMode,
       includeSubagents: false,
       includeSkills: def.tools.includes("skill"),
+      memorySnapshot: parent.memorySnapshot,
       promptAddendum: loadActivePromptAddendum(parent.cwd, this.opts.env),
     });
     const parts = [
