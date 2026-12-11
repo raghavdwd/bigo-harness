@@ -449,6 +449,9 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
     case "web_search":
       text = str("query") ? `"${str("query")}"` : JSON.stringify(args);
       break;
+    case "web_fetch":
+      text = str("url") ?? JSON.stringify(args);
+      break;
     case "bash":
       text = str("command") ?? JSON.stringify(args);
       break;
@@ -462,6 +465,9 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
       break;
     case "list_files":
       text = str("path") ?? ".";
+      break;
+    case "glob":
+      text = str("pattern") ? `${str("pattern")} in ${str("path") ?? "."}` : JSON.stringify(args);
       break;
     case "delegate":
       text = str("subagent_type")

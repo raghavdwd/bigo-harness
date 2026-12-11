@@ -6,12 +6,12 @@ import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
 import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
 import { delegate } from "./delegate.js";
-import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
+import { editFile, glob, grep, listFiles, readFile, writeFile } from "./files.js";
 import { scratchpad } from "./scratchpad.js";
 import { subagentStatus } from "./subagentStatus.js";
 import { skill } from "./skill.js";
 import { todo } from "./todo.js";
-import { webSearch } from "./web.js";
+import { webFetch, webSearch } from "./web.js";
 
 export interface ToolContext {
   cwd: string;
@@ -48,7 +48,7 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, subagentStatus, askQuestion, skill, scratchpad, todo];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, glob, grep, writeFile, editFile, bash, webSearch, webFetch, delegate, subagentStatus, askQuestion, skill, scratchpad, todo];
 
 /** Tools only the main agent (depth 0) may use. */
 export const MAIN_ONLY_TOOL_NAMES = new Set(["delegate", "subagent_status", "todo"]);

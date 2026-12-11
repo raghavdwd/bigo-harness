@@ -47,9 +47,12 @@ describe("file tools", () => {
     fs.writeFileSync(path.join(dir, "f.txt"), "dup dup");
     await expect(
       editFile.execute({ path: "f.txt", oldString: "dup", newString: "x" }, { cwd: dir }),
-    ).rejects.toThrow(/exactly 1/);
+    ).rejects.toThrow(/occurs 2 times/);
+    await expect(
+      editFile.execute({ path: "f.txt", oldString: "dup", newString: "x" }, { cwd: dir }),
+    ).rejects.toThrow(/more surrounding context/);
     await expect(
       editFile.execute({ path: "f.txt", oldString: "missing", newString: "x" }, { cwd: dir }),
-    ).rejects.toThrow(/exactly 1/);
+    ).rejects.toThrow(/not found/);
   });
 });

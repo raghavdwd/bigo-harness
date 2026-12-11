@@ -39,6 +39,7 @@ export const GREP_MAX_MATCHES = 100;
 export const MAX_GREP_FILE_BYTES = 1_000_000;
 export const MAX_WALK_FILES = 2_000;
 export const MAX_WALK_DEPTH = 6;
+export const MAX_GLOB_MATCHES = 500;
 export const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", SESSION_DIR_NAME]);
 
 export const MAX_DIFF_CELLS = 250_000;
@@ -53,10 +54,15 @@ export const DIFF_PREVIEW_LINES = 40;
 export const MAX_INSTRUCTIONS_CHARS = 4_000;
 
 export const EXA_API_URL = "https://api.exa.ai/search";
+export const EXA_CONTENTS_URL = "https://api.exa.ai/contents";
 export const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 export const DEFAULT_WEB_SEARCH_RESULTS = 5;
 export const MAX_WEB_SEARCH_RESULTS = 10;
 export const WEB_SEARCH_TIMEOUT_MS = 30_000;
+export const WEB_FETCH_TIMEOUT_MS = 60_000;
+export const DEFAULT_WEB_FETCH_MAX_CHARS = 20_000;
+export const MAX_WEB_FETCH_URLS = 5;
+export const MAX_WEB_FETCH_CHARS_REQUEST = 50_000;
 
 export const HISTORY_LIMIT = 100;
 export const RESULT_PREVIEW_LINES = 5;

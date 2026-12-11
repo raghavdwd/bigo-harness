@@ -14,13 +14,13 @@ export interface SubagentDef {
   source: "builtin" | "global" | "project";
 }
 
-export const READONLY_TOOL_NAMES = ["read_file", "list_files", "grep", "web_search"] as const;
+export const READONLY_TOOL_NAMES = ["read_file", "list_files", "glob", "grep", "web_search", "web_fetch"] as const;
 
 export const ALL_TOOL_NAMES = [...READONLY_TOOL_NAMES, "write_file", "edit_file", "bash", "skill", "scratchpad"] as const;
 
 const exploreSystem = [
   "You are the `explore` subagent: a fast, read-only codebase and web explorer.",
-  "Search and read widely (list_files, grep, read_file, web_search), but never edit files or run shell commands.",
+  "Search and read widely (list_files, glob, grep, read_file, web_search, web_fetch), but never edit files or run shell commands.",
   "Return a concise, evidence-based summary: key files with paths (and line refs where relevant), the facts you verified, and anything you could not determine. Do not invent file contents or line numbers.",
 ].join("\n");
 

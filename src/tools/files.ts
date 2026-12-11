@@ -2,10 +2,10 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { GREP_MAX_MATCHES, MAX_GREP_FILE_BYTES } from "../config/constants.js";
+import { GREP_MAX_MATCHES, MAX_GLOB_MATCHES, MAX_GREP_FILE_BYTES } from "../config/constants.js";
 import { countOccurrences, truncate } from "../util.js";
 import { createUnifiedDiff } from "./diff.js";
-import { resolveWithin, walkFiles } from "./paths.js";
+import { globMatch, resolveWithin, walkFiles } from "./paths.js";
 import type { ToolContext, ToolSpec } from "./registry.js";
 
 const readSchema = z.object({
@@ -61,6 +61,45 @@ export const listFiles: ToolSpec = {
     if (!fs.statSync(root).isDirectory()) throw new Error(`Not a directory: ${args.path}`);
     const files = walkFiles(root);
     return truncate(files.length ? files.join("\n") : "(empty)");
+  },
+};
+
+const globSchema = z.object({
+  pattern: z.string().min(1),
+  path: z.string().optional(),
+});
+
+export const glob: ToolSpec = {
+  name: "glob",
+  description:
+    "Find files by name pattern inside the working directory (e.g. **/*.test.ts, src/**/*.tsx, package.json). `*` matches within one path segment, `**` crosses directories. Returns paths relative to the search root, up to 500 matches. Prefer this over list_files when you only need files matching a pattern.",
+  parameters: {
+    type: "object",
+    properties: {
+      pattern: { type: "string", description: "glob pattern, e.g. **/*.test.ts" },
+      path: { type: "string", description: "subdirectory to search, default '.'" },
+    },
+    required: ["pattern"],
+  },
+  schema: globSchema,
+  requiresPermission: false,
+  parallelSafe: true,
+  async execute(raw, ctx: ToolContext) {
+    const args = globSchema.parse(raw);
+    const root = resolveWithin(ctx.cwd, args.path ?? ".");
+    if (!fs.statSync(root).isDirectory()) throw new Error(`Not a directory: ${args.path}`);
+    const normalized = args.pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!normalized || normalized.includes("\0")) throw new Error(`Invalid glob pattern: ${args.pattern}`);
+    const all = walkFiles(root).map((p) => p.split(path.sep).join("/"));
+    let matches = all.filter((p) => globMatch(p, normalized));
+    // A bare filename like `*.ts` should also match nested files.
+    if (matches.length === 0 && !normalized.includes("/")) {
+      matches = all.filter((p) => globMatch(p.split("/").pop() ?? p, normalized));
+    }
+    if (!matches.length) return "(no matches)";
+    const shown = matches.slice(0, MAX_GLOB_MATCHES);
+    const footer = matches.length > MAX_GLOB_MATCHES ? `\n...[${matches.length - MAX_GLOB_MATCHES} more matches]` : "";
+    return truncate(`${shown.join("\n")}${footer}`);
   },
 };
 
@@ -185,7 +224,7 @@ const editSchema = z.object({
 });
 export const editFile: ToolSpec = {
   name: "edit_file",
-  description: "Replace oldString with newString in a file. oldString must occur exactly once. Requires permission.",
+  description: "Replace oldString with newString in a file. oldString must occur exactly once (include surrounding lines to disambiguate repeats, and copy it verbatim — including whitespace — from a recent read_file). Requires permission.",
   parameters: {
     type: "object",
     properties: {
@@ -216,8 +255,15 @@ export const editFile: ToolSpec = {
     }
     const text = fs.readFileSync(target, "utf8");
     const n = countOccurrences(text, args.oldString);
-    if (n !== 1) {
-      throw new Error(`edit_file: expected exactly 1 occurrence of oldString in ${args.path}, found ${n}`);
+    if (n === 0) {
+      throw new Error(
+        `edit_file: oldString not found in ${args.path}. Copy it verbatim from a recent read_file (watch whitespace/indentation), or the file may have changed since you read it — re-read and retry.`,
+      );
+    }
+    if (n > 1) {
+      throw new Error(
+        `edit_file: oldString occurs ${n} times in ${args.path}; include more surrounding context to make it unique, then retry.`,
+      );
     }
     fs.writeFileSync(target, text.replace(args.oldString, args.newString), "utf8");
     return `Edited ${args.path}`;

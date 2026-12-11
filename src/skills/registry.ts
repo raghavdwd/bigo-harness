@@ -30,12 +30,13 @@ const MAX_RESOURCE_LIST = 100;
 
 const TOOL_ALIASES: Record<string, string> = {
   read: "read_file",
-  glob: "list_files",
+  glob: "glob",
   grep: "grep",
   bash: "bash",
   write: "write_file",
   edit: "edit_file",
   websearch: "web_search",
+  webfetch: "web_fetch",
   skill: "skill",
   agent: "delegate",
   task: "delegate",

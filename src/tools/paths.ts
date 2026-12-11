@@ -33,6 +33,38 @@ function assertInside(realCwd: string, target: string, original: string): void {
   }
 }
 
+const REGEXP_SPECIALS = new Set(".+^${}()|[]\\".split(""));
+
+function segmentToRegExp(seg: string): RegExp {
+  let src = "^";
+  for (const ch of seg) {
+    if (ch === "*") src += "[^/]*";
+    else if (ch === "?") src += "[^/]";
+    else src += REGEXP_SPECIALS.has(ch) ? "\\" + ch : ch;
+  }
+  return new RegExp(src + "$");
+}
+
+/** Does a glob pattern match a `/`-joined relative path? `**` crosses directories, `*` stays in one segment, `?` matches one non-/ char. */
+export function globMatch(pathStr: string, pattern: string): boolean {
+  const pSegs = pattern.split("/");
+  const tSegs = pathStr.split("/");
+  const segRes = pSegs.map((s) => (s === "**" ? null : segmentToRegExp(s)));
+  const matchFrom = (pi: number, ti: number): boolean => {
+    if (pi === pSegs.length) return ti === tSegs.length;
+    if (pSegs[pi] === "**") {
+      // ** matches zero or more path segments.
+      for (let k = ti; k <= tSegs.length; k++) {
+        if (matchFrom(pi + 1, k)) return true;
+      }
+      return false;
+    }
+    if (ti >= tSegs.length) return false;
+    return segRes[pi]!.test(tSegs[ti]) && matchFrom(pi + 1, ti + 1);
+  };
+  return matchFrom(0, 0);
+}
+
 /** Walk cwd (depth-limited), returning relative file paths. */
 export function walkFiles(root: string, maxDepth = MAX_WALK_DEPTH): string[] {
   const out: string[] = [];

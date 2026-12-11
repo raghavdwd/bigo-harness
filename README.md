@@ -87,7 +87,7 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 - **REPL:** `/permissions` lists modes, `/permissions <mode>` switches.
 - **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny. For bash there’s also **`A` — always allow this exact command**, persisted in `~/.bigo/config.json` (`bashAllowlist`) and honored in later sessions (still denied under `plan`). Manage rules with `/permissions allowlist` and `/permissions allowlist remove <command|index>`.
 - **CLI and environment** overrides include `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), and `BIGO_PERMISSION_MODE`. Flags take precedence over the environment, then the saved preference, then the startup default (`yolo`) used by the TUI, REPL and one-shot runs alike.
-- Read-only tools (`read_file`, `grep`, `list_files`, `web_search`) are allowed in every mode, including `plan`.
+- Read-only tools (`read_file`, `grep`, `list_files`, `glob`, `web_search`, `web_fetch`) are allowed in every mode, including `plan`.
 - The system prompt states the current mode and its implications on every run (e.g. in `plan` the model is told writes/shell will be denied; in `ask`, that a denial means the action did not happen), plus anti-hallucination rules: only report observed facts/outputs, never invent file contents, line numbers, test results or URLs, distinguish attempted/completed/verified, and say “unverified” when tests weren’t run. Shift+Tab and `/permissions` switches apply from the next task.
 
 Planned extensions: per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
@@ -96,7 +96,7 @@ Planned extensions: per-project `.bigo/permissions.json` policy, a “max mode�
 
 The agent can delegate independent side tasks with the `delegate` tool; each subagent runs in its own isolated context (only the delegation prompt crosses over) and returns a distilled summary:
 
-- **Built-ins:** `explore` (read-only — read/list/grep/web_search, background by default) and `general` (all tools except `delegate`; foreground by default).
+- **Built-ins:** `explore` (read-only — read/list/glob/grep/web_search/web_fetch, background by default) and `general` (all tools except `delegate`; foreground by default).
 - **Background:** returns immediately, runs concurrently (max 3 at once); completion arrives mid-turn as a `<task_notification>` — if the parent is about to finish, the turn automatically waits for the next result and synthesizes it. Results that land between turns are injected into the next one.
 - **Safety:** nesting depth is 1 (subagents cannot delegate); background runs are restricted to read-only tools (mutating tools withheld, noted in the ack); per-agent `maxSteps` (explore 12, general 25); permission prompts from foreground subagents surface in the main UI naming the subagent. Ctrl+C cancels the run and its subagents; `/tasks [cancel <id>]` lists/cancels.
 - **Step limits:** at its step limit a *foreground* subagent pauses with the same Yes/No picker as the main agent (`Continue?` — Yes grants another `maxSteps`); a *background* subagent instead stops there and its partial result (marked stopped-at-max-steps) is delivered as usual.
@@ -212,11 +212,14 @@ you ──► CLI (REPL / one-shot)
 |---|---|---|
 | `read_file` | — | line numbers, `offset`/`limit` paging |
 | `list_files` | — | depth-limited walk, skips `node_modules/.git/dist` |
+| `glob` | — | find files by name pattern (`**/*.test.ts`); `*` within a segment, `**` across dirs; 500-match cap |
+| `web_fetch` | — | read a URL's full text via Exa (REST with `EXA_API_KEY`, else keyless MCP, else direct fetch); public http(s) only, local/private refused |
 | `grep` | — | `rg` fast path when available, pure-JS fallback; 100-match cap |
 | `write_file` | ✓ | creates parent dirs; unified-diff preview at prompt |
 | `edit_file` | ✓ | exact-once string replace; unified-diff preview at prompt |
 | `bash` | ✓ | `bash -c`, timeout (default 60s), output truncated |
 | `web_search` | — | Exa web search (titles, URLs, highlights). With `EXA_API_KEY` uses the REST API (free Starter credits); without a key it uses Exa's keyless MCP free tier. `numResults` caps at 10 |
+| `web_fetch` | — | read a URL's full text via Exa (REST with `EXA_API_KEY`, else keyless MCP, else direct fetch); public http(s) only, local/private refused |
 | `ask_question` | — | Pauses and asks you a clarifying question with up to 4 options (or free text); your answer is returned to the model. Interactive sessions only; subagents cannot ask |
 | `scratchpad` | — | Per-session temp workspace at `~/.bigo/sessions/<session>/scratch/` for intermediate files/scripts/notes instead of polluting the project. Actions: `write`/`read`/`list`/`delete`, paths confined to the scratch dir, 1 MiB write cap, no permission prompt (bash in the scratchpad is still permission-gated). Available to the main agent and foreground `general` subagents; withheld from `explore`/background runs. `/scratch` lists it, `/scratch clear` empties it, `/new` starts a fresh one; `/clear` leaves it intact |
 
@@ -260,7 +263,7 @@ src/agent/loop.ts       the agent loop
 src/agent/provider.ts   OpenRouter SSE client + StreamAssembler
 src/agent/types.ts      Message / ToolCall / Provider interface
 src/tools/registry.ts   tool specs + OpenAI tool definitions
-src/tools/files.ts      read/list/grep/write/edit
+src/tools/files.ts      read/list/glob/grep/write/edit
 src/tools/bash.ts       shell tool (timeout, secret-stripped env)
 src/tools/paths.ts      path confinement + walking
 src/tools/diff.ts       unified-diff preview generation
