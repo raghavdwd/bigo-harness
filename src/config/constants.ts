@@ -27,6 +27,10 @@ export const DENIED_ARGS_PREVIEW_CHARS = 300;
 export const TOOL_CALL_LOG_CHARS = 200;
 export const TOOL_RESULT_LOG_CHARS = 160;
 
+export const TODO_MAX_ITEMS = 100;
+export const TODO_TEXT_MAX_CHARS = 200;
+export const TODO_PROMPT_MAX_ITEMS = 20;
+
 export const DEFAULT_BASH_TIMEOUT_SEC = 60;
 export const MAX_BASH_TIMEOUT_SEC = 600;
 export const BASH_OUTPUT_BUFFER_CHARS = 200_000;

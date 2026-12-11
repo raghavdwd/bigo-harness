@@ -474,6 +474,11 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
     case "skill":
       text = str("name") ?? JSON.stringify(args);
       break;
+    case "todo":
+      if (str("action") === "add") text = str("text") ?? JSON.stringify(args);
+      else if (str("action") === "update") text = `#${String(args.id ?? "?")} ${str("status") ?? str("text") ?? ""}`.trim();
+      else text = "list";
+      break;
     default:
       text = JSON.stringify(args);
   }
@@ -508,6 +513,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/tools", description: "list tools" },
   { name: "/usage", description: "show token usage and session cost" },
   { name: "/session", description: "show session id and file" },
+  { name: "/todos", description: "show session task checklist" },
   { name: "/rewind", description: "list checkpoints or rewind files+context to one" },
   { name: "/undo", description: "rewind the most recent checkpoint" },
   { name: "/clear", description: "clear context for next task" },

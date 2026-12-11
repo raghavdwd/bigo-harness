@@ -10,7 +10,8 @@ import {
   type PermissionMode,
 } from "../permissions.js";
 import { appendEpisode } from "../learning/episodes.js";
-import { scratchpadSection } from "../prompt.js";
+import { scratchpadSection, todoSection } from "../prompt.js";
+import { createTodoStore, deriveTodos, type TodoStore } from "../todo.js";
 import { buildToolSummary, reflectAndSave } from "../learning/reflection.js";
 import { SubagentManager } from "../subagents/manager.js";
 import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
@@ -45,6 +46,15 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   } | null>(null);
   const sessionAllowRef = useRef(new Set<string>());
   const readFilesRef = useRef(new Set<string>());
+  const todosRef = useRef<TodoStore>(createTodoStore());
+  const todosSessionRef = useRef<string | null>(null);
+  const syncTodos = useCallback((session: SessionStore) => {
+    todosSessionRef.current = session.id;
+    todosRef.current = deriveTodos(session.loadContextMessages());
+  }, []);
+  const resetTodos = useCallback(() => {
+    todosRef.current = createTodoStore();
+  }, []);
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
   const steeringQueueRef = useRef<string[]>([]);
@@ -154,6 +164,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       // Background results that landed after the previous turn ended are
       // delivered into this run's context (and persisted to the session).
       const history = o.session.loadContextMessages();
+      if (todosSessionRef.current !== o.session.id) syncTodos(o.session);
       for (const note of manager.drainNotifications()) {
         const m = { role: "user" as const, content: note };
         o.session.appendMessage(m);
@@ -171,7 +182,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         cwd: o.cwd,
         task,
         images: runOpts?.images,
-        systemPrompt: `${o.getSystemPrompt()}${scratchpadSection(o.session.scratchDir)}`,
+        systemPrompt: `${o.getSystemPrompt()}${scratchpadSection(o.session.scratchDir)}${todoSection(todosRef.current.items)}`,
         memorySnapshot: o.memorySnapshot,
         history,
         maxSteps: o.maxSteps,
@@ -182,6 +193,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         confirmContinuation: askQuestion,
         getSteeringMessages: drainSteering,
         readFiles: readFilesRef.current,
+        todos: todosRef.current,
         signal: controller.signal,
         session: o.session,
         recordSession: runOpts?.recordSession,
@@ -343,5 +355,8 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     cancelSubagent: (id: string) => managerRef.current?.cancel(id) ?? false,
     cancelAllSubagents: () => managerRef.current?.cancelAll(),
     listSubagents: () => managerRef.current?.listTasks() ?? [],
+    syncTodos,
+    resetTodos,
+    getTodos: () => todosRef.current,
   };
 }

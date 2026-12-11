@@ -1,6 +1,7 @@
 import type { ZodType } from "zod";
 import type { AskQuestionFn, ToolDefinition } from "../agent/types.js";
 import type { CheckpointStore } from "../checkpoint.js";
+import type { TodoStore } from "../todo.js";
 import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
 import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
@@ -9,6 +10,7 @@ import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
 import { scratchpad } from "./scratchpad.js";
 import { subagentStatus } from "./subagentStatus.js";
 import { skill } from "./skill.js";
+import { todo } from "./todo.js";
 import { webSearch } from "./web.js";
 
 export interface ToolContext {
@@ -20,6 +22,7 @@ export interface ToolContext {
   scratchDir?: string;
   /** Absolute paths read/written this session; enforces read-before-edit when present. */
   readFiles?: Set<string>;
+  todos?: TodoStore;
   /** File checkpoint store; the loop captures mutation targets before execute(). */
   checkpoints?: CheckpointStore;
   /** Present in the main agent (depth 0): lets `delegate` spawn children. */
@@ -45,10 +48,10 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, subagentStatus, askQuestion, skill, scratchpad];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, subagentStatus, askQuestion, skill, scratchpad, todo];
 
 /** Tools only the main agent (depth 0) may use. */
-export const MAIN_ONLY_TOOL_NAMES = new Set(["delegate", "subagent_status"]);
+export const MAIN_ONLY_TOOL_NAMES = new Set(["delegate", "subagent_status", "todo"]);
 
 export interface ToolFilter {
   allowedTools?: ReadonlySet<string>;

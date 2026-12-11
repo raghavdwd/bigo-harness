@@ -7,6 +7,7 @@ import { memoryIndexForPrompt } from "./learning/memory.js";
 import type { PermissionMode } from "./permissions.js";
 import { loadSkills } from "./skills/registry.js";
 import { getSubagentDefs } from "./subagents/registry.js";
+import { formatActiveTodosForPrompt, type TodoItem } from "./todo.js";
 
 function readInstructionFile(file: string): string | undefined {
   try {
@@ -95,7 +96,16 @@ export interface BuildPromptOptions {
   promptAddendum?: string;
   /** Absolute per-session scratchpad directory; adds a `<scratchpad>` section when set. */
   scratchDir?: string;
+  /** Main-agent task checklist rule. Default true; subagent prompts opt out. */
+  includeTodoRule?: boolean;
+  todos?: readonly TodoItem[];
   env?: NodeJS.ProcessEnv;
+}
+
+export function todoSection(todos: readonly TodoItem[]): string {
+  const body = formatActiveTodosForPrompt(todos);
+  if (!body) return "";
+  return ["", "<todos>", "Active task checklist (keep it updated with the todo tool):", body, "</todos>"].join("\n");
 }
 
 /** Prompt section describing the per-session scratchpad (shared by all prompt paths). */
@@ -138,6 +148,11 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- For maximum efficiency, whenever you need multiple independent operations, invoke all relevant tools simultaneously rather than sequentially.",
     "- Prefer edit_file for small changes, write_file for new files. Make minimal, focused changes.",
     "- After changing code, verify with bash (run the project's tests/build when available) and report what you ran.",
+    ...(opts.includeTodoRule !== false
+      ? [
+          "- For feature work, bug fixes, or any task with 3+ steps, create a todo checklist first and keep it updated as you go (add items as discovered, one in_progress at a time, complete items immediately).",
+        ]
+      : []),
     "- If a tool call is denied or fails, read the error and adapt; do not retry the identical failing call, and never report it as successful.",
     "<grounding>",
     "Never speculate about code or files you have not opened with a tool in this session; read/search first — do NOT guess or make up an answer. If you are unsure or evidence is missing, say \"I don't have enough information to confidently assess this\" and ask or check with a tool; do not guess even if pressed.",
@@ -205,6 +220,11 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
   }
 
   if (opts.scratchDir) parts.push(scratchpadSection(opts.scratchDir));
+
+  if (opts.todos) {
+    const section = todoSection(opts.todos);
+    if (section) parts.push(section);
+  }
 
   if (opts.promptAddendum?.trim()) {
     parts.push(

@@ -58,7 +58,9 @@ and system prompt, then either runs one task, a readline REPL, or the Ink TUI
   (zod `schema`, JSON `parameters`, `execute`, optional `preview`,
   `requiresPermission`, `parallelSafe`): `files.ts` (read/list/grep/write/edit),
   `bash.ts`, `web.ts` (`web_search`, via Exa), `ask.ts` (`ask_question`),
-  `delegate.ts` (subagents), `skill.ts`. `paths.ts` confines file tools to cwd;
+  `delegate.ts` (subagents), `skill.ts`, `todo.ts` (session checklist; core state
+  in `src/todo.ts`, main-agent only, replayed from the session transcript on
+  resume). `paths.ts` confines file tools to cwd;
   `diff.ts` builds permission diffs.
 - `src/permissions.ts` — modes `ask | accept-edits | yolo | plan`, bash allowlist;
   `yolo` is session-only and never persisted.

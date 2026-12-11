@@ -10,6 +10,7 @@ import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { CheckpointStore } from "../checkpoint.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "../rewind.js";
+import { formatTodos } from "../todo.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
   loadBashAllowlist,
@@ -542,12 +543,16 @@ export function App(props: AppProps) {
         case "/session":
           dispatch({ type: "system", text: `${activeSession.id}\n${activeSession.file}` });
           return;
+        case "/todos":
+          dispatch({ type: "system", text: formatTodos(runner.getTodos()) });
+          return;
         case "/usage":
           dispatch({ type: "system", text: formatUsageReport(activeSession.loadUsage()) });
           return;
         case "/new": {
           runner.cancelAllSubagents();
           const store = new SessionStore();
+          runner.resetTodos();
           setActiveSession(store);
           refreshMemory();
           setScrollTopLine(null);
@@ -621,6 +626,7 @@ export function App(props: AppProps) {
               return;
             }
             if (!outcome) return;
+            runner.syncTodos(activeSession);
             setScrollTopLine(null);
             const replay = entriesFromMessages(activeSession.loadMessages(), 2);
             dispatch({
@@ -649,6 +655,7 @@ export function App(props: AppProps) {
         }
         case "/clear":
           activeSession.append({ type: "clear" });
+          runner.resetTodos();
           refreshMemory();
           dispatch({ type: "clear_context" });
           dispatch({ type: "system", text: "(context cleared for next task)" });

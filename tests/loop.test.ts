@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compactMessagesForContext, runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
+import { createTodoStore, formatTodos } from "../src/todo.js";
 
 class FakeProvider implements Provider {
   constructor(private queue: ProviderResponse[]) {}
@@ -216,6 +217,76 @@ describe("read-before-edit enforcement", () => {
     expect(seen[1]).toContain("Invalid arguments for read_file");
     expect(seen[1]).toContain("path:");
     expect(seen[1]).not.toContain('"code"');
+  });
+});
+
+describe("todo tool in the loop", () => {
+  const call = (id: string, args: unknown) => ({
+    content: "",
+    toolCalls: [
+      { id, type: "function" as const, function: { name: "todo", arguments: JSON.stringify(args) } },
+    ],
+  });
+
+  it("applies add/update across steps and returns the checklist to the model", async () => {
+    const store = createTodoStore();
+    const seen: string[] = [];
+    let n = 0;
+    const provider: Provider = {
+      async stream(_m, messages) {
+        seen.push(JSON.stringify(messages));
+        n++;
+        if (n === 1) return call("c1", { action: "add", text: "First step" });
+        if (n === 2) return call("c2", { action: "update", id: 1, status: "in_progress" });
+        if (n === 3) return call("c3", { action: "update", id: 1, status: "completed" });
+        return { content: "finished", toolCalls: [] };
+      },
+    };
+    const result = await runAgent({
+      ...base(),
+      provider,
+      task: "do the steps",
+      permission: async () => true,
+      todos: store,
+    });
+    expect(result.text).toBe("finished");
+    expect(formatTodos(store)).toContain("#1 ✓ completed First step");
+    expect(seen[1]).toContain("[todo] 0/1 done · 0 in progress");
+    expect(seen[2]).toContain("#1 ▶ in_progress First step");
+  });
+
+  it("creates a fresh store when none is passed", async () => {
+    const provider = new FakeProvider([
+      call("c1", { action: "add", text: "ephemeral" }),
+      { content: "ok", toolCalls: [] },
+    ]);
+    const result = await runAgent({
+      ...base(),
+      provider,
+      task: "track",
+      permission: async () => true,
+    });
+    expect(result.text).toBe("ok");
+    const toolMsg = result.messages.find((m) => m.role === "tool");
+    expect(toolMsg?.content).toContain("#1 ○ pending ephemeral");
+  });
+
+  it("excludes todo for subagents (depth >= 1)", async () => {
+    let offered: string[] = [];
+    const provider: Provider = {
+      async stream(_m, _messages, tools) {
+        offered = (tools as { function: { name: string } }[]).map((t) => t.function.name);
+        return { content: "hi", toolCalls: [] };
+      },
+    };
+    await runAgent({
+      ...base(),
+      provider,
+      task: "explore",
+      permission: async () => true,
+      agentDepth: 1,
+    });
+    expect(offered).not.toContain("todo");
   });
 });
 

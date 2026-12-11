@@ -260,6 +260,7 @@ export class SubagentManager {
       env: this.opts.env,
       permissionMode: parent.permissionMode,
       includeSubagents: false,
+      includeTodoRule: false,
       includeSkills: def.tools.includes("skill"),
       memorySnapshot: parent.memorySnapshot,
       scratchDir: !withheldNote && def.tools.includes("scratchpad") ? parent.scratchDir : undefined,

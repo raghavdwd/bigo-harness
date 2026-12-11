@@ -92,6 +92,37 @@ describe("instruction discovery", () => {
     expect(prompt).not.toContain("Current permission mode:");
   });
 
+  it("includes the todos block only when there are active items", () => {
+    const active = buildSystemPrompt(home, {
+      env,
+      todos: [
+        { id: 1, text: "Read loop", status: "completed" },
+        { id: 2, text: "Add tool", status: "in_progress" },
+        { id: 3, text: "Wire prompt", status: "pending" },
+      ],
+    });
+    expect(active).toContain("<todos>");
+    expect(active).toContain("#2 ▶ in_progress Add tool");
+    expect(active).not.toContain("#1 ✓ completed Read loop");
+
+    const doneOnly = buildSystemPrompt(home, {
+      env,
+      todos: [{ id: 1, text: "Read loop", status: "completed" }],
+    });
+    expect(doneOnly).not.toContain("<todos>");
+
+    const none = buildSystemPrompt(home, { env });
+    expect(none).not.toContain("<todos>");
+  });
+
+  it("tells the main agent to create a todo checklist for feature work and bug fixes", () => {
+    const prompt = buildSystemPrompt(home, { env });
+    expect(prompt).toContain("For feature work, bug fixes, or any task with 3+ steps, create a todo checklist first");
+
+    const subagentPrompt = buildSystemPrompt(home, { env, includeTodoRule: false });
+    expect(subagentPrompt).not.toContain("create a todo checklist first");
+  });
+
   it("custom instructions are appended last, after local files", () => {
     const repo = path.join(home, "repo");
     fs.mkdirSync(path.join(repo, ".git"), { recursive: true });

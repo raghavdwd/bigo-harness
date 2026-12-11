@@ -38,6 +38,7 @@ import { findLatestSessionForProject, listSessions, SessionStore } from "./sessi
 import { CheckpointStore } from "./checkpoint.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "./rewind.js";
 import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
+import { createTodoStore, deriveTodos, formatTodos, type TodoStore } from "./todo.js";
 import { SubagentManager } from "./subagents/manager.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
 import { appendEpisode, loadEpisodes } from "./learning/episodes.js";
@@ -404,6 +405,11 @@ async function main(): Promise<void> {
   let session = new SessionStore(initialSessionId);
   if (resumedExisting || args.sessionId) session.ensureMeta(cwd);
   const startupHistory = resumedExisting || args.sessionId ? session.loadMessages() : [];
+  let sessionTodos: TodoStore = deriveTodos(startupHistory);
+  const resetTodosFromSession = () => {
+    sessionTodos = deriveTodos(session.loadContextMessages());
+    sessionReadFiles.clear();
+  };
   let savedInstructions = saved.instructions;
   let memorySnapshot = memoryIndexForPrompt(cwd);
   const effectiveCustom = () =>
@@ -434,6 +440,7 @@ async function main(): Promise<void> {
         memorySnapshot,
         promptAddendum: loadActivePromptAddendum(cwd),
         scratchDir: session.scratchDir,
+        todos: sessionTodos.items,
       }),
       memorySnapshot,
       history,
@@ -444,6 +451,7 @@ async function main(): Promise<void> {
       askQuestion,
       confirmContinuation,
       readFiles: sessionReadFiles,
+      todos: sessionTodos,
       session: taskSession,
       onImageWarning: (message) => process.stderr.write(`${message}\n`),
       subagentManager,
@@ -978,6 +986,7 @@ async function main(): Promise<void> {
             memorySnapshot = memoryIndexForPrompt(cwd);
             session.ensureMeta(cwd);
             session.touch(cwd);
+            resetTodosFromSession();
             console.log(`resumed session ${sid} (${session.loadMessages().length} messages)`);
           }
         }
@@ -986,6 +995,7 @@ async function main(): Promise<void> {
       if (line === "/new") {
         session = new SessionStore();
         memorySnapshot = memoryIndexForPrompt(cwd);
+        sessionTodos = createTodoStore();
         sessionReadFiles.clear();
         console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
         continue;
@@ -1025,6 +1035,7 @@ async function main(): Promise<void> {
           }
           if (!outcome) return;
           sessionReadFiles.clear();
+          resetTodosFromSession();
           console.log(
             `rewound to checkpoint #${meta.turnSeq} ("${meta.promptPreview}") — restored ${outcome.restoredFiles.length} file(s)${outcome.restoredFiles.length ? `: ${outcome.restoredFiles.join(", ")}` : ""}; context truncated to ${outcome.truncatedTo} message(s)`,
           );
@@ -1047,8 +1058,14 @@ async function main(): Promise<void> {
       if (line === "/clear") {
         // Start a fresh in-memory context for subsequent turns.
         session.append({ type: "clear" });
+        sessionTodos = createTodoStore();
+        sessionReadFiles.clear();
         memorySnapshot = memoryIndexForPrompt(cwd);
         console.log("context cleared for next task (session file kept; /new starts a fresh session)");
+        continue;
+      }
+      if (line === "/todos") {
+        console.log(formatTodos(sessionTodos));
         continue;
       }
       if (line.startsWith("/")) {

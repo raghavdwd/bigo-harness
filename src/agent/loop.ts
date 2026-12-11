@@ -24,6 +24,7 @@ import { ZodError } from "zod";
 import { resolveWithin } from "../tools/paths.js";
 import type { ToolContext } from "../tools/registry.js";
 import type { SessionStore } from "../session.js";
+import { createTodoStore, type TodoStore } from "../todo.js";
 import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
 import { limitToolResultForContext } from "./context.js";
@@ -120,6 +121,7 @@ export interface RunAgentOptions {
   onSubagentEvent?: (event: SubagentEvent) => void;
   /** Absolute paths read/written this session (enforces read-before-edit). */
   readFiles?: Set<string>;
+  todos?: TodoStore;
   /** File checkpoint store (defaults to the session's store; subagents share the parent's). */
   checkpoints?: CheckpointStore;
   /** Parent-supplied capture callback (subagents only; depth >= 1). */
@@ -477,6 +479,7 @@ async function executeToolCall(
     askQuestion: opts.askQuestion,
     scratchDir,
     readFiles: opts.readFiles,
+    todos: opts.todos ?? createTodoStore(),
     checkpoints,
     subagents:
       opts.subagentManager && (opts.agentDepth ?? 0) === 0
