@@ -43,6 +43,7 @@ export interface AppProps {
   initialPermissionMode: PermissionMode;
   maxSteps: number;
   maxCostUsd?: number;
+  suggestionsEnabled?: boolean;
   resumed: boolean;
 }
 
@@ -181,6 +182,7 @@ export function App(props: AppProps) {
     getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current),
     session: activeSession,
     getPermissionMode: () => permissionModeRef.current,
+    suggestionsEnabled: props.suggestionsEnabled,
     maxSteps: props.maxSteps,
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
@@ -496,6 +498,9 @@ export function App(props: AppProps) {
         onSubmit={handleSubmit}
         onExit={() => exit()}
         onCyclePermissionMode={cyclePermissionMode}
+        suggestionText={state.suggestion}
+        onAcceptSuggestion={() => dispatch({ type: "suggestion_clear" })}
+        onDismissSuggestion={() => dispatch({ type: "suggestion_dismiss" })}
       />
       <StatusBar
         running={state.running}

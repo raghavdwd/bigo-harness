@@ -68,6 +68,7 @@ Options:
   --no-tui            use the plain readline REPL instead of the TUI
   --inline            render TUI inline (keeps transcript in scrollback after exit)
   --no-subagents      disable the delegate tool (no subagents)
+  --no-suggestions    disable ghost follow-up suggestions in the input box
                       by default the TUI uses the alternate screen and exits cleanly
   -h, --help          show this help
 
@@ -96,6 +97,7 @@ interface Args {
   noTui: boolean;
   inline: boolean;
   noSubagents: boolean;
+  noSuggestions: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -104,7 +106,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -118,6 +120,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--no-tui") args.noTui = true;
     else if (a === "--inline") args.inline = true;
     else if (a === "--no-subagents") args.noSubagents = true;
+    else if (a === "--no-suggestions") args.noSuggestions = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -370,6 +373,8 @@ async function main(): Promise<void> {
         session,
         initialEntries: entriesFromMessages(startupHistory),
         initialModel: model,
+        suggestionsEnabled:
+          !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
         initialPermissionMode: currentPermissionMode,
         maxSteps: args.maxSteps,
         maxCostUsd: args.maxCostUsd,

@@ -59,6 +59,9 @@ export interface TuiState {
   pendingPermission: PendingPermission | null;
   usage: UsageTotals;
   nextId: number;
+  /** Ghost follow-up suggestion shown in the empty input box. */
+  suggestion: string | null;
+  suggestionDismissed: boolean;
 }
 
 export function createInitialState(): TuiState {
@@ -70,6 +73,8 @@ export function createInitialState(): TuiState {
     pendingPermission: null,
     usage: { promptTokens: 0, completionTokens: 0 },
     nextId: 1,
+    suggestion: null,
+    suggestionDismissed: false,
   };
 }
 
@@ -91,6 +96,9 @@ export type TuiAction =
   | { type: "subagent_done"; taskId: string; status: "done" | "error" | "cancelled"; result?: string }
   | { type: "subagent_progress"; taskId: string; activity: string }
   | { type: "system"; text: string }
+  | { type: "suggestion_set"; text: string }
+  | { type: "suggestion_clear" }
+  | { type: "suggestion_dismiss" }
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
   | { type: "turn_error"; message: string }
   | { type: "load_transcript"; entries: Entry[]; nextId: number }
@@ -220,8 +228,18 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         active: [...state.active, { id, kind: "user", text: action.text }],
         running: true,
         startedAt: Date.now(),
+        suggestion: null,
+        suggestionDismissed: false,
       };
     }
+    case "suggestion_set":
+      return state.running || state.suggestionDismissed
+        ? state
+        : { ...state, suggestion: action.text };
+    case "suggestion_clear":
+      return { ...state, suggestion: null };
+    case "suggestion_dismiss":
+      return { ...state, suggestion: null, suggestionDismissed: true };
     case "stream_delta": {
       const last = state.active[state.active.length - 1];
       if (last?.kind === "assistant") {
@@ -362,6 +380,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         startedAt: null,
         pendingPermission: null,
         usage,
+        suggestion: null,
+        suggestionDismissed: false,
       };
     }
     case "turn_error": {
@@ -375,6 +395,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         running: false,
         startedAt: null,
         pendingPermission: null,
+        suggestion: null,
+        suggestionDismissed: false,
       };
     }
     case "load_transcript":
@@ -387,6 +409,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         pendingPermission: null,
         usage: { promptTokens: 0, completionTokens: 0 },
         nextId: action.nextId,
+        suggestion: null,
+        suggestionDismissed: false,
       };
     case "clear_context":
       return {

@@ -24,6 +24,7 @@ In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped
 
 - **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it. Assistant text is rendered as Markdown by a hand-rolled Ink renderer (`src/tui/markdown.tsx`): headings, bold/italic/code/strikethrough, fenced blocks, lists incl. task items, blockquotes, rules, pipe tables, and links — tolerant of streaming fragments (unclosed fences, partial emphasis).
 - **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
+- **Follow-up suggestion** — after each response, a ghost suggestion (predicted next message, generated in the background) appears in the empty input; **Tab accepts it** (or Right-arrow/End; Esc dismisses). When no suggestion is showing, Tab keeps its other job: cycling permission modes. Disable with `--no-suggestions` or `BIGO_SUGGESTIONS=0`.
 - **Status bar** — spinner + elapsed while running, model, cumulative tokens/cost, permission mode.
 - **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
 - **Collapsed tool results** — finished tool calls show only a `ctrl+o to see full result` hint; press **Ctrl+O** to expand/collapse full results (the status bar shows `ctrl+o full` while expanded).

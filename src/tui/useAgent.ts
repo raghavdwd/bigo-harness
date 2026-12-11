@@ -9,6 +9,7 @@ import {
   type PermissionMode,
 } from "../permissions.js";
 import { SubagentManager } from "../subagents/manager.js";
+import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
 import type { SessionStore } from "../session.js";
 import { summarizeArgs, type TuiAction } from "./state.js";
 
@@ -22,6 +23,7 @@ export interface AgentRunnerOptions {
   getPermissionMode: () => PermissionMode;
   maxSteps: number;
   maxCostUsd?: number;
+  suggestionsEnabled?: boolean;
   getModel: () => string;
   dispatch: (action: TuiAction) => void;
 }
@@ -35,6 +37,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     args: Record<string, unknown>;
   } | null>(null);
   const sessionAllowRef = useRef(new Set<string>());
+  const suggestionGenRef = useRef(0);
   const managerRef = useRef<SubagentManager | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -45,6 +48,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   }, []);
 
   const abort = useCallback(() => {
+    suggestionGenRef.current++;
     abortRef.current?.abort();
     managerRef.current?.cancelAll();
   }, []);
@@ -69,6 +73,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
     if (abortRef.current) return;
+    const suggestionGen = ++suggestionGenRef.current;
     const o = optsRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
@@ -159,6 +164,40 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         },
       });
       o.dispatch({ type: "turn_done", usage: result.usage, interrupted: result.interrupted });
+      // Ghost follow-up suggestion for the input box (detached, never blocks).
+      if (
+        o.suggestionsEnabled &&
+        !result.interrupted &&
+        result.text.trim() &&
+        runOpts?.recordSession !== false
+      ) {
+        void (async () => {
+          try {
+            let text = "";
+            await provider.stream(
+              model,
+              [
+                { role: "system", content: SUGGESTION_SYSTEM_PROMPT },
+                {
+                  role: "user",
+                  content: `Last user message:\n${task.slice(0, 1000)}\n\nLast assistant response:\n${result.text.slice(0, 3000)}`,
+                },
+              ],
+              [],
+              (d) => {
+                text += d;
+              },
+              controller.signal,
+            );
+            const cleaned = cleanSuggestion(text);
+            if (cleaned && suggestionGenRef.current === suggestionGen) {
+              o.dispatch({ type: "suggestion_set", text: cleaned });
+            }
+          } catch {
+            // suggestions are best-effort
+          }
+        })();
+      }
     } catch (err) {
       o.dispatch({ type: "turn_error", message: (err as Error).message });
     } finally {

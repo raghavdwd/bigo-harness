@@ -7,6 +7,7 @@ import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
 import { EntryView, Transcript } from "../src/tui/Transcript.js";
+import { InputBox } from "../src/tui/InputBox.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
   addToHistory,
@@ -66,6 +67,56 @@ describe("tui reducer", () => {
       { type: "turn_done", usage: { promptTokens: 0, completionTokens: 0 }, interrupted: true },
     ]);
     expect(s.entries[s.entries.length - 1]).toMatchObject({ kind: "system", text: "Interrupted." });
+  });
+});
+
+describe("follow-up suggestions", () => {
+  it("reducer: set when idle, dismiss blocks re-set, submit/turn_done reset", () => {
+    let s = tuiReducer(createInitialState(), { type: "suggestion_set", text: "run the tests" });
+    expect(s.suggestion).toBe("run the tests");
+
+    s = tuiReducer(s, { type: "suggestion_dismiss" });
+    expect(s.suggestion).toBeNull();
+    s = tuiReducer(s, { type: "suggestion_set", text: "run the tests" });
+    expect(s.suggestion).toBeNull(); // dismissed this turn
+
+    s = tuiReducer(s, { type: "submit", text: "hello" });
+    expect(s.suggestionDismissed).toBe(false);
+    s = tuiReducer(s, { type: "suggestion_set", text: "too early" });
+    expect(s.suggestion).toBeNull(); // ignored while running
+
+    s = tuiReducer(s, {
+      type: "turn_done",
+      usage: { promptTokens: 1, completionTokens: 1 },
+    });
+    s = tuiReducer(s, { type: "suggestion_set", text: "next step" });
+    expect(s.suggestion).toBe("next step");
+  });
+
+  it("input box renders the ghost suggestion with its tab hint", async () => {
+    const withSuggestion = await renderFrame(
+      createElement(InputBox, {
+        disabled: false,
+        placeholder: "Type a message",
+        onSubmit: () => {},
+        onExit: () => {},
+        suggestionText: "run the tests",
+      }),
+    );
+    expect(withSuggestion).toContain("run the tests");
+    expect(withSuggestion).toContain("(tab to accept)");
+
+    const without = await renderFrame(
+      createElement(InputBox, {
+        disabled: false,
+        placeholder: "Type a message",
+        onSubmit: () => {},
+        onExit: () => {},
+        suggestionText: null,
+      }),
+    );
+    expect(without).toContain("Type a message");
+    expect(without).not.toContain("(tab to accept)");
   });
 });
 

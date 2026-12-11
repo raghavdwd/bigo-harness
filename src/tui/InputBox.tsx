@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { useTheme } from "./theme.js";
 import {
@@ -15,6 +15,9 @@ export function InputBox({
   onSubmit,
   onExit,
   onCyclePermissionMode,
+  suggestionText,
+  onAcceptSuggestion,
+  onDismissSuggestion,
 }: {
   disabled: boolean;
   placeholder: string;
@@ -22,6 +25,10 @@ export function InputBox({
   onExit: () => void;
   /** Tab (Shift+Tab backwards) when no slash menu is open. */
   onCyclePermissionMode?: (dir: 1 | -1) => void;
+  /** Ghost follow-up suggestion shown in the empty input; Tab accepts it. */
+  suggestionText?: string | null;
+  onAcceptSuggestion?: () => void;
+  onDismissSuggestion?: () => void;
 }) {
   const theme = useTheme();
   const col = theme.colors;
@@ -34,9 +41,14 @@ export function InputBox({
   // Guard against duplicate Enter events (CRLF/key-repeat) submitting twice
   // before React state updates flush: reset on any non-Return key.
   const submittedRef = useRef(false);
+  const [suggestionDismissedLocal, setSuggestionDismissedLocal] = useState(false);
+  useEffect(() => {
+    setSuggestionDismissedLocal(false);
+  }, [suggestionText]);
 
   const commands = filterSlashCommands(value);
   const menuOpen = !disabled && commands.length > 0 && menuDismissedFor !== value;
+  const suggestionVisible = !disabled && !value && !!suggestionText && !suggestionDismissedLocal;
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));
 
   const setText = (text: string, at = text.length) => {
@@ -44,6 +56,13 @@ export function InputBox({
     setCursor(at);
     setSlashIndex(0);
     setMenuDismissedFor(null);
+  };
+
+  const acceptSuggestion = () => {
+    if (!suggestionText) return;
+    setText(suggestionText);
+    setSuggestionDismissedLocal(true);
+    onAcceptSuggestion?.();
   };
 
   const submit = (text: string) => {
@@ -93,6 +112,10 @@ export function InputBox({
 
       if (key.escape) {
         if (menuOpen) setMenuDismissedFor(value);
+        else if (suggestionVisible) {
+          setSuggestionDismissedLocal(true);
+          onDismissSuggestion?.();
+        }
         return;
       }
 
@@ -101,6 +124,8 @@ export function InputBox({
           const cmd = commands[selected];
           const next = cmd.name === "/model" ? `${cmd.name} ` : cmd.name;
           setText(next);
+        } else if (suggestionVisible && !key.shift) {
+          acceptSuggestion();
         } else {
           onCyclePermissionMode?.(key.shift ? -1 : 1);
         }
@@ -142,9 +167,15 @@ export function InputBox({
         return;
       }
       if (key.leftArrow) return setCursor((c) => Math.max(0, c - 1));
-      if (key.rightArrow) return setCursor((c) => Math.min(value.length, c + 1));
+      if (key.rightArrow) {
+        if (!value && suggestionVisible) return acceptSuggestion();
+        return setCursor((c) => Math.min(value.length, c + 1));
+      }
       if (key.home) return setCursor(0);
-      if (key.end) return setCursor(value.length);
+      if (key.end) {
+        if (!value && suggestionVisible) return acceptSuggestion();
+        return setCursor(value.length);
+      }
 
       if (key.backspace) {
         if (cursor === 0) return;
@@ -197,6 +228,12 @@ export function InputBox({
               {before}
               <Text color={col.accent} bold>{cursorChar}</Text>
               {after}
+            </>
+          ) : suggestionVisible ? (
+            <>
+              <Text color={col.accent}>▌</Text>{" "}
+              <Text color={col.muted} italic>{suggestionText}</Text>{" "}
+              <Text color={col.muted}>(tab to accept)</Text>
             </>
           ) : (
             <>
