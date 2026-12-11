@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import type { PermissionMode } from "../permissions.js";
-import { formatCost, formatTokens, type UsageTotals } from "./state.js";
+import { cachedPercent, formatCost, formatTokens, type UsageTotals } from "./state.js";
 import { useTheme } from "./theme.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -40,6 +40,7 @@ export function StatusBar({
   const c = theme.colors;
   const frame = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const tokens = usage.promptTokens + usage.completionTokens;
+  const cachePct = cachedPercent(usage.promptTokens, usage.cachedTokens);
   const costColor =
     usage.costUsd === undefined ? c.muted : usage.costUsd === 0 ? c.success : c.warning;
   return (
@@ -73,7 +74,20 @@ export function StatusBar({
           </>
         )}
         <Text color={c.text}>{model}</Text>
-        <Text color={c.muted}> · {formatTokens(tokens)} tok · </Text>
+        <Text color={c.muted}> · {formatTokens(tokens)} tok</Text>
+        {cachePct !== undefined && (
+          <>
+            <Text color={c.muted}> · cache </Text>
+            <Text color={cachePct > 0 ? c.success : c.muted}>{cachePct}%</Text>
+            {width >= 140 && (
+              <Text color={c.muted}> ({formatTokens(usage.cachedTokens ?? 0)})</Text>
+            )}
+          </>
+        )}
+        {width >= 140 && usage.cacheCreationTokens !== undefined && usage.cacheCreationTokens > 0 && (
+          <Text color={c.muted}> · +{formatTokens(usage.cacheCreationTokens)} write</Text>
+        )}
+        <Text color={c.muted}> · </Text>
         <Text color={costColor}>{formatCost(usage.costUsd)}</Text>
         <Text color={c.muted}> · </Text>
         <Text

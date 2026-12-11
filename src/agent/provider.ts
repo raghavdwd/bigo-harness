@@ -17,7 +17,16 @@ type DeltaToolCall = {
 
 type StreamChunk = {
   choices?: { delta?: { content?: string | null; tool_calls?: DeltaToolCall[] } }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    cost?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+    prompt_cache_hit_tokens?: number;
+    prompt_cache_miss_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
   error?: { message?: string };
 };
 
@@ -29,9 +38,17 @@ export class StreamAssembler {
 
   apply(chunk: StreamChunk, onText?: (delta: string) => void): void {
     if (chunk.usage) {
+      const cachedTokens =
+        chunk.usage.prompt_tokens_details?.cached_tokens ??
+        chunk.usage.prompt_cache_hit_tokens ??
+        chunk.usage.cache_read_input_tokens;
+      const cacheCreationTokens =
+        chunk.usage.cache_creation_input_tokens ?? chunk.usage.prompt_cache_miss_tokens;
       this.usage = {
         promptTokens: chunk.usage.prompt_tokens ?? 0,
         completionTokens: chunk.usage.completion_tokens ?? 0,
+        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+        ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
         ...(typeof chunk.usage.cost === "number" ? { costUsd: chunk.usage.cost } : {}),
       };
     }

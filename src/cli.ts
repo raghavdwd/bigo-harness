@@ -55,7 +55,7 @@ import {
 import { formatStatsTable } from "./learning/routing.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
-import { entriesFromMessages } from "./tui/state.js";
+import { cachedPercent, entriesFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -499,8 +499,10 @@ async function main(): Promise<void> {
     if (!args.print) {
       process.stdout.write("\n");
       const cost = result.costUsd !== undefined ? `, $${result.costUsd.toFixed(6)}` : "";
+      const cachePct = cachedPercent(result.usage.promptTokens, result.usage.cachedTokens);
+      const cached = cachePct !== undefined ? `, ${cachePct}% cached` : "";
       process.stderr.write(
-        `[done: ${result.steps} step(s), ${result.usage.promptTokens}+${result.usage.completionTokens} tokens${cost}]\n`,
+        `[done: ${result.steps} step(s), ${result.usage.promptTokens}+${result.usage.completionTokens} tokens${cached}${cost}]\n`,
       );
     }
     if (args.task || args.init || args.learnSkill) await reflectionChain.catch(() => 0);

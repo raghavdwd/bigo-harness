@@ -51,6 +51,9 @@ export interface PendingQuestion {
 export interface UsageTotals {
   promptTokens: number;
   completionTokens: number;
+  /** Set once any response reports cache reads; undefined = provider doesn't report them. */
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
   costUsd?: number;
 }
 
@@ -394,6 +397,17 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
             ? state.usage.costUsd
             : (state.usage.costUsd ?? 0) + action.usage.costUsd,
       };
+      if (action.usage.cachedTokens !== undefined) {
+        usage.cachedTokens = (state.usage.cachedTokens ?? 0) + action.usage.cachedTokens;
+      } else if (state.usage.cachedTokens !== undefined) {
+        usage.cachedTokens = state.usage.cachedTokens;
+      }
+      if (action.usage.cacheCreationTokens !== undefined) {
+        usage.cacheCreationTokens =
+          (state.usage.cacheCreationTokens ?? 0) + action.usage.cacheCreationTokens;
+      } else if (state.usage.cacheCreationTokens !== undefined) {
+        usage.cacheCreationTokens = state.usage.cacheCreationTokens;
+      }
       return {
         ...state,
         entries,
@@ -572,6 +586,12 @@ export function formatTokens(n: number): string {
   if (n < 1000) return String(n);
   if (n < 10_000) return `${(n / 1000).toFixed(1)}k`;
   return `${Math.round(n / 1000)}k`;
+}
+
+/** Whole-percent cache hit rate of prompt tokens; undefined when unreported or no prompt tokens yet. */
+export function cachedPercent(promptTokens: number, cachedTokens?: number): number | undefined {
+  if (cachedTokens === undefined || promptTokens <= 0) return undefined;
+  return Math.round((Math.min(cachedTokens, promptTokens) / promptTokens) * 100);
 }
 
 export function formatCost(costUsd?: number): string {

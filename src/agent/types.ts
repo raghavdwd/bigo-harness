@@ -29,6 +29,10 @@ export interface ToolDefinition {
 export interface Usage {
   promptTokens: number;
   completionTokens: number;
+  /** Prompt tokens served from the provider's prefix cache (subset of promptTokens), when reported. */
+  cachedTokens?: number;
+  /** Prompt tokens written to the provider's cache, when reported (Anthropic-style fields). */
+  cacheCreationTokens?: number;
   costUsd?: number;
 }
 
@@ -36,12 +40,20 @@ export interface Usage {
 export interface Pricing {
   promptPerToken: number;
   completionPerToken: number;
+  /** Optional cached-input price; estimates bill cached tokens at promptPerToken when absent. */
+  cachedPromptPerToken?: number;
 }
 
 export function estimateCost(usage: Usage, pricing?: Pricing): number | undefined {
   if (usage.costUsd !== undefined) return usage.costUsd;
   if (!pricing) return undefined;
-  return usage.promptTokens * pricing.promptPerToken + usage.completionTokens * pricing.completionPerToken;
+  const cached = Math.min(usage.cachedTokens ?? 0, usage.promptTokens);
+  const uncached = usage.promptTokens - cached;
+  return (
+    uncached * pricing.promptPerToken +
+    cached * (pricing.cachedPromptPerToken ?? pricing.promptPerToken) +
+    usage.completionTokens * pricing.completionPerToken
+  );
 }
 
 export interface ProviderResponse {

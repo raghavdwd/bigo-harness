@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { derivePromptCacheKey, OpenRouterProvider, StreamAssembler } from "../src/agent/provider.js";
-import type { ToolDefinition } from "../src/agent/types.js";
+import { estimateCost, type ToolDefinition } from "../src/agent/types.js";
 
 describe("StreamAssembler", () => {
   it("assembles text and fragmented tool calls", () => {
@@ -39,6 +39,49 @@ describe("StreamAssembler", () => {
       { id: "c1", type: "function", function: { name: "read_file", arguments: "{\"path\":\"x\"}" } },
     ]);
     expect(out.usage).toEqual({ promptTokens: 10, completionTokens: 5 });
+  });
+
+  it("parses cached-token fields across provider shapes", () => {
+    const openaiStyle = new StreamAssembler();
+    openaiStyle.apply({
+      choices: [],
+      usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 380 } },
+    });
+    expect(openaiStyle.build().usage).toEqual({
+      promptTokens: 1000,
+      completionTokens: 50,
+      cachedTokens: 380,
+    });
+
+    const deepseekStyle = new StreamAssembler();
+    deepseekStyle.apply({
+      choices: [],
+      usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 },
+    });
+    expect(deepseekStyle.build().usage).toMatchObject({ cachedTokens: 900, cacheCreationTokens: 100 });
+
+    const anthropicStyle = new StreamAssembler();
+    anthropicStyle.apply({
+      choices: [],
+      usage: { prompt_tokens: 1000, completion_tokens: 50, cache_read_input_tokens: 700, cache_creation_input_tokens: 200 },
+    });
+    expect(anthropicStyle.build().usage).toMatchObject({ cachedTokens: 700, cacheCreationTokens: 200 });
+  });
+});
+
+describe("estimateCost with cached tokens", () => {
+  it("bills cached tokens at the cached rate when priced, full rate otherwise", () => {
+    const usage = { promptTokens: 1000, completionTokens: 100, cachedTokens: 400 };
+    expect(
+      estimateCost(usage, { promptPerToken: 1e-6, completionPerToken: 2e-6, cachedPromptPerToken: 1e-7 }),
+    ).toBeCloseTo(600 * 1e-6 + 400 * 1e-7 + 100 * 2e-6);
+    expect(estimateCost(usage, { promptPerToken: 1e-6, completionPerToken: 2e-6 })).toBeCloseTo(
+      1000 * 1e-6 + 100 * 2e-6,
+    );
+    // API-reported cost always wins.
+    expect(
+      estimateCost({ ...usage, costUsd: 0.0001 }, { promptPerToken: 1e-6, completionPerToken: 2e-6 }),
+    ).toBe(0.0001);
   });
 });
 

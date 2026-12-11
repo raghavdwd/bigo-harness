@@ -12,6 +12,7 @@ import { createMouseWheelReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
   addToHistory,
+  cachedPercent,
   createInitialState,
   filterSlashCommands,
   formatCost,
@@ -155,6 +156,31 @@ describe("slash menu + history helpers", () => {
     expect(formatTokens(4900)).toBe("4.9k");
     expect(formatCost(undefined)).toBe("$-");
     expect(formatCost(0.0012)).toBe("$0.001200");
+  });
+
+  it("computes cache percent only when reported, clamped to 100", () => {
+    expect(cachedPercent(1000, undefined)).toBeUndefined();
+    expect(cachedPercent(0, 0)).toBeUndefined();
+    expect(cachedPercent(1000, 380)).toBe(38);
+    expect(cachedPercent(1000, 1500)).toBe(100);
+    expect(cachedPercent(3, 1)).toBe(33);
+  });
+
+  it("turn_done accumulates cached tokens and preserves unreported turns", () => {
+    const s1 = applyAll(createInitialState(), [
+      {
+        type: "turn_done",
+        usage: { promptTokens: 1000, completionTokens: 100, cachedTokens: 380, cacheCreationTokens: 50 },
+      },
+    ]);
+    expect(s1.usage.cachedTokens).toBe(380);
+    expect(s1.usage.cacheCreationTokens).toBe(50);
+    const s2 = tuiReducer(s1, {
+      type: "turn_done",
+      usage: { promptTokens: 500, completionTokens: 50 },
+    });
+    expect(s2.usage.cachedTokens).toBe(380);
+    expect(s2.usage.promptTokens).toBe(1500);
   });
 });
 
@@ -376,5 +402,30 @@ describe("component smoke renders", () => {
     expect(frame).toContain("Thinking… 3s");
     expect(frame).toContain("openrouter/free");
     expect(frame).toContain("ask");
+  });
+
+  it("renders cache percent, cached tokens, write tokens and cost in the status bar", async () => {
+    const frame = await renderFrame(
+      createElement(StatusBar, {
+        running: false,
+        elapsedMs: 0,
+        tick: 0,
+        model: "gpt-5.5",
+        providerId: "commandcode",
+        usage: {
+          promptTokens: 4900,
+          completionTokens: 300,
+          cachedTokens: 1862,
+          cacheCreationTokens: 240,
+          costUsd: 0.0012,
+        },
+        permissionMode: "ask",
+        width: 160,
+      }),
+    );
+    expect(frame).toContain("cache 38%");
+    expect(frame).toContain("(1.9k)");
+    expect(frame).toContain("+240 write");
+    expect(frame).toContain("$0.001200");
   });
 });

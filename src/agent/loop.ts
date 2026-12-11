@@ -192,6 +192,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     if (response.usage) {
       usage.promptTokens += response.usage.promptTokens;
       usage.completionTokens += response.usage.completionTokens;
+      if (response.usage.cachedTokens !== undefined) {
+        usage.cachedTokens = (usage.cachedTokens ?? 0) + response.usage.cachedTokens;
+      }
+      if (response.usage.cacheCreationTokens !== undefined) {
+        usage.cacheCreationTokens =
+          (usage.cacheCreationTokens ?? 0) + response.usage.cacheCreationTokens;
+      }
       const stepCost = estimateCost(response.usage, opts.pricing);
       if (stepCost !== undefined) {
         costKnown = true;
