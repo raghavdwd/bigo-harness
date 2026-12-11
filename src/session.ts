@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Message } from "./agent/types.js";
+import { resolveHarnessHome } from "./config/env.js";
 
 export function sessionsDir(): string {
-  const base = process.env.AI_HARNESS_HOME ?? path.join(process.env.HOME ?? ".", ".ai-harness");
-  return path.join(base, "sessions");
+  return path.join(resolveHarnessHome(), "sessions");
 }
 
 export function newSessionId(): string {

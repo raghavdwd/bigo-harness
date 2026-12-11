@@ -1,3 +1,5 @@
+import { MAX_DIFF_CELLS } from "../config/constants.js";
+
 type Op = { kind: " " | "-" | "+"; line: string; oldNo: number; newNo: number };
 
 function splitLines(text: string): string[] {
@@ -18,7 +20,7 @@ function diffOps(oldLines: string[], newLines: string[]): Op[] {
   };
 
   // LCS via DP; fall back to delete-all/insert-all for very large inputs.
-  if (oldLines.length * newLines.length > 250_000) {
+  if (oldLines.length * newLines.length > MAX_DIFF_CELLS) {
     oldLines.forEach((l) => push("-", l));
     newLines.forEach((l) => push("+", l));
     return ops;

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
+import { ACCENT_COLOR } from "../config/constants.js";
 import {
   addToHistory,
   filterSlashCommands,
@@ -8,7 +9,7 @@ import {
   type HistoryCursor,
 } from "./state.js";
 
-const ACCENT = "#d97757";
+const ACCENT = ACCENT_COLOR;
 
 export function InputBox({
   disabled,

@@ -1,3 +1,5 @@
+import { HISTORY_LIMIT, RESULT_PREVIEW_CHARS, RESULT_PREVIEW_LINES } from "../config/constants.js";
+
 export type ToolStatus = "running" | "done" | "error";
 
 export type Entry =
@@ -64,9 +66,9 @@ export type TuiAction =
   | { type: "clear_context" };
 
 function previewResult(result: string): string {
-  const lines = result.split("\n").slice(0, 5);
+  const lines = result.split("\n").slice(0, RESULT_PREVIEW_LINES);
   const text = lines.join("\n");
-  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+  return text.length > RESULT_PREVIEW_CHARS ? `${text.slice(0, RESULT_PREVIEW_CHARS)}…` : text;
 }
 
 function latestRunningTool(active: Entry[]): (Extract<Entry, { kind: "tool" }>) | undefined {
@@ -236,7 +238,7 @@ export interface HistoryCursor {
 export function addToHistory(history: string[], text: string): string[] {
   const t = text.trim();
   if (!t || history[history.length - 1] === t) return history;
-  return [...history, t].slice(-100);
+  return [...history, t].slice(-HISTORY_LIMIT);
 }
 
 export function historyPrevious(

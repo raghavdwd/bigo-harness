@@ -1,0 +1,44 @@
+export const APP_NAME = "ai-harness";
+export const SESSION_DIR_NAME = ".ai-harness";
+
+export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+export const DEFAULT_MODEL = "openai/gpt-4o-mini";
+
+export const DEFAULT_MAX_STEPS = 25;
+export const DEFAULT_TIMEOUT_SEC = 120;
+export const DEFAULT_TIMEOUT_MS = DEFAULT_TIMEOUT_SEC * 1000;
+export const DEFAULT_RETRIES = 2;
+export const RETRY_BASE_MS = 500;
+export const RETRY_MAX_MS = 8_000;
+export const PROVIDER_ERROR_BODY_CHARS = 500;
+
+export const MAX_TOOL_OUTPUT_CHARS = 20_000;
+export const PERMISSION_PREVIEW_CHARS = 6_000;
+export const ARG_SUMMARY_CHARS = 160;
+export const DENIED_ARGS_PREVIEW_CHARS = 300;
+export const TOOL_CALL_LOG_CHARS = 200;
+export const TOOL_RESULT_LOG_CHARS = 160;
+
+export const DEFAULT_BASH_TIMEOUT_SEC = 60;
+export const MAX_BASH_TIMEOUT_SEC = 600;
+export const BASH_OUTPUT_BUFFER_CHARS = 200_000;
+
+export const GREP_MAX_MATCHES = 100;
+export const MAX_GREP_FILE_BYTES = 1_000_000;
+export const MAX_WALK_FILES = 2_000;
+export const MAX_WALK_DEPTH = 6;
+export const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", SESSION_DIR_NAME]);
+
+export const MAX_DIFF_CELLS = 250_000;
+export const DIFF_PREVIEW_LINES = 40;
+
+export const CONTEXT_SNIPPET_CHARS = 3_000;
+export const CONTEXT_TREE_LIMIT = 200;
+export const CONTEXT_TREE_DEPTH = 3;
+
+export const HISTORY_LIMIT = 100;
+export const RESULT_PREVIEW_LINES = 5;
+export const RESULT_PREVIEW_CHARS = 600;
+
+export const ACCENT_COLOR = "#d97757";
+export const CODE_COLOR = "#9ecb9e";

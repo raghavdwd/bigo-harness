@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import { DENIED_ARGS_PREVIEW_CHARS, PERMISSION_PREVIEW_CHARS } from "./config/constants.js";
 import { getTool } from "./tools/registry.js";
 import { truncate } from "./util.js";
 import type { PermissionFn } from "./agent/types.js";
@@ -14,12 +15,12 @@ export function createPermissionFn(autoAllow: boolean): PermissionFn {
     if (!tool?.requiresPermission) return true;
 
     if (preview) {
-      process.stderr.write(`\n${truncate(preview, 6000)}\n`);
+      process.stderr.write(`\n${truncate(preview, PERMISSION_PREVIEW_CHARS)}\n`);
     }
     if (autoAllow) return true;
 
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    const label = preview ? toolName : `${toolName} ${JSON.stringify(args).slice(0, 300)}`;
+    const label = preview ? toolName : `${toolName} ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}`;
     const answer: string = await new Promise((resolve) => {
       let settled = false;
       const done = (v: string) => {

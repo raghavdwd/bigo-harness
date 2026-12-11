@@ -1,3 +1,12 @@
+import {
+  APP_NAME,
+  DEFAULT_RETRIES,
+  DEFAULT_TIMEOUT_MS,
+  OPENROUTER_BASE_URL,
+  PROVIDER_ERROR_BODY_CHARS,
+  RETRY_BASE_MS,
+  RETRY_MAX_MS,
+} from "../config/constants.js";
 import type { Message, Pricing, Provider, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
 
 type DeltaToolCall = {
@@ -100,11 +109,11 @@ export class OpenRouterProvider implements Provider {
     const opts: OpenRouterOptions =
       typeof fetchFnOrOptions === "function" ? { fetchFn: fetchFnOrOptions } : fetchFnOrOptions;
     this.fetchFn = opts.fetchFn ?? fetch;
-    this.baseUrl = baseUrl ?? opts.baseUrl ?? "https://openrouter.ai/api/v1";
-    this.timeoutMs = opts.timeoutMs ?? 120_000;
-    this.maxRetries = opts.maxRetries ?? 2;
+    this.baseUrl = baseUrl ?? opts.baseUrl ?? OPENROUTER_BASE_URL;
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
     this.fallbackModel = opts.fallbackModel;
-    this.retryBaseMs = opts.retryBaseMs ?? 500;
+    this.retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
@@ -175,7 +184,7 @@ export class OpenRouterProvider implements Provider {
             ? err
             : new ProviderError((err as Error).message, undefined, true);
         if (!pErr.retryable || pErr.emitted || attempt >= this.maxRetries) throw pErr;
-        await this.sleepFn(Math.min(this.retryBaseMs * 2 ** attempt, 8_000));
+        await this.sleepFn(Math.min(this.retryBaseMs * 2 ** attempt, RETRY_MAX_MS));
       }
     }
   }
@@ -204,7 +213,7 @@ export class OpenRouterProvider implements Provider {
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
           "Content-Type": "application/json",
-          "X-Title": "ai-harness",
+          "X-Title": APP_NAME,
         },
         body: JSON.stringify({ model, messages, tools, stream: true }),
         signal: controller.signal,
@@ -213,7 +222,7 @@ export class OpenRouterProvider implements Provider {
       if (!res.ok) {
         const body = await res.text();
         throw new ProviderError(
-          `OpenRouter request failed (${res.status}): ${body.slice(0, 500)}`,
+          `OpenRouter request failed (${res.status}): ${body.slice(0, PROVIDER_ERROR_BODY_CHARS)}`,
           res.status,
           isRetryableStatus(res.status),
         );

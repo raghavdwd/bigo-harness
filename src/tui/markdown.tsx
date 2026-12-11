@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { Box, Text } from "ink";
+import { ACCENT_COLOR, CODE_COLOR } from "../config/constants.js";
 
-const ACCENT = "#d97757";
+const ACCENT = ACCENT_COLOR;
 
 /** Inline markdown → Ink nodes. Handles code spans, bold, italic, strikethrough, links, autolinks, escapes. */
 export function parseInline(text: string): ReactNode[] {
@@ -188,7 +189,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
         <Box key={key++} flexDirection="column" marginTop={1}>
           {lang && <Text dimColor>{lang}</Text>}
           {code.map((c, j) => (
-            <Text key={j} color="#9ecb9e" wrap="truncate">
+            <Text key={j} color={CODE_COLOR} wrap="truncate">
               {c || " "}
             </Text>
           ))}

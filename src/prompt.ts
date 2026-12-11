@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { CONTEXT_SNIPPET_CHARS, CONTEXT_TREE_DEPTH, CONTEXT_TREE_LIMIT } from "./config/constants.js";
 import { walkFiles } from "./tools/paths.js";
 
-function readSnippet(cwd: string, name: string, max = 3000): string | undefined {
+function readSnippet(cwd: string, name: string, max = CONTEXT_SNIPPET_CHARS): string | undefined {
   const p = path.join(cwd, name);
   if (!fs.existsSync(p)) return undefined;
   try {
@@ -13,7 +14,7 @@ function readSnippet(cwd: string, name: string, max = 3000): string | undefined 
 }
 
 export function buildSystemPrompt(cwd: string): string {
-  const tree = walkFiles(cwd, 3).slice(0, 200);
+  const tree = walkFiles(cwd, CONTEXT_TREE_DEPTH).slice(0, CONTEXT_TREE_LIMIT);
   const parts = [
     "You are ai-harness, a coding agent running in a terminal. You help by reading and changing code in the working directory using tools.",
     "",

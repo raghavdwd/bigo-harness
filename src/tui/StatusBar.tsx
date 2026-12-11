@@ -1,4 +1,5 @@
 import { Box, Text } from "ink";
+import { ACCENT_COLOR } from "../config/constants.js";
 import { formatCost, formatTokens, type UsageTotals } from "./state.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -33,7 +34,7 @@ export function StatusBar({
       <Text>
         {running ? (
           <>
-            <Text color="#d97757">{frame}</Text>{" "}
+            <Text color={ACCENT_COLOR}>{frame}</Text>{" "}
             <Text>Thinking… {formatElapsed(elapsedMs)}</Text>{" "}
             <Text dimColor>· Ctrl-C to interrupt</Text>
           </>

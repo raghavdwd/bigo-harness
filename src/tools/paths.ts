@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { IGNORED_DIRS, MAX_WALK_DEPTH, MAX_WALK_FILES } from "../config/constants.js";
+
+export { IGNORED_DIRS };
 
 /** Resolve a user-supplied path inside cwd, rejecting escapes via `..`, absolute paths, and symlinks. */
 export function resolveWithin(cwd: string, userPath: string): string {
@@ -30,13 +33,11 @@ function assertInside(realCwd: string, target: string, original: string): void {
   }
 }
 
-export const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".ai-harness"]);
-
 /** Walk cwd (depth-limited), returning relative file paths. */
-export function walkFiles(root: string, maxDepth = 6): string[] {
+export function walkFiles(root: string, maxDepth = MAX_WALK_DEPTH): string[] {
   const out: string[] = [];
   const visit = (dir: string, depth: number): void => {
-    if (depth > maxDepth || out.length >= 2000) return;
+    if (depth > maxDepth || out.length >= MAX_WALK_FILES) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });

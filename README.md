@@ -98,6 +98,8 @@ System prompt includes the cwd, a shallow file tree, and `AGENTS.md`/`README.md`
 
 ```
 src/cli.ts              entrypoint: args, REPL, slash commands
+src/config/env.ts       all env reads (typed readEnv/secret keys/home resolution)
+src/config/constants.ts shared tunables: defaults, limits, colors
 src/agent/loop.ts       the agent loop
 src/agent/provider.ts   OpenRouter SSE client + StreamAssembler
 src/agent/types.ts      Message / ToolCall / Provider interface

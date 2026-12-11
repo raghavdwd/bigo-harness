@@ -4,6 +4,16 @@ import readline from "node:readline";
 import { render } from "ink";
 import { runAgent } from "./agent/loop.js";
 import { OpenRouterProvider } from "./agent/provider.js";
+import {
+  DEFAULT_MAX_STEPS,
+  DEFAULT_MODEL,
+  DEFAULT_RETRIES,
+  DEFAULT_TIMEOUT_MS,
+  DEFAULT_TIMEOUT_SEC,
+  TOOL_CALL_LOG_CHARS,
+  TOOL_RESULT_LOG_CHARS,
+} from "./config/constants.js";
+import { readEnv } from "./config/env.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { createPermissionFn } from "./permissions.js";
 import { SessionStore } from "./session.js";
@@ -54,7 +64,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, maxSteps: 25, timeoutMs: 120_000, retries: 2, tui: false, noTui: false, resume: false, help: false,
+    print: false, yes: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -68,7 +78,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
-    else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || 120) * 1000;
+    else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
     else if (a === "--retries") args.retries = Number(argv[++i]) || 0;
     else if (a === "--session") args.sessionId = argv[++i];
     else if (a === "--max-steps") args.maxSteps = Number(argv[++i]) || 25;
@@ -85,18 +95,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const env = readEnv();
+  const apiKey = env.openRouterApiKey;
   if (!apiKey) {
     console.error("Missing OPENROUTER_API_KEY. Set it in your environment (see https://openrouter.ai).");
     process.exit(2);
   }
 
-  let model = args.model ?? process.env.AI_HARNESS_MODEL ?? "openai/gpt-4o-mini";
+  let model = args.model ?? env.defaultModel ?? DEFAULT_MODEL;
   const cwd = process.cwd();
   const provider = new OpenRouterProvider(apiKey, {
     timeoutMs: args.timeoutMs,
     maxRetries: args.retries,
-    fallbackModel: args.fallbackModel ?? process.env.AI_HARNESS_FALLBACK_MODEL,
+    fallbackModel: args.fallbackModel ?? env.fallbackModel,
   });
   const permission = createPermissionFn(args.yes);
   const session = new SessionStore(
@@ -121,9 +132,9 @@ async function main(): Promise<void> {
       session,
       onText: (delta) => process.stdout.write(delta),
       onToolCall: (name, a) =>
-        process.stderr.write(`\n→ ${name} ${JSON.stringify(a).slice(0, 200)}\n`),
+        process.stderr.write(`\n→ ${name} ${JSON.stringify(a).slice(0, TOOL_CALL_LOG_CHARS)}\n`),
       onToolResult: (name, content, isError) =>
-        process.stderr.write(`← ${name} ${isError ? "(error) " : ""}${content.split("\n")[0].slice(0, 160)}\n`),
+        process.stderr.write(`← ${name} ${isError ? "(error) " : ""}${content.split("\n")[0].slice(0, TOOL_RESULT_LOG_CHARS)}\n`),
     });
     if (!args.print) {
       process.stdout.write("\n");

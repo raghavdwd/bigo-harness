@@ -1,8 +1,9 @@
 import { Box, Static, Text } from "ink";
+import { ACCENT_COLOR, DIFF_PREVIEW_LINES } from "../config/constants.js";
 import { Markdown } from "./markdown.js";
 import type { Entry } from "./state.js";
 
-const ACCENT = "#d97757";
+const ACCENT = ACCENT_COLOR;
 
 export function diffLineColor(line: string): string | undefined {
   if (line.startsWith("---") || line.startsWith("+++")) return "gray";
@@ -12,7 +13,7 @@ export function diffLineColor(line: string): string | undefined {
   return undefined;
 }
 
-export function DiffText({ text, maxLines = 40 }: { text: string; maxLines?: number }) {
+export function DiffText({ text, maxLines = DIFF_PREVIEW_LINES }: { text: string; maxLines?: number }) {
   const lines = text.split("\n");
   const shown = lines.slice(0, maxLines);
   return (

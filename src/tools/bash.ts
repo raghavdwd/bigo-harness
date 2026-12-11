@@ -1,14 +1,18 @@
 import { spawn } from "node:child_process";
 import { z } from "zod";
+import {
+  BASH_OUTPUT_BUFFER_CHARS,
+  DEFAULT_BASH_TIMEOUT_SEC,
+  MAX_BASH_TIMEOUT_SEC,
+} from "../config/constants.js";
+import { SECRET_ENV_KEYS } from "../config/env.js";
 import { truncate } from "../util.js";
 import type { ToolSpec } from "./registry.js";
 
 const bashSchema = z.object({
   command: z.string().min(1),
-  timeoutSeconds: z.number().int().positive().max(600).optional(),
+  timeoutSeconds: z.number().int().positive().max(MAX_BASH_TIMEOUT_SEC).optional(),
 });
-
-const SECRET_ENV = ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
 
 export const bash: ToolSpec = {
   name: "bash",
@@ -17,7 +21,10 @@ export const bash: ToolSpec = {
     type: "object",
     properties: {
       command: { type: "string" },
-      timeoutSeconds: { type: "number", description: "default 60, max 600" },
+      timeoutSeconds: {
+        type: "number",
+        description: `default ${DEFAULT_BASH_TIMEOUT_SEC}, max ${MAX_BASH_TIMEOUT_SEC}`,
+      },
     },
     required: ["command"],
   },
@@ -28,9 +35,9 @@ export const bash: ToolSpec = {
   },
   async execute(raw, ctx) {
     const args = bashSchema.parse(raw);
-    const timeoutMs = (args.timeoutSeconds ?? 60) * 1000;
+    const timeoutMs = (args.timeoutSeconds ?? DEFAULT_BASH_TIMEOUT_SEC) * 1000;
     const env = { ...process.env };
-    for (const k of SECRET_ENV) delete env[k];
+    for (const k of SECRET_ENV_KEYS) delete env[k];
 
     if (ctx.signal?.aborted) return `$ ${args.command}\n[interrupted before start]`;
 
@@ -41,7 +48,7 @@ export const bash: ToolSpec = {
       const onAbort = () => child.kill("SIGTERM");
       ctx.signal?.addEventListener("abort", onAbort, { once: true });
       const collect = (d: Buffer) => {
-        if (out.length < 200_000) out += d.toString();
+        if (out.length < BASH_OUTPUT_BUFFER_CHARS) out += d.toString();
       };
       child.stdout.on("data", collect);
       child.stderr.on("data", collect);

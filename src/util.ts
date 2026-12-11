@@ -1,4 +1,6 @@
-export const MAX_OUTPUT_CHARS = 20_000;
+import { MAX_TOOL_OUTPUT_CHARS } from "./config/constants.js";
+
+export const MAX_OUTPUT_CHARS = MAX_TOOL_OUTPUT_CHARS;
 
 export function truncate(text: string, max = MAX_OUTPUT_CHARS): string {
   if (text.length <= max) return text;

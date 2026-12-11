@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { GREP_MAX_MATCHES, MAX_GREP_FILE_BYTES } from "../config/constants.js";
 import { countOccurrences, truncate } from "../util.js";
 import { createUnifiedDiff } from "./diff.js";
 import { resolveWithin, walkFiles } from "./paths.js";
@@ -80,7 +81,7 @@ function tryRipgrep(pattern: string, root: string, cwd: string): Promise<string 
             stdout
               .split("\n")
               .filter(Boolean)
-              .slice(0, 100)
+              .slice(0, GREP_MAX_MATCHES)
               .map((l) => relativizeRgLine(l, cwd))
               .join("\n"),
           );
@@ -97,7 +98,7 @@ function tryRipgrep(pattern: string, root: string, cwd: string): Promise<string 
 
 export const grep: ToolSpec = {
   name: "grep",
-  description: "Search file contents with a regular expression. Returns up to 100 matches as path:line:text.",
+  description: `Search file contents with a regular expression. Returns up to ${GREP_MAX_MATCHES} matches as path:line:text.`,
   parameters: {
     type: "object",
     properties: {
@@ -125,18 +126,18 @@ export const grep: ToolSpec = {
       : walkFiles(root);
     const matches: string[] = [];
     for (const rel of candidates) {
-      if (matches.length >= 100) break;
+      if (matches.length >= GREP_MAX_MATCHES) break;
       const full = path.join(ctx.cwd, rel);
       let text: string;
       try {
-        if (fs.statSync(full).size > 1_000_000) continue;
+        if (fs.statSync(full).size > MAX_GREP_FILE_BYTES) continue;
         text = fs.readFileSync(full, "utf8");
       } catch {
         continue;
       }
       if (text.includes("\0")) continue;
       text.split("\n").forEach((line, i) => {
-        if (regex.test(line) && matches.length < 100) matches.push(`${rel}:${i + 1}: ${line.trim()}`);
+        if (regex.test(line) && matches.length < GREP_MAX_MATCHES) matches.push(`${rel}:${i + 1}: ${line.trim()}`);
       });
     }
     return truncate(matches.length ? matches.join("\n") : "(no matches)");

@@ -1,5 +1,6 @@
 import { estimateCost, type PermissionFn, type Pricing, type Provider, type Usage } from "./types.js";
 import type { Message } from "./types.js";
+import { DEFAULT_MAX_STEPS, DENIED_ARGS_PREVIEW_CHARS } from "../config/constants.js";
 import { getTool, getToolDefinitions } from "../tools/registry.js";
 import type { SessionStore } from "../session.js";
 
@@ -37,7 +38,7 @@ export interface RunAgentResult {
  * Tool failures are returned as observations so the model can recover.
  */
 export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
-  const maxSteps = opts.maxSteps ?? 25;
+  const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
   const tools = getToolDefinitions();
   const userMessage: Message = { role: "user", content: opts.task };
   const messages: Message[] = [
@@ -156,7 +157,7 @@ async function executeToolCall(
   }
 
   if (tool.requiresPermission && !(await opts.permission({ toolName: name, args, preview }))) {
-    return done(`Permission denied for ${name} with args ${JSON.stringify(args).slice(0, 300)}.`, true);
+    return done(`Permission denied for ${name} with args ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}.`, true);
   }
 
   try {
