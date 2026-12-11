@@ -1,6 +1,7 @@
+import { PassThrough } from "node:stream";
 import { createElement } from "react";
-import { Box, renderToString, Text } from "ink";
-import { describe, expect, it } from "vitest";
+import { Box, render, renderToString, Text } from "ink";
+import { describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
@@ -151,6 +152,12 @@ describe("slash menu + history helpers", () => {
     expect(addToHistory(history, "second")).toBe(history);
   });
 
+  it("keeps multiline indentation and treats multiline slash drafts as text", () => {
+    const text = "  first\n\n  second\n";
+    expect(historyPrevious(addToHistory([], text), { index: null, draft: "" }).value).toBe(text);
+    expect(filterSlashCommands("/\nnext line")).toEqual([]);
+  });
+
   it("formats tokens and cost", () => {
     expect(formatTokens(999)).toBe("999");
     expect(formatTokens(4900)).toBe("4.9k");
@@ -222,6 +229,38 @@ describe("abort plumbing", () => {
 async function renderFrame(element: ReturnType<typeof createElement>): Promise<string> {
   return renderToString(element, { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
+
+describe("multiline input", () => {
+  it("inserts Shift+Enter and Ctrl+J, keeps pasted line breaks, and submits on Enter", async () => {
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let output = "";
+    stdout.on("data", (chunk) => { output += chunk.toString(); });
+    const onSubmit = vi.fn();
+    const instance = render(createElement(InputBox, {
+      disabled: false,
+      placeholder: "Type a message",
+      onSubmit,
+      onExit: () => {},
+    }), { stdin, stdout, interactive: true, patchConsole: false });
+
+    try {
+      await vi.waitFor(() => expect(output).toContain("\x1b[?2004h"));
+      stdin.write("first");
+      stdin.write("\x1b[13;2u");
+      stdin.write("\x1b[200~  second\r\nthird\x1b[201~");
+      await vi.waitFor(() => expect(output).toContain("third"));
+      stdin.write("\n");
+      stdin.write("last");
+      await vi.waitFor(() => expect(output).toContain("last"));
+      expect(onSubmit).not.toHaveBeenCalled();
+      stdin.write("\r");
+      await vi.waitFor(() => expect(onSubmit.mock.calls).toEqual([["first\n  second\nthird\nlast", []]]));
+    } finally {
+      instance.unmount();
+    }
+  });
+});
 
 describe("markdown rendering", () => {
   const md = (text: string) => renderFrame(createElement(Markdown, { text, width: 80 }));

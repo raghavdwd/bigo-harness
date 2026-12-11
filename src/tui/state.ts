@@ -529,7 +529,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 ];
 
 export function filterSlashCommands(input: string, extra: SlashCommand[] = []): SlashCommand[] {
-  if (!input.startsWith("/") || input.includes(" ")) return [];
+  if (!input.startsWith("/") || /\s/.test(input)) return [];
   const q = input.toLowerCase();
   // Bare "/" shows only built-in commands; skill commands appear once the
   // user types a prefix (full skill list lives in the /skills picker).
@@ -554,9 +554,10 @@ export interface HistoryCursor {
 }
 
 export function addToHistory(history: string[], text: string): string[] {
-  const t = text.trim();
-  if (!t || history[history.length - 1] === t) return history;
-  return [...history, t].slice(-HISTORY_LIMIT);
+  const trimmed = text.trim();
+  const saved = text.includes("\n") ? text : trimmed;
+  if (!trimmed || history[history.length - 1] === saved) return history;
+  return [...history, saved].slice(-HISTORY_LIMIT);
 }
 
 export function historyPrevious(

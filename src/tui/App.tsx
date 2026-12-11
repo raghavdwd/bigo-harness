@@ -71,7 +71,7 @@ export interface AppProps {
 }
 
 const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /remember <text> /memory [forget <text>|clear] /learning [on|off] /tools /session /clear /exit
-Enter: send · Ctrl+V: attach clipboard image · Esc: remove last draft image · ↑/↓: history or menu · Tab: complete · Shift+Tab: cycle permission mode · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
+Enter: send · Shift+Enter or Ctrl+J: newline · Ctrl+V: attach clipboard image · Esc: remove last draft image · ↑/↓: move caret, history, or menu · Tab: complete · Shift+Tab: cycle permission mode · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
   const { exit } = useApp();
@@ -229,12 +229,13 @@ export function App(props: AppProps) {
   });
 
   const handleSubmit = (raw: string, images: readonly DraftImage[]) => {
-    const text = raw.trim();
-    if ((!text && !images.length) || state.running || state.pendingPermission) return;
+    const multiline = raw.includes("\n");
+    const trimmed = raw.trim();
+    if ((!trimmed && !images.length) || state.running || state.pendingPermission) return;
     setScrollTopLine(null);
 
-    if (!images.length && text.startsWith("/")) {
-      const [cmd, ...rest] = text.split(/\s+/);
+    if (!multiline && !images.length && trimmed.startsWith("/")) {
+      const [cmd, ...rest] = trimmed.split(/\s+/);
       const arg = rest.join(" ");
       if (!SLASH_COMMANDS.some((c) => c.name === cmd)) {
         const skill = loadSkills(props.cwd).find((s) => s.name === cmd.slice(1));
@@ -509,7 +510,7 @@ export function App(props: AppProps) {
       }
     }
 
-    void runner.run(text, { images });
+    void runner.run(multiline && trimmed ? raw : trimmed, { images });
   };
 
   const modalOpen = pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen ||

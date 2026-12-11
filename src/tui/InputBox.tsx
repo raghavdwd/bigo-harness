@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Text, useInput, usePaste } from "ink";
+import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import { MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage } from "../images.js";
 import { readClipboardImage } from "./clipboard.js";
 import { useTheme } from "./theme.js";
@@ -49,8 +49,11 @@ export function InputBox({
 }) {
   const theme = useTheme();
   const col = theme.colors;
-  const [value, setValue] = useState("");
-  const [cursor, setCursor] = useState(0);
+  const { rows } = useWindowSize();
+  const [draft, setDraft] = useState({ value: "", cursor: 0 });
+  const draftRef = useRef(draft);
+  const { value, cursor } = draft;
+  const verticalColumn = useRef<number | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [histCursor, setHistCursor] = useState<HistoryCursor>({ index: null, draft: "" });
   const [slashIndex, setSlashIndex] = useState(0);
@@ -72,10 +75,17 @@ export function InputBox({
   const suggestionVisible = !disabled && !images.length && !value && !!suggestionText && !suggestionDismissedLocal;
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));
   const [menuStart, menuEnd] = windowRange(commands.length, selected, 8);
+  const lineStart = cursor > 0 ? value.lastIndexOf("\n", cursor - 1) + 1 : 0;
+
+  const updateDraft = (value: string, cursor: number) => {
+    draftRef.current = { value, cursor };
+    setDraft(draftRef.current);
+  };
+
+  const setCursor = (at: number) => updateDraft(draftRef.current.value, at);
 
   const setText = (text: string, at = text.length) => {
-    setValue(text);
-    setCursor(at);
+    updateDraft(text, at);
     setSlashIndex(0);
     setMenuDismissedFor(null);
   };
@@ -99,7 +109,8 @@ export function InputBox({
   };
 
   const insertText = (input: string) => {
-    const clean = input.replace(/[\r\n]+/g, " ");
+    const { value, cursor } = draftRef.current;
+    const clean = input.replace(/\r\n?/g, "\n");
     const text = value.slice(0, cursor) + clean + value.slice(cursor);
     setText(text, cursor + clean.length);
     setHistCursor({ index: null, draft: text });
@@ -134,12 +145,23 @@ export function InputBox({
 
   usePaste((text) => {
     submittedRef.current = false;
+    verticalColumn.current = null;
     insertText(text);
   }, { isActive: !disabled });
 
   useInput(
     (input, key) => {
-      if (!key.return) submittedRef.current = false;
+      if (key.eventType === "release") return;
+      const { value, cursor } = draftRef.current;
+      const lineStart = cursor > 0 ? value.lastIndexOf("\n", cursor - 1) + 1 : 0;
+      const nextNewline = value.indexOf("\n", cursor);
+      const lineEnd = nextNewline === -1 ? value.length : nextNewline;
+      if (!key.return || key.shift) submittedRef.current = false;
+      if (!key.upArrow && !key.downArrow) verticalColumn.current = null;
+      if ((key.return && key.shift) || input === "\n" || (key.ctrl && input === "j")) {
+        insertText("\n");
+        return;
+      }
       if (key.ctrl) {
         switch (input) {
           case "c":
@@ -149,20 +171,19 @@ export function InputBox({
             if (!value && !images.length) onExit();
             return;
           case "v":
-            if (key.eventType !== "release") void pasteImage();
+            void pasteImage();
             return;
           case "u":
-            setText(value.slice(cursor));
+            setText(value.slice(0, lineStart) + value.slice(cursor), lineStart);
             return;
           case "k":
-            setValue(value.slice(0, cursor));
-            setSlashIndex(0);
+            setText(value.slice(0, cursor) + value.slice(lineEnd), cursor);
             return;
           case "a":
-            setCursor(0);
+            setCursor(lineStart);
             return;
           case "e":
-            setCursor(value.length);
+            setCursor(lineEnd);
             return;
           case "w": {
             const before = value.slice(0, cursor).replace(/\s+$/, "");
@@ -207,8 +228,9 @@ export function InputBox({
 
       if (key.return) {
         if (pasteRef.current) return;
-        if (menuOpen) {
-          const cmd = commands[selected];
+        const completions = !images.length && menuDismissedFor !== value ? filterSlashCommands(value, extraSlashCommands) : [];
+        const cmd = completions[Math.min(slashIndex, completions.length - 1)];
+        if (cmd) {
           if (value !== cmd.name) {
             setText(cmd.name === "/model" ? `${cmd.name} ` : cmd.name);
             return;
@@ -218,43 +240,40 @@ export function InputBox({
         return;
       }
 
-      if (key.upArrow) {
+      if (key.upArrow || key.downArrow) {
         if (key.shift || key.meta) return; // modified arrows scroll the transcript (App-level)
+        const direction = key.upArrow ? -1 : 1;
         if (menuOpen) {
-          setSlashIndex((i) => (i - 1 + commands.length) % commands.length);
+          setSlashIndex((i) => (i + direction + commands.length) % commands.length);
+        } else if ((key.upArrow && lineStart > 0) || (key.downArrow && lineEnd < value.length)) {
+          verticalColumn.current ??= cursor - lineStart;
+          const previousStart = lineStart > 1 ? value.lastIndexOf("\n", lineStart - 2) + 1 : 0;
+          const adjacentStart = key.upArrow ? previousStart : lineEnd + 1;
+          const adjacentBreak = value.indexOf("\n", adjacentStart);
+          const adjacentEnd = adjacentBreak === -1 ? value.length : adjacentBreak;
+          setCursor(Math.min(adjacentStart + verticalColumn.current, adjacentEnd));
         } else {
-          const { cursor: nextCursor, value: prev } = historyPrevious(history, histCursor);
+          verticalColumn.current = null;
+          const navigate = key.upArrow ? historyPrevious : historyNext;
+          const { cursor: nextCursor, value: next } = navigate(history, histCursor);
           setHistCursor(nextCursor);
-          setValue(prev);
-          setCursor(prev.length);
-        }
-        return;
-      }
-      if (key.downArrow) {
-        if (key.shift || key.meta) return; // modified arrows scroll the transcript (App-level)
-        if (menuOpen) {
-          setSlashIndex((i) => (i + 1) % commands.length);
-        } else {
-          const { cursor: nextCursor, value: next } = historyNext(history, histCursor);
-          setHistCursor(nextCursor);
-          setValue(next);
-          setCursor(next.length);
+          setText(next);
         }
         return;
       }
       if (key.leftArrow) {
         if (key.shift || key.meta) return;
-        return setCursor((c) => Math.max(0, c - 1));
+        return setCursor(Math.max(0, cursor - 1));
       }
       if (key.rightArrow) {
         if (key.shift || key.meta) return;
         if (!value && suggestionVisible) return acceptSuggestion();
-        return setCursor((c) => Math.min(value.length, c + 1));
+        return setCursor(Math.min(value.length, cursor + 1));
       }
-      if (key.home) return setCursor(0);
+      if (key.home) return setCursor(lineStart);
       if (key.end) {
         if (!value && suggestionVisible) return acceptSuggestion();
-        return setCursor(value.length);
+        return setCursor(lineEnd);
       }
 
       if (key.backspace) {
@@ -272,9 +291,12 @@ export function InputBox({
     { isActive: !disabled },
   );
 
-  const before = value.slice(0, cursor);
-  const cursorChar = value[cursor] ?? " ";
-  const after = value.slice(cursor + 1);
+  const lines = value.split("\n");
+  const cursorLine = value.slice(0, lineStart).split("\n").length - 1;
+  const [firstLine, lastLine] = windowRange(lines.length, cursorLine, Math.max(2, Math.min(6, Math.floor(rows / 3))));
+  const line = lines[cursorLine] ?? "";
+  const column = cursor - lineStart;
+  const cursorChar = line[column] ?? " ";
 
   return (
     <Box flexDirection="column" marginTop={1}>
@@ -298,29 +320,43 @@ export function InputBox({
         borderStyle="round"
         borderColor={disabled ? col.border : col.accent}
         paddingX={1}
+        flexDirection="column"
       >
-        <Text color={col.text}>
-          <Text color={col.accent} bold>❯ </Text>
           {value ? (
             <>
-              {before}
-              <CursorGlyph char={cursorChar === " " ? "\u00A0" : cursorChar} />
-              {after}
-            </>
-          ) : suggestionVisible ? (
-            <>
-              <CursorGlyph char={"\u00A0"} />{" "}
-              <Text color={col.muted} italic>{suggestionText}</Text>{" "}
-              <Text color={col.muted}>(tab to accept)</Text>
+              {firstLine > 0 && <Text color={col.muted}>↑ {firstLine} more</Text>}
+              {lines.slice(firstLine, lastLine).map((text, index) => {
+                const row = firstLine + index;
+                return (
+                  <Text key={row} color={col.text}>
+                    <Text color={col.accent} bold>{row === 0 ? "❯ " : "  "}</Text>
+                    {row === cursorLine ? (
+                      <>
+                        {line.slice(0, column)}
+                        <CursorGlyph char={cursorChar === " " ? "\u00A0" : cursorChar} />
+                        {line.slice(column + 1)}
+                      </>
+                    ) : text}
+                  </Text>
+                );
+              })}
+              {lastLine < lines.length && <Text color={col.muted}>↓ {lines.length - lastLine} more</Text>}
             </>
           ) : (
-            <>
-              <CursorGlyph char={"\u00A0"} />{!images.length && <Text color={col.muted}> {placeholder}</Text>}
-            </>
+            <Text color={col.text}>
+              <Text color={col.accent} bold>❯ </Text>
+              <CursorGlyph char={"\u00A0"} />
+              {suggestionVisible ? (
+                <Text color={col.muted}> <Text italic>{suggestionText}</Text> (tab to accept)</Text>
+              ) : !images.length && <Text color={col.muted}> {placeholder}</Text>}
+            </Text>
           )}
-          {images.length > 0 && <Text color={col.muted}> {imageAttachmentLabel(images.length)}</Text>}
-          {clipboardStatus && <Text color={col.muted}> {clipboardStatus}</Text>}
-        </Text>
+          {(images.length > 0 || clipboardStatus) && (
+            <Text color={col.muted}>
+              {images.length > 0 && imageAttachmentLabel(images.length)}
+              {images.length > 0 && clipboardStatus ? " " : ""}{clipboardStatus}
+            </Text>
+          )}
       </Box>
     </Box>
   );

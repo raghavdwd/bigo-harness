@@ -624,6 +624,7 @@ async function main(): Promise<void> {
       {
         exitOnCtrlC: false,
         alternateScreen: useAltScreen,
+        kittyKeyboard: { mode: "auto" },
       },
     );
     await app.waitUntilExit();
