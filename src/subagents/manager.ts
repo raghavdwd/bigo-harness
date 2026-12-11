@@ -17,6 +17,8 @@ export interface SubagentTaskInfo {
   withheldTools: string[];
   startedAt: number;
   endedAt?: number;
+  /** Current tool activity while running (e.g. `read_file src/auth.ts`). */
+  activity?: string;
   result?: string;
   error?: string;
   usage?: { promptTokens: number; completionTokens: number; costUsd?: number };
@@ -24,7 +26,17 @@ export interface SubagentTaskInfo {
 
 export type SubagentEvent =
   | { type: "start"; task: SubagentTaskInfo }
+  | { type: "progress"; task: SubagentTaskInfo; activity: string }
   | { type: "done"; task: SubagentTaskInfo };
+
+/** One-line description of the child's current tool call, for activity feeds. */
+export function activityFor(toolName: string, args: Record<string, unknown>): string {
+  const str = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : undefined);
+  const detail =
+    str("path") ?? str("command") ?? str("query") ?? str("pattern") ?? JSON.stringify(args).slice(0, 60);
+  const text = `${toolName} ${detail}`.trim();
+  return text.length > 90 ? `${text.slice(0, 90)}…` : text;
+}
 
 /** Everything a child run needs from its parent run. */
 export interface SpawnContext {
@@ -242,6 +254,10 @@ export class SubagentManager {
         pricing,
         permission,
         signal: controller.signal,
+        onToolCall: (name, args) => {
+          info.activity = activityFor(name, args);
+          parent.onSubagentEvent?.({ type: "progress", task: { ...info }, activity: info.activity });
+        },
         allowedTools: new Set(effectiveTools),
         agentDepth: 1,
         subagentManager: this,
@@ -260,6 +276,7 @@ export class SubagentManager {
     } finally {
       clearTimeout(timer);
       parent.signal?.removeEventListener("abort", onParentAbort);
+      info.activity = undefined;
       info.endedAt = Date.now();
       if (info.status === "running") info.status = "done";
     }

@@ -99,6 +99,42 @@ describe("subagent manager", () => {
     expect(provider.calls[0].messages).toHaveLength(2);
   });
 
+  it("emits progress events with the child's current tool activity", async () => {
+    fs.writeFileSync(path.join(dir, "seed.txt"), "seed-body");
+    let childCalls = 0;
+    const provider = new RoutingProvider((req) => {
+      if (!isChildCall(req)) throw new Error("unexpected parent call");
+      childCalls++;
+      return childCalls === 1
+        ? {
+            content: "",
+            toolCalls: [
+              {
+                id: "c1",
+                type: "function",
+                function: { name: "read_file", arguments: JSON.stringify({ path: "seed.txt" }) },
+              },
+            ],
+          }
+        : { content: "done", toolCalls: [] };
+    });
+    const events: string[] = [];
+    const def = manager.getDefs().find((d) => d.id === "explore")!;
+    const info = await manager.runForeground(
+      def,
+      "find seed",
+      "find seed",
+      makeParent(provider, {
+        onSubagentEvent: (e) => events.push(e.type === "progress" ? `progress:${e.activity}` : e.type),
+      }),
+    );
+    expect(info.status).toBe("done");
+    expect(info.activity).toBeUndefined();
+    expect(events).toContain("progress:read_file seed.txt");
+    expect(events[0]).toBe("start");
+    expect(events[events.length - 1]).toBe("done");
+  });
+
   it("background general is restricted to read-only tools with withheld noted", async () => {
     const provider = new RoutingProvider(() => ({ content: "general finding", toolCalls: [] }));
     const def = manager.getDefs().find((d) => d.id === "general")!;
@@ -270,6 +306,12 @@ describe("tui reducer subagent entries", () => {
       subagentType: "explore",
       description: "find xyz",
     });
+    s = tuiReducer(s, {
+      type: "subagent_progress",
+      taskId: "explore-1",
+      activity: "read_file src/auth.ts",
+    });
+    expect(s.active[1]).toMatchObject({ kind: "subagent", activity: "read_file src/auth.ts" });
     s = tuiReducer(s, {
       type: "turn_done",
       usage: { promptTokens: 1, completionTokens: 1 },

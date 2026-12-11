@@ -137,6 +137,8 @@ export function useAgentRun(opts: AgentRunnerOptions) {
               subagentType: e.task.type,
               description: e.task.description,
             });
+          } else if (e.type === "progress") {
+            o.dispatch({ type: "subagent_progress", taskId: e.task.id, activity: e.activity });
           } else {
             o.dispatch({
               type: "subagent_done",

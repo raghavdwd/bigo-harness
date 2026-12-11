@@ -30,6 +30,7 @@ export type Entry =
       subagentType: string;
       description: string;
       status: ToolStatus | "cancelled";
+      activity?: string;
       result?: string;
       resultPreview?: string;
     }
@@ -88,6 +89,7 @@ export type TuiAction =
   | { type: "permission_resolved" }
   | { type: "subagent_start"; taskId: string; subagentType: string; description: string }
   | { type: "subagent_done"; taskId: string; status: "done" | "error" | "cancelled"; result?: string }
+  | { type: "subagent_progress"; taskId: string; activity: string }
   | { type: "system"; text: string }
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
   | { type: "turn_error"; message: string }
@@ -312,6 +314,16 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
                   : {}),
               }
             : e,
+        );
+      const inActive = state.active.some((e) => e.kind === "subagent" && e.taskId === action.taskId);
+      return inActive
+        ? { ...state, active: update(state.active) }
+        : { ...state, entries: update(state.entries) };
+    }
+    case "subagent_progress": {
+      const update = (list: Entry[]): Entry[] =>
+        list.map((e) =>
+          e.kind === "subagent" && e.taskId === action.taskId ? { ...e, activity: action.activity } : e,
         );
       const inActive = state.active.some((e) => e.kind === "subagent" && e.taskId === action.taskId);
       return inActive

@@ -317,7 +317,9 @@ async function main(): Promise<void> {
       providerId: currentProviderId,
       onSubagentEvent: (e) =>
         process.stderr.write(
-          `[subagent ${e.task.id} (${e.task.type}) ${e.type === "start" ? "started" : e.task.status}]\n`,
+          e.type === "progress"
+            ? `[subagent ${e.task.id} ${e.activity}]\n`
+            : `[subagent ${e.task.id} (${e.task.type}) ${e.type === "start" ? "started" : e.task.status}]\n`,
         ),
       onText: (delta) => process.stdout.write(delta),
       onToolCall: (name, a) =>
@@ -557,10 +559,25 @@ async function main(): Promise<void> {
         } else if (line.startsWith("/tasks cancel ")) {
           const target = line.slice("/tasks cancel ".length).trim();
           console.log(subagentManager.cancel(target) ? `cancelling ${target}…` : `no running subagent: ${target}`);
+        } else if (line.startsWith("/tasks ")) {
+          const target = line.slice("/tasks ".length).trim();
+          const t = subagentManager.listTasks().find((x) => x.id === target);
+          if (!t) console.log(`no such subagent task: ${target}`);
+          else {
+            console.log(`  ${t.id} · ${t.type} · ${t.status}${t.background ? " · background" : ""}`);
+            console.log(`  Description: ${t.description}`);
+            console.log(`  Prompt: ${t.prompt}`);
+            if (t.activity) console.log(`  Now: ${t.activity}`);
+            if (t.result) console.log(`  Result: ${t.result}`);
+            if (t.error) console.log(`  Error: ${t.error}`);
+          }
         } else {
           const tasks = subagentManager.listTasks();
           if (!tasks.length) console.log("(no subagents yet)");
-          for (const t of tasks) console.log(`  ${t.id} · ${t.type} · ${t.status} — ${t.description}`);
+          for (const t of tasks)
+            console.log(
+              `  ${t.id} · ${t.type} · ${t.status} — ${t.description}${t.activity ? ` · ↳ ${t.activity}` : ""}`,
+            );
         }
         continue;
       }

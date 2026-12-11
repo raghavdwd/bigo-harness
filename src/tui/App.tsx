@@ -327,13 +327,24 @@ export function App(props: AppProps) {
                 ? `Cancelling subagent ${target}…`
                 : `No running subagent: ${target}`,
             });
+          } else if (arg) {
+            const t = runner.listSubagents().find((x) => x.id === arg);
+            dispatch({
+              type: "system",
+              text: t
+                ? `${t.id} · ${t.type} · ${t.status}${t.background ? " · background" : ""}\nDescription: ${t.description}\nPrompt: ${t.prompt}${t.activity ? `\nNow: ${t.activity}` : ""}${t.result ? `\nResult: ${t.result}` : ""}${t.error ? `\nError: ${t.error}` : ""}`
+                : `No such subagent task: ${arg}`,
+            });
           } else {
             const tasks = runner.listSubagents();
             dispatch({
               type: "system",
               text: tasks.length
                 ? tasks
-                    .map((t) => `${t.id} · ${t.type} · ${t.status} — ${t.description}`)
+                    .map(
+                      (t) =>
+                        `${t.id} · ${t.type} · ${t.status} — ${t.description}${t.activity ? ` · ↳ ${t.activity}` : ""}`,
+                    )
                     .join("\n")
                 : "(no subagents yet — the agent can delegate with the delegate tool)",
             });

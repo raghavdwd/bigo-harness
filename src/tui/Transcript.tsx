@@ -105,7 +105,9 @@ function SubagentCard({
         <Text color={c.muted}> subagent · {entry.taskId}</Text>
         {entry.description ? <Text color={c.muted}> — {entry.description}</Text> : null}
       </Text>
-      {entry.status === "running" && <Text color={c.muted}>{"  "}running…</Text>}
+      {entry.status === "running" && (
+        <Text color={c.muted}>{"  "}{entry.activity ? `↳ ${entry.activity}` : "running…"}</Text>
+      )}
       {entry.status !== "running" &&
         body &&
         (expanded ? (
