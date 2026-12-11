@@ -188,7 +188,6 @@ export function InputBox({
       <Box
         borderStyle="round"
         borderColor={disabled ? col.border : col.accent}
-        backgroundColor={col.inputBg}
         paddingX={1}
       >
         <Text color={col.text}>

@@ -45,7 +45,6 @@ export function StatusBar({
       justifyContent="space-between"
       width={width}
       marginTop={1}
-      backgroundColor={c.statusBg}
       paddingX={1}
     >
       <Text>

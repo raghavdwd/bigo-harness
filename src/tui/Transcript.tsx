@@ -52,7 +52,6 @@ function ToolCard({
   return (
     <Box
       flexDirection="column"
-      backgroundColor={c.toolBg}
       borderLeft
       borderLeftColor={color}
       paddingX={1}
@@ -127,7 +126,6 @@ export function EntryView({
       return (
         <Box
           marginTop={1}
-          backgroundColor={c.userBg}
           borderLeft
           borderLeftColor={c.accent}
           paddingX={1}
@@ -165,7 +163,7 @@ export function PermissionPrompt({
   const theme = useTheme();
   const c = theme.colors;
   return (
-    <Box marginTop={1} backgroundColor={c.toolBg} borderLeft borderLeftColor={c.warning} paddingX={1}>
+    <Box marginTop={1} borderLeft borderLeftColor={c.warning} paddingX={1}>
       <Text>
         <Text color={c.warning} bold>Allow {toolName}</Text>{" "}
         <Text color={c.muted}>{argsSummary}</Text>{" "}

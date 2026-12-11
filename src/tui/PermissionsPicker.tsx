@@ -45,7 +45,7 @@ export function PermissionsPicker({ currentMode, onSelect, onClose, width = 100 
       flexDirection="column"
       borderStyle="round"
       borderColor={col.accent}
-      backgroundColor={col.toolBg}
+
       paddingX={1}
       width={panelWidth}
       marginTop={1}

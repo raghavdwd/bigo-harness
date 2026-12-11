@@ -15,6 +15,8 @@ import {
 } from "../src/tui/themes.js";
 import { filterThemes, ThemePicker } from "../src/tui/ThemePicker.js";
 import { EntryView } from "../src/tui/Transcript.js";
+import { InputBox } from "../src/tui/InputBox.js";
+import { StatusBar } from "../src/tui/StatusBar.js";
 
 function renderStripped(element: ReturnType<typeof createElement>): string {
   return renderToString(element, { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -167,6 +169,49 @@ describe("tool result expansion", () => {
     expect(out).toContain("FULLRESULTXYZ");
     expect(out).toContain("second line");
     expect(out).not.toContain("ctrl+o to see full result");
+  });
+});
+
+describe("no background strips", () => {
+  it("user entry, input box and status bar render without background colors", () => {
+    const theme = getTheme("dracula", cwd, env)!;
+    const wrap = (el: ReturnType<typeof createElement>) =>
+      renderToString(createElement(ThemeProvider, { theme }, el), { columns: 100 });
+
+    const user = wrap(
+      createElement(EntryView, {
+        spinner: "⠋",
+        width: 80,
+        entry: { id: 1, kind: "user", text: "hello" },
+      }),
+    );
+    const input = wrap(
+      createElement(InputBox, {
+        disabled: false,
+        placeholder: "Type a message",
+        onSubmit: () => {},
+        onExit: () => {},
+      }),
+    );
+    const status = wrap(
+      createElement(StatusBar, {
+        running: false,
+        elapsedMs: 0,
+        tick: 0,
+        model: "m",
+        providerId: "openrouter",
+        usage: { promptTokens: 0, completionTokens: 0 },
+        permissionMode: "ask",
+        width: 100,
+      }),
+    );
+    for (const [label, out] of [
+      ["user", user],
+      ["input", input],
+      ["status", status],
+    ] as const) {
+      expect(out, label).not.toMatch(/\x1b\[48[;0-9]*m/);
+    }
   });
 });
 

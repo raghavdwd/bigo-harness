@@ -33,7 +33,7 @@ Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; 
 
 ## Themes
 
-The TUI is fully themed (accents, panels, diff/code backgrounds, status bar). Built-ins: `midnight` (default), `ember`, `dracula`, `matrix`, `mono`. In the TUI, `/theme` opens a searchable picker (↑/↓ + Enter, with palette swatches); `/theme <name>` switches directly in TUI/REPL. Also `--theme <name>` or `BIGO_THEME`; the choice persists in `~/.bigo/config.json`.
+The TUI is fully themed (accents, borders, diff/code highlights, status bar) — panels use borders and foreground colors only, with no filled background strips (selection, diff and code-block highlights excepted). Built-ins: `midnight` (default), `ember`, `dracula`, `matrix`, `mono`. In the TUI, `/theme` opens a searchable picker (↑/↓ + Enter, with palette swatches); `/theme <name>` switches directly in TUI/REPL. Also `--theme <name>` or `BIGO_THEME`; the choice persists in `~/.bigo/config.json`.
 
 Custom themes are plain JSON files — **BigO can create its own**: ask it to write `.bigo/themes/ocean.json` (project-local, so its file tools can reach it) or drop one in `~/.bigo/themes/` yourself, then `/theme ocean`. Project themes override global ones with the same name. Partial files are fine — unspecified colors fall back to Midnight, invalid values are ignored:
 

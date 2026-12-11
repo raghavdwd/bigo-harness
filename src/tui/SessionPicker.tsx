@@ -95,7 +95,7 @@ export function SessionPicker({ sessions, currentSessionId, onSelect, onClose, w
       flexDirection="column"
       borderStyle="round"
       borderColor={col.accent}
-      backgroundColor={col.toolBg}
+
       paddingX={1}
       width={panelWidth}
       marginTop={1}

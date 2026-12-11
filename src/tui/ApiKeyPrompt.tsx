@@ -51,7 +51,7 @@ export function ApiKeyPrompt({ def, onSubmit, onClose, width = 100 }: ApiKeyProm
       flexDirection="column"
       borderStyle="round"
       borderColor={col.warning}
-      backgroundColor={col.toolBg}
+
       paddingX={1}
       width={panelWidth}
       marginTop={1}

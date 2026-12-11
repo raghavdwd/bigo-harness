@@ -215,7 +215,7 @@ export function ModelPicker({
   const [mStart, mEnd] = windowRange(filteredModels.length, mIdx, PAGE_SIZE);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={col.accent} backgroundColor={col.toolBg} paddingX={1} width={panelWidth} marginTop={1}>
+    <Box flexDirection="column" borderStyle="round" borderColor={col.accent} paddingX={1} width={panelWidth} marginTop={1}>
       <Box justifyContent="space-between">
         <Text bold color={col.accent}>
           {mode === "providers" ? "Select provider" : `Model — ${selectedStatus?.def.label ?? ""}`}
