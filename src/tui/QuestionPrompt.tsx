@@ -2,6 +2,39 @@ import { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { useTheme } from "./theme.js";
 
+/** Greedy word-wrap to `width`, capped at `maxLines` (last line ellipsized). */
+export function wrapText(text: string, width: number, maxLines: number): string[] {
+  const w = Math.max(10, width);
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let cur = "";
+  const pushWord = (word: string) => {
+    if (cur) lines.push(cur);
+    cur = word;
+  };
+  for (let word of words) {
+    while (word.length > w) {
+      if (cur) {
+        pushWord(word.slice(0, w - cur.length - 1));
+        word = word.slice(w - cur.length);
+        cur = "";
+        break;
+      }
+      lines.push(word.slice(0, w));
+      word = word.slice(w);
+    }
+    if (!word) continue;
+    if (!cur) cur = word;
+    else if (cur.length + 1 + word.length <= w) cur += ` ${word}`;
+    else pushWord(word);
+  }
+  if (cur) lines.push(cur);
+  if (lines.length <= maxLines) return lines.length ? lines : [""];
+  const kept = lines.slice(0, maxLines - 1);
+  const rest = lines.slice(maxLines - 1).join(" ");
+  return [...kept, `${rest.slice(0, w - 1).trimEnd()}…`];
+}
+
 export interface QuestionPromptProps {
   question: string;
   options?: string[];
@@ -61,22 +94,43 @@ export function QuestionPrompt({ question, options = [], onAnswer, onCancel, wid
     }
   });
 
-  const panelWidth = Math.max(40, Math.min(width - 2, 92));
+  const panelWidth = Math.max(36, Math.min(width - 4, 80));
+  const textWidth = panelWidth - 6;
+  const questionLines = wrapText(question, panelWidth - 4, 4);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={col.accent} paddingX={1} width={panelWidth} marginTop={1}>
-      <Text bold color={col.accent}>❯ Question for you</Text>
-      <Text color={col.text} bold>{question}</Text>
+    <Box flexDirection="column" borderStyle="round" borderColor={col.accent} paddingX={1} width={panelWidth} marginTop={1} marginLeft={1}>
+      <Text>
+        <Text bold color={col.accent}>❯ Question</Text>
+        <Text color={col.muted}> — pick one</Text>
+      </Text>
+      <Box flexDirection="column">
+        {questionLines.map((l, i) => (
+          <Text key={i} color={col.text}>{l}</Text>
+        ))}
+      </Box>
       {mode === "select" ? (
-        <Box flexDirection="column">
-          {rows.map((opt, i) => (
-            <Box key={i} backgroundColor={i === sel ? col.selectionBg : undefined} paddingX={1}>
-              <Text color={col.text}>
-                <Text color={col.accent}>{i === sel ? "❯ " : "  "}</Text>
-                <Text bold={i === sel}>{opt}</Text>
-              </Text>
-            </Box>
-          ))}
+        <Box flexDirection="column" marginTop={1}>
+          {rows.map((opt, i) => {
+            const isSel = i === sel;
+            const isCustom = i === options.length;
+            const lines = wrapText(opt, textWidth, isSel ? 3 : 2);
+            return (
+              <Box key={i} flexDirection="column" paddingX={1}>
+                {lines.map((l, li) => (
+                  <Text
+                    key={li}
+                    color={isSel ? col.text : col.muted}
+                    bold={isSel && !isCustom}
+                    italic={isCustom && !isSel}
+                  >
+                    <Text color={col.accent}>{li === 0 && isSel ? "❯ " : "  "}</Text>
+                    {l}
+                  </Text>
+                ))}
+              </Box>
+            );
+          })}
         </Box>
       ) : (
         <Text color={col.text}>

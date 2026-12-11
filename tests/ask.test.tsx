@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { askQuestion } from "../src/tools/ask.js";
-import { QuestionPrompt } from "../src/tui/QuestionPrompt.js";
+import { QuestionPrompt, wrapText } from "../src/tui/QuestionPrompt.js";
 import { createInitialState, tuiReducer } from "../src/tui/state.js";
 
 describe("ask_question tool", () => {
@@ -85,6 +85,34 @@ describe("question reducer + prompt", () => {
     expect(s.pendingQuestion).toBeNull();
   });
 
+  it("wrapText wraps greedily and ellipsizes beyond maxLines", () => {
+    expect(wrapText("one two three four five", 11, 4)).toEqual(["one two", "three four", "five"]);
+    const long = wrapText("alpha beta gamma delta epsilon zeta eta theta", 12, 2);
+    expect(long).toHaveLength(2);
+    expect(long[1].endsWith("…")).toBe(true);
+    expect(long.join(" ")).not.toContain("theta");
+    expect(wrapText("x".repeat(30), 10, 2)).toHaveLength(2);
+  });
+
+  it("truncates very long options in the panel instead of rendering a wall of text", () => {
+    const longOption = `${"word ".repeat(40)}ZTAILMARKER`;
+    const raw = renderToString(
+      createElement(QuestionPrompt, {
+        question: "Pick one?",
+        options: [longOption, "short"],
+        onAnswer: () => {},
+        onCancel: () => {},
+        width: 80,
+      }),
+      { columns: 80 },
+    );
+    const out = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(out).toContain("word");
+    expect(out).toContain("…");
+    expect(out).not.toContain("ZTAILMARKER");
+    expect(raw).not.toMatch(/\x1b\[48;/); // no selection background strip
+  });
+
   it("renders options and a custom-answer row", () => {
     const out = renderToString(
       createElement(QuestionPrompt, {
@@ -96,7 +124,7 @@ describe("question reducer + prompt", () => {
       }),
       { columns: 100 },
     ).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
-    expect(out).toContain("Question for you");
+    expect(out).toContain("Question");
     expect(out).toContain("Which DB?");
     expect(out).toContain("postgres");
     expect(out).toContain("sqlite");

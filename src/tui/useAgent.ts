@@ -174,11 +174,11 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         },
         onText: (d) => o.dispatch({ type: "stream_delta", text: d }),
         onToolCall: (name, args) => {
-          if (name === "delegate") return; // the subagent card replaces the tool card
+          if (name === "delegate" || name === "ask_question") return; // their own cards/panels replace the tool card
           o.dispatch({ type: "tool_start", name, argsSummary: summarizeArgs(name, args) });
         },
         onToolResult: (name, resultText, isError) => {
-          if (name === "delegate") return;
+          if (name === "delegate" || name === "ask_question") return;
           o.dispatch({ type: "tool_result", name, result: resultText, isError });
         },
       });
