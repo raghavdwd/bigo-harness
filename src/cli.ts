@@ -65,6 +65,8 @@ Options:
   -c, --continue      resume the most recent session for this project
   --tui               force the Ink TUI (interactive mode)
   --no-tui            use the plain readline REPL instead of the TUI
+  --inline            render TUI inline (keeps transcript in scrollback after exit)
+                      by default the TUI uses the alternate screen and exits cleanly
   -h, --help          show this help
 
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
@@ -90,6 +92,7 @@ interface Args {
   retries: number;
   tui: boolean;
   noTui: boolean;
+  inline: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -98,7 +101,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -110,6 +113,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "-c" || a === "--continue") args.continue = true;
     else if (a === "--tui") args.tui = true;
     else if (a === "--no-tui") args.noTui = true;
+    else if (a === "--inline") args.inline = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -356,7 +360,14 @@ async function main(): Promise<void> {
         maxCostUsd: args.maxCostUsd,
         resumed: startupHistory.length > 0,
       }),
-      { exitOnCtrlC: false },
+      {
+        exitOnCtrlC: false,
+        alternateScreen: args.inline
+          ? false
+          : env.altScreen === undefined
+            ? true
+            : !["0", "false", "no"].includes(env.altScreen.toLowerCase()),
+      },
     );
     await app.waitUntilExit();
     return;

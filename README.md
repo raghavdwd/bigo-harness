@@ -20,7 +20,7 @@ npm test                                   # no API key needed
 
 ## TUI (v3)
 
-In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped by a block-letter BIGO ASCII logo colored from the active theme (compact `◆ BIGO` on narrow terminals; the readline REPL prints the same art as text):
+In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped by a block-letter BIGO ASCII logo colored from the active theme (compact `◆ BIGO` on narrow terminals; the readline REPL prints the same art as text). The TUI renders in the **alternate screen buffer** by default, so exiting with Ctrl+C/`/exit` restores your shell exactly as it was — no leftover TUI stacked in scrollback. Use `--inline` (or `BIGO_ALT_SCREEN=0`) for the old inline rendering that keeps the transcript in terminal scrollback after exit (note: scrollback isn’t available inside the alternate screen while BigO runs):
 
 - **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it. Assistant text is rendered as Markdown by a hand-rolled Ink renderer (`src/tui/markdown.tsx`): headings, bold/italic/code/strikethrough, fenced blocks, lists incl. task items, blockquotes, rules, pipe tables, and links — tolerant of streaming fragments (unclosed fences, partial emphasis).
 - **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
@@ -169,6 +169,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   -c, --continue                resume the most recent session for this project
   --theme <name>                UI theme (built-in or custom JSON theme)
   --tui / --no-tui              force TUI / force readline REPL (interactive)
+  --inline                      TUI inline rendering (default: alternate screen)
 ```
 
 REPL commands: `/help`, `/model [id]`, `/tools`, `/session`, `/clear`, `/exit`.
