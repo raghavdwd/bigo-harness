@@ -93,7 +93,19 @@ export interface BuildPromptOptions {
   memorySnapshot?: string;
   /** Winning optimized prompt addendum (from `bigo learn --optimize`). */
   promptAddendum?: string;
+  /** Absolute per-session scratchpad directory; adds a `<scratchpad>` section when set. */
+  scratchDir?: string;
   env?: NodeJS.ProcessEnv;
+}
+
+/** Prompt section describing the per-session scratchpad (shared by all prompt paths). */
+export function scratchpadSection(dir: string): string {
+  return [
+    "",
+    `<scratchpad path="${dir}">`,
+    "Per-session scratchpad directory outside the project. Use the scratchpad tool there for temporary files, intermediate scripts/outputs, plans and notes instead of creating temp files in the working directory; bash can also access this absolute path. Contents are disposable and not part of the project: a new session (/new) starts with an empty scratchpad and /scratch clear empties it.",
+    "</scratchpad>",
+  ].join("\n");
 }
 
 const PERMISSION_MODE_GUIDANCE: Record<PermissionMode, string[]> = {
@@ -191,6 +203,8 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
       );
     }
   }
+
+  if (opts.scratchDir) parts.push(scratchpadSection(opts.scratchDir));
 
   if (opts.promptAddendum?.trim()) {
     parts.push(

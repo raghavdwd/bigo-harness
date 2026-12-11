@@ -114,12 +114,15 @@ export function findLatestSessionForProject(
 export class SessionStore {
   readonly id: string;
   readonly file: string;
+  /** Per-session scratchpad directory (`<sessions>/<id>/scratch`), created lazily. */
+  readonly scratchDir: string;
   private readonly imageDir: string;
 
   constructor(id: string = newSessionId()) {
     this.id = id;
     const dir = sessionsDir();
     this.file = path.join(dir, `${id}.jsonl`);
+    this.scratchDir = path.join(dir, id, "scratch");
     const sessionKey = createHash("sha256").update(path.relative(dir, this.file)).digest("hex");
     this.imageDir = path.join(dir, "attachments", sessionKey);
   }

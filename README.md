@@ -213,6 +213,7 @@ you ──► CLI (REPL / one-shot)
 | `bash` | ✓ | `bash -c`, timeout (default 60s), output truncated |
 | `web_search` | — | Exa web search (titles, URLs, highlights). With `EXA_API_KEY` uses the REST API (free Starter credits); without a key it uses Exa's keyless MCP free tier. `numResults` caps at 10 |
 | `ask_question` | — | Pauses and asks you a clarifying question with up to 4 options (or free text); your answer is returned to the model. Interactive sessions only; subagents cannot ask |
+| `scratchpad` | — | Per-session temp workspace at `~/.bigo/sessions/<session>/scratch/` for intermediate files/scripts/notes instead of polluting the project. Actions: `write`/`read`/`list`/`delete`, paths confined to the scratch dir, 1 MiB write cap, no permission prompt (bash in the scratchpad is still permission-gated). Available to the main agent and foreground `general` subagents; withheld from `explore`/background runs. `/scratch` lists it, `/scratch clear` empties it, `/new` starts a fresh one; `/clear` leaves it intact |
 
 ## CLI
 

@@ -7,6 +7,7 @@ import { saveSelection } from "../config/userConfig.js";
 import { saveCredential } from "../config/credentials.js";
 import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
 import { listSessions, SessionStore, type SessionInfo } from "../session.js";
+import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
   loadBashAllowlist,
@@ -84,7 +85,7 @@ Keyboard shortcuts
   Ctrl+D · Exit an empty prompt
 
 Commands
-  Session                   /new · /sessions · /session · /usage · /clear · /exit
+  Session                   /new · /sessions · /session · /usage · /scratch · /clear · /exit
   Model and settings        /providers · /provider · /model · /permissions · /theme
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
@@ -548,6 +549,24 @@ export function App(props: AppProps) {
             type: "system",
             text: `New session ${store.id} started (previous session kept — resume it with /sessions).`,
           });
+          return;
+        }
+        case "/scratch": {
+          if (arg === "clear") {
+            const n = clearScratch(activeSession.scratchDir);
+            dispatch({
+              type: "system",
+              text: n ? `Scratchpad cleared (${n} ${n === 1 ? "entry" : "entries"} removed).` : "(scratchpad already empty)",
+            });
+          } else if (arg) {
+            dispatch({ type: "system", text: "Usage: /scratch | /scratch clear" });
+          } else {
+            const entries = listScratch(activeSession.scratchDir);
+            dispatch({
+              type: "system",
+              text: `Scratchpad ${activeSession.scratchDir}\n${formatScratchList(entries)}`,
+            });
+          }
           return;
         }
         case "/clear":

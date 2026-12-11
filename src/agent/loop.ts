@@ -103,6 +103,8 @@ export interface RunAgentOptions {
   confirmContinuation?: AskQuestionFn;
   signal?: AbortSignal;
   session?: SessionStore;
+  /** Absolute per-session scratchpad directory (defaults to the session's, when present). */
+  scratchDir?: string;
   recordSession?: boolean;
   /** Restrict this run to these tools (subagents). */
   allowedTools?: ReadonlySet<string>;
@@ -391,10 +393,12 @@ async function executeToolCall(
     }
   }
 
+  const scratchDir = opts.scratchDir ?? opts.session?.scratchDir;
   const toolCtx: ToolContext = {
     cwd: opts.cwd,
     signal: opts.signal,
     askQuestion: opts.askQuestion,
+    scratchDir,
     readFiles: opts.readFiles,
     subagents:
       opts.subagentManager && (opts.agentDepth ?? 0) === 0
@@ -409,6 +413,7 @@ async function executeToolCall(
               permission: opts.permission,
               permissionMode: opts.permissionMode ?? DEFAULT_PERMISSION_MODE,
               memorySnapshot: opts.memorySnapshot,
+              scratchDir,
               signal: opts.signal,
               onSubagentEvent: opts.onSubagentEvent,
             },

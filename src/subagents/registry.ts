@@ -16,7 +16,7 @@ export interface SubagentDef {
 
 export const READONLY_TOOL_NAMES = ["read_file", "list_files", "grep", "web_search"] as const;
 
-export const ALL_TOOL_NAMES = [...READONLY_TOOL_NAMES, "write_file", "edit_file", "bash", "skill"] as const;
+export const ALL_TOOL_NAMES = [...READONLY_TOOL_NAMES, "write_file", "edit_file", "bash", "skill", "scratchpad"] as const;
 
 const exploreSystem = [
   "You are the `explore` subagent: a fast, read-only codebase and web explorer.",

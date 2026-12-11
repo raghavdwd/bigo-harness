@@ -5,6 +5,7 @@ import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
 import { delegate } from "./delegate.js";
 import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
+import { scratchpad } from "./scratchpad.js";
 import { skill } from "./skill.js";
 import { webSearch } from "./web.js";
 
@@ -13,6 +14,8 @@ export interface ToolContext {
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
   askQuestion?: AskQuestionFn;
+  /** Absolute per-session scratchpad directory, when this run has one. */
+  scratchDir?: string;
   /** Absolute paths read/written this session; enforces read-before-edit when present. */
   readFiles?: Set<string>;
   /** Present in the main agent (depth 0): lets `delegate` spawn children. */
@@ -32,7 +35,7 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, askQuestion, skill];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, askQuestion, skill, scratchpad];
 
 export interface ToolFilter {
   allowedTools?: ReadonlySet<string>;

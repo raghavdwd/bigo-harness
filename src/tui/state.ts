@@ -496,6 +496,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },
   { name: "/new", description: "start a new session" },
+  { name: "/scratch", description: "list/clear session scratchpad" },
   { name: "/tasks", description: "list/cancel subagents" },
   { name: "/skills", description: "list available skills" },
   { name: "/instructions", description: "view/set persistent custom instructions" },

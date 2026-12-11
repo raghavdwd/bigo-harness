@@ -35,6 +35,7 @@ import {
   pickDefaultProviderId,
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
+import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
 import { SubagentManager } from "./subagents/manager.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
 import { appendEpisode, loadEpisodes } from "./learning/episodes.js";
@@ -103,7 +104,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -430,6 +431,7 @@ async function main(): Promise<void> {
         permissionMode: currentPermissionMode,
         memorySnapshot,
         promptAddendum: loadActivePromptAddendum(cwd),
+        scratchDir: session.scratchDir,
       }),
       memorySnapshot,
       history,
@@ -984,6 +986,19 @@ async function main(): Promise<void> {
         memorySnapshot = memoryIndexForPrompt(cwd);
         sessionReadFiles.clear();
         console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
+        continue;
+      }
+      if (line === "/scratch" || line.startsWith("/scratch ")) {
+        const arg = line.slice("/scratch".length).trim();
+        if (arg === "clear") {
+          const n = clearScratch(session.scratchDir);
+          console.log(n ? `Scratchpad cleared (${n} ${n === 1 ? "entry" : "entries"} removed).` : "(scratchpad already empty)");
+        } else if (arg) {
+          console.log("Usage: /scratch | /scratch clear");
+        } else {
+          console.log(`Scratchpad ${session.scratchDir}`);
+          console.log(formatScratchList(listScratch(session.scratchDir)));
+        }
         continue;
       }
       if (line === "/clear") {

@@ -10,6 +10,7 @@ import {
   type PermissionMode,
 } from "../permissions.js";
 import { appendEpisode } from "../learning/episodes.js";
+import { scratchpadSection } from "../prompt.js";
 import { buildToolSummary, reflectAndSave } from "../learning/reflection.js";
 import { SubagentManager } from "../subagents/manager.js";
 import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
@@ -158,7 +159,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         cwd: o.cwd,
         task,
         images: runOpts?.images,
-        systemPrompt: o.getSystemPrompt(),
+        systemPrompt: `${o.getSystemPrompt()}${scratchpadSection(o.session.scratchDir)}`,
         memorySnapshot: o.memorySnapshot,
         history,
         maxSteps: o.maxSteps,

@@ -49,6 +49,7 @@ export interface SpawnContext {
   permission: PermissionFn;
   permissionMode: PermissionMode;
   memorySnapshot?: string;
+  scratchDir?: string;
   signal?: AbortSignal;
   onSubagentEvent?: (event: SubagentEvent) => void;
 }
@@ -205,6 +206,7 @@ export class SubagentManager {
       includeSubagents: false,
       includeSkills: def.tools.includes("skill"),
       memorySnapshot: parent.memorySnapshot,
+      scratchDir: !withheldNote && def.tools.includes("scratchpad") ? parent.scratchDir : undefined,
       promptAddendum: loadActivePromptAddendum(parent.cwd, this.opts.env),
     });
     const parts = [
@@ -270,6 +272,7 @@ export class SubagentManager {
         getProvider: parent.getProvider,
         providerId: def.providerId ?? parent.providerId,
         permissionMode: parent.permissionMode,
+        scratchDir: withheldNote ? undefined : parent.scratchDir,
       });
       record.messages = result.messages;
       info.usage = result.usage;
