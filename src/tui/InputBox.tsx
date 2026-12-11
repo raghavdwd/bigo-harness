@@ -14,11 +14,14 @@ export function InputBox({
   placeholder,
   onSubmit,
   onExit,
+  onCyclePermissionMode,
 }: {
   disabled: boolean;
   placeholder: string;
   onSubmit: (text: string) => void;
   onExit: () => void;
+  /** Tab (Shift+Tab backwards) when no slash menu is open. */
+  onCyclePermissionMode?: (dir: 1 | -1) => void;
 }) {
   const theme = useTheme();
   const col = theme.colors;
@@ -98,6 +101,8 @@ export function InputBox({
           const cmd = commands[selected];
           const next = cmd.name === "/model" ? `${cmd.name} ` : cmd.name;
           setText(next);
+        } else {
+          onCyclePermissionMode?.(key.shift ? -1 : 1);
         }
         return;
       }

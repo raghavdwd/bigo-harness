@@ -58,7 +58,7 @@ export function StatusBar({
         ) : (
           <>
             <Text color={c.success}>● </Text>
-            <Text color={c.muted}>ready</Text>
+            <Text color={c.muted}>ready · Tab: mode</Text>
           </>
         )}
       </Text>

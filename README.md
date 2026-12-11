@@ -75,7 +75,7 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 | `yolo` | auto-approved | auto-approved | **never** — session only, resets on restart |
 | `plan` | denied | denied | yes |
 
-- **TUI:** `/permissions` opens a mode picker; `/permissions yolo` switches directly. The status bar shows the active mode (`⚠ yolo` in warning color).
+- **TUI:** `/permissions` opens a mode picker; `/permissions yolo` switches directly. **Tab / Shift+Tab** cycles modes while typing (slash-menu completion still takes priority when the menu is open; entering yolo via Tab shows the warning once). The status bar shows the active mode (`⚠ yolo` in warning color).
 - **REPL:** `/permissions` lists modes, `/permissions <mode>` switches.
 - **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny. For bash there’s also **`A` — always allow this exact command**, persisted in `~/.bigo/config.json` (`bashAllowlist`) and honored in later sessions (still denied under `plan`). Manage rules with `/permissions allowlist` and `/permissions allowlist remove <command|index>`.
 - **CLI/env:** `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), `BIGO_PERMISSION_MODE`. Precedence: flags > env > saved preference — except yolo, which is never read back from saved config.

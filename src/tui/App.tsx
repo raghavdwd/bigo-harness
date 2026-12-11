@@ -8,6 +8,7 @@ import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
   loadBashAllowlist,
+  nextPermissionMode,
   parsePermissionMode,
   PERMISSION_MODES,
   removeBashAllowRule,
@@ -46,7 +47,7 @@ export interface AppProps {
 }
 
 const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session /clear /exit
-Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
+Enter: send · ↑/↓: history or menu · Tab: complete / cycle permission mode (Shift+Tab back) · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
   const { exit } = useApp();
@@ -132,10 +133,11 @@ export function App(props: AppProps) {
     return true;
   };
 
-  const applyPermissionMode = (mode: PermissionMode) => {
+  const applyPermissionMode = (mode: PermissionMode, opts?: { announce?: boolean }) => {
     setPermissionMode(mode);
     permissionModeRef.current = mode;
     if (mode !== "yolo") saveSelection({ permissionMode: mode });
+    if (opts?.announce === false) return;
     const text =
       mode === "yolo"
         ? "⚠ YOLO permission mode: everything runs without prompts (session only — restart resets it)."
@@ -145,6 +147,12 @@ export function App(props: AppProps) {
             ? "Permission mode: accept-edits (writes auto-approved, shell still prompts)."
             : "Permission mode: ask before writes/shell.";
     dispatch({ type: "system", text });
+  };
+
+  const cyclePermissionMode = (dir: 1 | -1) => {
+    const next = nextPermissionMode(permissionModeRef.current, dir);
+    // Quiet cycling (status bar shows the mode); still warn once upon entering yolo.
+    applyPermissionMode(next, { announce: next === "yolo" });
   };
 
   const handleSaveApiKey = (key: string) => {
@@ -450,6 +458,7 @@ export function App(props: AppProps) {
         }
         onSubmit={handleSubmit}
         onExit={() => exit()}
+        onCyclePermissionMode={cyclePermissionMode}
       />
       <StatusBar
         running={state.running}

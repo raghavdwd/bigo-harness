@@ -8,6 +8,7 @@ import {
   addBashAllowRule,
   decidePermission,
   loadBashAllowlist,
+  nextPermissionMode,
   parsePermissionMode,
   permissionCategory,
   removeBashAllowRule,
@@ -28,6 +29,20 @@ describe("parsePermissionMode", () => {
     expect(parsePermissionMode("read-only")).toBe("plan");
     expect(parsePermissionMode("nope")).toBeUndefined();
     expect(parsePermissionMode("")).toBeUndefined();
+  });
+});
+
+describe("nextPermissionMode (Tab cycling)", () => {
+  it("cycles forward ask → accept-edits → yolo → plan → ask", () => {
+    expect(nextPermissionMode("ask", 1)).toBe("accept-edits");
+    expect(nextPermissionMode("accept-edits", 1)).toBe("yolo");
+    expect(nextPermissionMode("yolo", 1)).toBe("plan");
+    expect(nextPermissionMode("plan", 1)).toBe("ask");
+  });
+
+  it("cycles backward with Shift+Tab, wrapping", () => {
+    expect(nextPermissionMode("ask", -1)).toBe("plan");
+    expect(nextPermissionMode("yolo", -1)).toBe("accept-edits");
   });
 });
 
