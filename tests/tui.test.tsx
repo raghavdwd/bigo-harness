@@ -6,7 +6,7 @@ import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
-import { EntryView, Transcript } from "../src/tui/Transcript.js";
+import { EntryView, estimateEntryLines, Transcript } from "../src/tui/Transcript.js";
 import { InputBox } from "../src/tui/InputBox.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
@@ -277,9 +277,56 @@ describe("transcript height budget", () => {
       createElement(Transcript, { entries: [], active, spinner: "⠋", width: 80, height: 10 }),
     );
     expect(frame).toContain("unique-msg-4");
-    expect(frame).toContain("2 earlier entries in this turn");
+    expect(frame).not.toContain("earlier entries");
     expect(frame).not.toContain("unique-msg-0");
     expect(frame).not.toContain("unique-msg-1");
+  });
+
+  it("alt-screen mode renders a windowed viewport and PgUp-style offsets", async () => {
+    const entries = [0, 1, 2, 3, 4, 5].map((i) => ({
+      id: i + 1,
+      kind: "user" as const,
+      text: `alt-msg-${i}`,
+    }));
+    const tail = await renderFrame(
+      createElement(Transcript, {
+        entries,
+        active: [],
+        spinner: "⠋",
+        width: 80,
+        height: 12,
+        alternateScreen: true,
+        chromeLines: 8,
+      }),
+    );
+    expect(tail).toContain("alt-msg-5");
+    expect(tail).toContain("alt-msg-4");
+    expect(tail).not.toContain("alt-msg-0");
+
+    const scrolled = await renderFrame(
+      createElement(Transcript, {
+        entries,
+        active: [],
+        spinner: "⠋",
+        width: 80,
+        height: 12,
+        alternateScreen: true,
+        chromeLines: 8,
+        scrollLines: 4,
+      }),
+    );
+    expect(scrolled).toContain("alt-msg-2");
+    expect(scrolled).toContain("alt-msg-3");
+    expect(scrolled).not.toContain("alt-msg-5");
+  });
+
+  it("estimates markdown heights including block margins", () => {
+    const lines = estimateEntryLines(
+      { id: 1, kind: "assistant", text: "# H\n\npara one\n\npara two" },
+      80,
+      false,
+    );
+    expect(lines).toBe(7);
   });
 });
 

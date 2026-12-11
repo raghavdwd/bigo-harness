@@ -20,7 +20,7 @@ npm test                                   # no API key needed
 
 ## TUI (v3)
 
-In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped by a block-letter BIGO ASCII logo colored from the active theme (compact `◆ BIGO` on narrow terminals; the readline REPL prints the same art as text). The TUI renders **inline** by default, so terminal scrollback (mouse wheel / Shift+PageUp) works normally while chatting; on exit (Ctrl+C/`/exit`) the visible screen clears while the transcript remains in scrollback. Prefer the old fullscreen behavior? `--alt-screen` (or `BIGO_ALT_SCREEN=1`) renders in the alternate screen buffer and restores your shell exactly on exit — at the cost of no scrollback while BigO runs:
+In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped by a block-letter BIGO ASCII logo colored from the active theme (compact `◆ BIGO` on narrow terminals; the readline REPL prints the same art as text). The TUI renders in the **alternate screen buffer** by default: the transcript is a windowed viewport (never taller than the terminal, so Ink never repaints scrolled lines into scrollback), **PageUp/PageDown scroll the chat** (status bar shows `↑ scrolled (PgDn)` while away from the tail), and exiting with Ctrl+C/`/exit` restores your shell exactly — no leftover TUI. Prefer native terminal scrollback? `--inline` (or `BIGO_ALT_SCREEN=0`) renders inline and clears the visible screen on exit while keeping history in scrollback:
 
 - **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it. Assistant text is rendered as Markdown by a hand-rolled Ink renderer (`src/tui/markdown.tsx`): headings, bold/italic/code/strikethrough, fenced blocks, lists incl. task items, blockquotes, rules, pipe tables, and links — tolerant of streaming fragments (unclosed fences, partial emphasis).
 - **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
@@ -219,7 +219,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   -c, --continue                resume the most recent session for this project
   --theme <name>                UI theme (built-in or custom JSON theme)
   --tui / --no-tui              force TUI / force readline REPL (interactive)
-  --alt-screen                  TUI in alternate screen (default: inline, scrollable)
+  --inline                      TUI inline rendering (terminal scrollback; default: alternate screen)
   --no-subagents                disable the delegate tool
 ```
 

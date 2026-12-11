@@ -50,6 +50,7 @@ export interface AppProps {
   initialEntries?: Entry[];
   initialModel: string;
   initialPermissionMode: PermissionMode;
+  alternateScreen: boolean;
   maxSteps: number;
   maxCostUsd?: number;
   suggestionsEnabled?: boolean;
@@ -95,6 +96,7 @@ export function App(props: AppProps) {
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
+  const [scrollLines, setScrollLines] = useState(0);
   const [skillCommands] = useState(() =>
     loadSkills(props.cwd)
       .filter((s) => s.userInvocable)
@@ -208,6 +210,7 @@ export function App(props: AppProps) {
   const handleSubmit = (raw: string) => {
     const text = raw.trim();
     if (!text || state.running || state.pendingPermission) return;
+    setScrollLines(0);
 
     if (text.startsWith("/")) {
       const [cmd, ...rest] = text.split(/\s+/);
@@ -427,6 +430,14 @@ export function App(props: AppProps) {
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;
     }
+    if (key.pageUp) {
+      setScrollLines((v) => v + Math.max(5, height - 12));
+      return;
+    }
+    if (key.pageDown) {
+      setScrollLines((v) => Math.max(0, v - Math.max(5, height - 12)));
+      return;
+    }
     if (state.running && key.ctrl && input === "c") runner.abort();
   });
 
@@ -443,6 +454,15 @@ export function App(props: AppProps) {
         width={width}
         height={height}
         showFullResults={showFullResults}
+        alternateScreen={props.alternateScreen}
+        scrollLines={scrollLines}
+        chromeLines={
+          8 +
+          (state.pendingPermission || state.pendingQuestion ? 3 : 0) +
+          (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion
+            ? 12
+            : 0)
+        }
       />
       {state.pendingPermission && (
         <PermissionPrompt
@@ -490,6 +510,7 @@ export function App(props: AppProps) {
             store.ensureMeta(props.cwd);
             store.touch(props.cwd);
             setActiveSession(store);
+            setScrollLines(0);
             const welcome = `BigO · resumed session ${store.id} · ${providerId} · ${model}`;
             const replay = entriesFromMessages(store.loadMessages(), 2);
             dispatch({
@@ -574,6 +595,7 @@ export function App(props: AppProps) {
         permissionMode={permissionMode}
         keyMissing={keyMissing}
         showFullResults={showFullResults}
+        scrolled={scrollLines > 0}
         width={width}
       />
       </Box>

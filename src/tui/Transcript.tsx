@@ -258,6 +258,52 @@ function wrappedLines(text: string, w: number): number {
   return text.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / width)), 0);
 }
 
+function estimateMarkdownLines(text: string, width: number): number {
+  let lines = 0;
+  let blocks = 0;
+  let inFence = false;
+  let inPara = false;
+  let inQuote = false;
+  let inTable = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (inFence) {
+      lines += wrappedLines(raw, width);
+      if (/^```\s*$/.test(line)) inFence = false;
+      continue;
+    }
+    if (!line) {
+      inPara = false;
+      inQuote = false;
+      inTable = false;
+      continue;
+    }
+    lines += wrappedLines(raw, width);
+    if (/^```/.test(line)) {
+      blocks++;
+      inFence = true;
+    } else if (/^#{1,6}\s/.test(line) || /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      blocks++;
+      inPara = inQuote = inTable = false;
+    } else if (/^\s*>/.test(line)) {
+      if (!inQuote) blocks++;
+      inQuote = true;
+      inPara = inTable = false;
+    } else if (line.includes("|")) {
+      if (!inTable) blocks++;
+      inTable = true;
+      inPara = inQuote = false;
+    } else if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+      inPara = inQuote = inTable = false; // list items have no block margin
+    } else {
+      if (!inPara) blocks++;
+      inPara = true;
+      inQuote = inTable = false;
+    }
+  }
+  return lines + blocks;
+}
+
 /** Rough rendered height of an entry, used to keep the dynamic region within the terminal. */
 export function estimateEntryLines(entry: Entry, width: number, expanded: boolean): number {
   switch (entry.kind) {
@@ -266,7 +312,7 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
     case "user":
       return 1 + wrappedLines(entry.text, width - 4);
     case "assistant":
-      return 1 + wrappedLines(entry.text, width - 5);
+      return 1 + estimateMarkdownLines(entry.text, width - 5);
     case "system":
       return 1 + wrappedLines(entry.text, width - 3);
     case "subagent": {
@@ -297,6 +343,9 @@ export function Transcript({
   width,
   height,
   showFullResults = false,
+  alternateScreen = false,
+  scrollLines = 0,
+  chromeLines = 8,
 }: {
   entries: Entry[];
   active: Entry[];
@@ -304,11 +353,39 @@ export function Transcript({
   width: number;
   height?: number;
   showFullResults?: boolean;
+  alternateScreen?: boolean;
+  scrollLines?: number;
+  chromeLines?: number;
 }) {
-  // Keep the live region shorter than the terminal: Ink repaints overflowing
-  // dynamic output into scrollback, duplicating lines (observed in practice).
-  // Entries beyond the budget still land in <Static> scrollback at turn end.
-  const budget = height ? Math.max(6, height - 8) : Number.POSITIVE_INFINITY;
+  const budget = height ? Math.max(4, height - chromeLines) : Number.POSITIVE_INFINITY;
+
+  if (alternateScreen) {
+    // No <Static>: render only the viewport window (scrollLines back from
+    // the tail). The frame never exceeds the terminal height, so Ink never
+    // repaints scrolled-off lines into scrollback.
+    const all = [...entries, ...active];
+    const estimates = all.map((e) => estimateEntryLines(e, width, showFullResults));
+    const total = estimates.reduce((a, b) => a + b, 0);
+    const endLine = Math.max(0, total - scrollLines);
+    const startLine = Math.max(0, endLine - budget);
+    let acc = 0;
+    const visible = all.filter((e, i) => {
+      const start = acc;
+      acc += estimates[i];
+      return acc > startLine && start < endLine;
+    });
+    return (
+      <Box flexDirection="column" width={width}>
+        {visible.map((entry) => (
+          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
+        ))}
+      </Box>
+    );
+  }
+
+  // Inline: completed entries go to <Static> scrollback; the live region is
+  // height-budgeted (no indicator line — it was the line Ink kept repainting
+  // into scrollback once it scrolled off the top of the live region).
   let used = 0;
   let firstKept = active.length;
   for (let i = active.length - 1; i >= 0; i--) {
@@ -318,8 +395,6 @@ export function Transcript({
     firstKept = i;
   }
   const visibleActive = active.slice(firstKept);
-  const dropped = firstKept;
-  const theme = useTheme();
 
   return (
     <Box flexDirection="column" width={width}>
@@ -329,11 +404,6 @@ export function Transcript({
         )}
       </Static>
       <Box flexDirection="column">
-        {dropped > 0 && (
-          <Text color={theme.colors.muted}>
-            ⋮ {dropped} earlier {dropped === 1 ? "entry" : "entries"} in this turn
-          </Text>
-        )}
         {visibleActive.map((entry) => (
           <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
         ))}

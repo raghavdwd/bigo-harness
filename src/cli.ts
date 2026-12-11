@@ -67,8 +67,8 @@ Options:
   -c, --continue      resume the most recent session for this project
   --tui               force the Ink TUI (interactive mode)
   --no-tui            use the plain readline REPL instead of the TUI
-  --alt-screen        render TUI in the alternate screen (clean exit, no scrollback while running)
-                      by default the TUI renders inline so you can scroll the chat; screen clears on exit
+  --inline            render TUI inline (terminal scrollback; screen clears on exit)
+  --alt-screen        force alternate-screen rendering (default; PgUp/PgDn scrolls the chat)
   --no-subagents      disable the delegate tool (no subagents)
   --no-suggestions    disable ghost follow-up suggestions in the input box
   -h, --help          show this help
@@ -397,8 +397,8 @@ async function main(): Promise<void> {
     const useAltScreen =
       !args.inline &&
       (args.altScreen ||
-        (env.altScreen !== undefined &&
-          ["1", "true", "yes"].includes(env.altScreen.toLowerCase())));
+        env.altScreen === undefined ||
+        ["1", "true", "yes"].includes(env.altScreen.toLowerCase()));
     const app = render(
       createElement(App, {
         getProvider,
@@ -416,6 +416,7 @@ async function main(): Promise<void> {
         suggestionsEnabled:
           !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
         initialPermissionMode: currentPermissionMode,
+        alternateScreen: useAltScreen,
         maxSteps: args.maxSteps,
         maxCostUsd: args.maxCostUsd,
         resumed: startupHistory.length > 0,
