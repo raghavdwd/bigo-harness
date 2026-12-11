@@ -69,6 +69,7 @@ BIGO_PROVIDER=ollama bigo        # local models, no key
 Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project directory). 
 
 - **`/new`** starts a fresh session at any time (new session file, empty transcript/context, token + cost totals reset; the previous session is kept and resumable). **`/clear`** only clears the current session's context for the next task, staying in the same session file.
+- **File checkpoints + `/rewind` / `/undo`** — before the first mutating tool (`write_file`/`edit_file`/`bash`) of each turn, bigo shadow-copies the target files (bash: a bounded whole-tree snapshot) into `~/.bigo/sessions/<session>/checkpoints/`. `/rewind` lists them; `/rewind <n>` restores files and truncates context to before turn *n* (and everything after it); `/undo` rewinds the latest turn. Subagent writes are captured into the parent turn's checkpoint. Caps: 200 files / 20 MB per turn, 2 MB per file — oversized trees are skipped rather than blocked.
 - **`/sessions`** (TUI) opens a searchable dropdown of older sessions — time, project, message count and last-message preview; ↑/↓ + Enter replays that session’s transcript and continues it with full history context. In the readline REPL, `/sessions` lists them and `/session <id>` resumes one.
 - **`bigo -c`** resumes the most recent session *for the current project* (interactive or one-shot: `bigo -c "keep going"`). `--resume` keeps its original meaning: most recent session overall.
 
@@ -240,7 +241,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --no-subagents                disable the delegate tool
 ```
 
-REPL commands: `/help`, `/model [id]`, `/tools`, `/session`, `/clear`, `/exit`.
+REPL commands: `/help`, `/model [id]`, `/tools`, `/session`, `/rewind [<n>]`, `/undo`, `/clear`, `/exit`.
 System prompt includes the cwd, a shallow file tree, and `AGENTS.md`/`README.md` when present.
 
 ## Project structure

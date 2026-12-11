@@ -17,6 +17,7 @@ import {
   DENIED_ARGS_PREVIEW_CHARS,
 } from "../config/constants.js";
 import { DEFAULT_PERMISSION_MODE, type PermissionMode } from "../permissions.js";
+import { CheckpointStore, type CheckpointMeta } from "../checkpoint.js";
 import type { SubagentEvent, SubagentManager } from "../subagents/manager.js";
 import { getTool, getToolDefinitions } from "../tools/registry.js";
 import { ZodError } from "zod";
@@ -117,6 +118,10 @@ export interface RunAgentOptions {
   onSubagentEvent?: (event: SubagentEvent) => void;
   /** Absolute paths read/written this session (enforces read-before-edit). */
   readFiles?: Set<string>;
+  /** File checkpoint store (defaults to the session's store; subagents share the parent's). */
+  checkpoints?: CheckpointStore;
+  /** Parent-supplied capture callback (subagents only; depth >= 1). */
+  captureForCheckpoint?: (toolName: string, validated: unknown, cwd: string) => void;
   onText?: (delta: string) => void;
   onImageWarning?: (message: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
@@ -169,6 +174,48 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const callTracker: CallTracker = { lastKey: null, count: 0 };
   let previousImageWarning = "";
   let stepLimit = maxSteps;
+
+  // One file checkpoint per user turn: the meta is minted up front but only
+  // persisted on the first mutation, so a read-only or denied turn leaves no
+  // snapshot behind. Subagents capture into the same turn checkpoint via the
+  // parent's callback, so /rewind undoes their writes too.
+  const checkpointStore =
+    opts.checkpoints ?? (session ? new CheckpointStore(session.id, session.sessionsDir) : undefined);
+  let turnCheckpoint: CheckpointMeta | null = null;
+  if (checkpointStore && (opts.agentDepth ?? 0) === 0) {
+    turnCheckpoint = checkpointStore.newTurn(opts.task, "", history.length);
+  }
+  const ownCapture = (toolName: string, validated: unknown, cwd: string): void => {
+    if (!turnCheckpoint || !checkpointStore) return;
+    try {
+      const spec = getTool(toolName, {
+        allowedTools: opts.allowedTools,
+        agentDepth: opts.agentDepth ?? 0,
+      });
+      if (!spec?.checkpointPaths) return;
+      if (!turnCheckpoint.tool) turnCheckpoint.tool = toolName;
+      const rels = spec.checkpointPaths(validated as never, { cwd } as never);
+      if (toolName === "bash") {
+        if (checkpointStore.captureTree(turnCheckpoint, cwd)) {
+          turnCheckpoint.bashCommand = (validated as { command?: string }).command;
+        }
+      } else {
+        for (const rel of rels) checkpointStore.captureFile(turnCheckpoint, cwd, rel);
+      }
+      checkpointStore.save(turnCheckpoint);
+    } catch {
+      // best-effort: never let checkpointing break the tool call
+    }
+  };
+  // Depth-0 runs capture via ownCapture; subagents (depth >= 1) delegate to
+  // the parent-supplied callback so their writes join the parent's turn.
+  const captureForCheckpoint = (toolName: string, validated: unknown, toolCtx: { cwd: string }): void => {
+    if ((opts.agentDepth ?? 0) >= 1) {
+      opts.captureForCheckpoint?.(toolName, validated, toolCtx.cwd);
+      return;
+    }
+    ownCapture(toolName, validated, toolCtx.cwd);
+  };
 
   for (let step = 1; step <= stepLimit; step++) {
     if (opts.signal?.aborted) {
@@ -280,12 +327,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           j++;
         }
         const results = await Promise.all(
-          group.map((c) => executeToolCall(c.function.arguments, c.function.name, opts, callTracker)),
+          group.map((c) => executeToolCall(c.function.arguments, c.function.name, opts, callTracker, captureForCheckpoint)),
         );
         results.forEach((r, k) => pushResult(group[k], r.content));
         callIndex = j;
       } else {
-        const r = await executeToolCall(call.function.arguments, call.function.name, opts, callTracker);
+        const r = await executeToolCall(call.function.arguments, call.function.name, opts, callTracker, captureForCheckpoint);
         pushResult(call, r.content);
         callIndex++;
       }
@@ -326,7 +373,8 @@ async function executeToolCall(
   rawArgs: string,
   name: string,
   opts: RunAgentOptions,
-  tracker?: CallTracker,
+  tracker: CallTracker | undefined,
+  captureForCheckpoint?: (toolName: string, validated: unknown, toolCtx: { cwd: string }) => void,
 ): Promise<{ content: string; isError: boolean }> {
   const done = (content: string, isError: boolean) => {
     opts.onToolResult?.(name, content, isError);
@@ -394,12 +442,16 @@ async function executeToolCall(
   }
 
   const scratchDir = opts.scratchDir ?? opts.session?.scratchDir;
+  const checkpoints =
+    opts.checkpoints ??
+    (opts.session ? new CheckpointStore(opts.session.id, opts.session.sessionsDir) : undefined);
   const toolCtx: ToolContext = {
     cwd: opts.cwd,
     signal: opts.signal,
     askQuestion: opts.askQuestion,
     scratchDir,
     readFiles: opts.readFiles,
+    checkpoints,
     subagents:
       opts.subagentManager && (opts.agentDepth ?? 0) === 0
         ? {
@@ -414,6 +466,10 @@ async function executeToolCall(
               permissionMode: opts.permissionMode ?? DEFAULT_PERMISSION_MODE,
               memorySnapshot: opts.memorySnapshot,
               scratchDir,
+              checkpoints,
+              captureForCheckpoint: captureForCheckpoint
+                ? (toolName, validated, cwd) => captureForCheckpoint(toolName, validated, { cwd })
+                : undefined,
               signal: opts.signal,
               onSubagentEvent: opts.onSubagentEvent,
             },
@@ -431,6 +487,9 @@ async function executeToolCall(
   if (tool.requiresPermission && !(await opts.permission({ toolName: name, args, preview }))) {
     return done(`Permission denied for ${name} with args ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}.`, true);
   }
+
+  // Shadow-copy mutation targets into the turn checkpoint before executing.
+  captureForCheckpoint?.(name, validated, toolCtx);
 
   try {
     const output = await tool.execute(validated, toolCtx);

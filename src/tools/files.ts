@@ -161,6 +161,7 @@ export const writeFile: ToolSpec = {
   },
   schema: writeSchema,
   requiresPermission: true,
+  checkpointPaths: (raw) => [writeSchema.parse(raw).path],
   preview(raw, ctx: ToolContext) {
     const args = writeSchema.parse(raw);
     const target = resolveWithin(ctx.cwd, args.path);
@@ -196,6 +197,7 @@ export const editFile: ToolSpec = {
   },
   schema: editSchema,
   requiresPermission: true,
+  checkpointPaths: (raw) => [editSchema.parse(raw).path],
   preview(raw, ctx: ToolContext) {
     const args = editSchema.parse(raw);
     const target = resolveWithin(ctx.cwd, args.path);

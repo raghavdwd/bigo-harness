@@ -8,6 +8,8 @@ import { saveCredential } from "../config/credentials.js";
 import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
 import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
+import { CheckpointStore } from "../checkpoint.js";
+import { formatCheckpointList, rewindTo } from "../rewind.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
   loadBashAllowlist,
@@ -85,7 +87,7 @@ Keyboard shortcuts
   Ctrl+D · Exit an empty prompt
 
 Commands
-  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /clear · /exit
+  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /rewind <n> · /undo · /clear · /exit
   Model and settings        /providers · /provider · /model · /permissions · /theme
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
@@ -587,6 +589,44 @@ export function App(props: AppProps) {
               type: "system",
               text: `Scratchpad ${activeSession.scratchDir}\n${formatScratchList(entries)}`,
             });
+          }
+          return;
+        }
+        case "/rewind":
+        case "/undo": {
+          const store = new CheckpointStore(activeSession.id, activeSession.sessionsDir);
+          const metas = store.list();
+          const doRewind = (seq: number) => {
+            const meta = metas.find((m) => m.turnSeq === seq);
+            if (!meta) {
+              dispatch({ type: "system", text: `No checkpoint #${seq} (try /rewind to list).` });
+              return;
+            }
+            const outcome = rewindTo(store, activeSession, props.cwd, meta);
+            if (!outcome) return;
+            setScrollTopLine(null);
+            const replay = entriesFromMessages(activeSession.loadMessages(), 2);
+            dispatch({
+              type: "load_transcript",
+              entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
+              nextId: replay.length + 2,
+              usage: activeSession.loadUsage(),
+            });
+            dispatch({
+              type: "system",
+              text: `Rewound to checkpoint #${meta.turnSeq} ("${meta.promptPreview}") — restored ${outcome.restoredFiles.length} file(s)${outcome.restoredFiles.length ? `: ${outcome.restoredFiles.join(", ")}` : ""}; context truncated to ${outcome.truncatedTo} message(s).`,
+            });
+          };
+          if (cmd === "/undo") {
+            const latest = metas[metas.length - 1];
+            if (!latest) dispatch({ type: "system", text: "Nothing to undo — no checkpoints in this session." });
+            else doRewind(latest.turnSeq);
+          } else if (!arg) {
+            dispatch({ type: "system", text: formatCheckpointList(metas) });
+          } else {
+            const seq = Number(arg);
+            if (!Number.isInteger(seq) || seq < 1) dispatch({ type: "system", text: "Usage: /rewind — list checkpoints; /rewind <n> — restore checkpoint #n." });
+            else doRewind(seq);
           }
           return;
         }

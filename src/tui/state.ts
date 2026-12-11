@@ -508,6 +508,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/tools", description: "list tools" },
   { name: "/usage", description: "show token usage and session cost" },
   { name: "/session", description: "show session id and file" },
+  { name: "/rewind", description: "list checkpoints or rewind files+context to one" },
+  { name: "/undo", description: "rewind the most recent checkpoint" },
   { name: "/clear", description: "clear context for next task" },
   { name: "/exit", description: "quit" },
 ];

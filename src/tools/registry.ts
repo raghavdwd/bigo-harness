@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
 import type { AskQuestionFn, ToolDefinition } from "../agent/types.js";
+import type { CheckpointStore } from "../checkpoint.js";
 import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
 import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
@@ -18,6 +19,8 @@ export interface ToolContext {
   scratchDir?: string;
   /** Absolute paths read/written this session; enforces read-before-edit when present. */
   readFiles?: Set<string>;
+  /** File checkpoint store; the loop captures mutation targets before execute(). */
+  checkpoints?: CheckpointStore;
   /** Present in the main agent (depth 0): lets `delegate` spawn children. */
   subagents?: { manager: SubagentManager; parent: SpawnContext };
 }
@@ -30,6 +33,12 @@ export interface ToolSpec {
   requiresPermission: boolean;
   /** Safe to run concurrently with other parallel-safe calls in the same turn. */
   parallelSafe?: boolean;
+  /**
+   * When set, the loop captures these project-relative paths into the turn's
+   * file checkpoint before permission is asked, so a later /rewind can undo
+   * this mutation (and everything after it in the turn).
+   */
+  checkpointPaths?: (validatedArgs: never, ctx: ToolContext) => string[];
   execute: (rawArgs: unknown, ctx: ToolContext) => Promise<string>;
   /** Optional human-readable preview (diff/command) shown at the permission prompt. Receives validated args. */
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;

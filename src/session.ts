@@ -58,6 +58,8 @@ function parseSessionFile(file: string): { cwd?: string; messageCount: number; p
         } else if (ev.type === "clear") {
           messageCount = 0;
           preview = "";
+        } else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
+          messageCount = Math.max(0, Math.min(messageCount, ev.toMessageCount));
         }
       } catch {
         // skip corrupt lines
@@ -114,6 +116,8 @@ export function findLatestSessionForProject(
 export class SessionStore {
   readonly id: string;
   readonly file: string;
+  /** Absolute sessions directory (`<home>/sessions`), parent of this file. */
+  readonly sessionsDir: string;
   /** Per-session scratchpad directory (`<sessions>/<id>/scratch`), created lazily. */
   readonly scratchDir: string;
   private readonly imageDir: string;
@@ -121,6 +125,7 @@ export class SessionStore {
   constructor(id: string = newSessionId()) {
     this.id = id;
     const dir = sessionsDir();
+    this.sessionsDir = dir;
     this.file = path.join(dir, `${id}.jsonl`);
     this.scratchDir = path.join(dir, id, "scratch");
     const sessionKey = createHash("sha256").update(path.relative(dir, this.file)).digest("hex");
@@ -241,6 +246,32 @@ export class SessionStore {
     return this.readMessages(true);
   }
 
+  /** Truncate context to `toMessageCount` messages (append-only rewind event). */
+  truncateContext(toMessageCount: number): void {
+    this.append({ type: "rewind", toMessageCount: Math.max(0, Math.floor(toMessageCount)) });
+  }
+
+  /** Drop the rewind event just appended (companion to truncateContext callers). */
+  undoTruncate(): void {
+    try {
+      const lines = fs.readFileSync(this.file, "utf8").split("\n").filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          const ev = JSON.parse(lines[i]);
+          if (ev.type === "rewind") {
+            lines.splice(i, 1);
+            fs.writeFileSync(this.file, lines.join("\n") + "\n");
+            return;
+          }
+        } catch {
+          // keep scanning
+        }
+      }
+    } catch {
+      // best-effort
+    }
+  }
+
   appendUsage(usage: Usage): void {
     this.append({ type: "usage", usage });
   }
@@ -283,7 +314,9 @@ export class SessionStore {
       try {
         const ev = JSON.parse(line);
         if (ev.type === "clear") messages.length = 0;
-        else if (ev.type === "message") {
+        else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
+          messages.length = Math.min(messages.length, Math.max(0, ev.toMessageCount));
+        } else if (ev.type === "message") {
           const message = ev.message as Message;
           messages.push(forContext ? limitToolResultForContext(message) : message);
         } else if (forContext && ev.type === "context_checkpoint" && Array.isArray(ev.updates)) {

@@ -35,6 +35,8 @@ import {
   pickDefaultProviderId,
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
+import { CheckpointStore } from "./checkpoint.js";
+import { formatCheckpointList, rewindTo } from "./rewind.js";
 import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
 import { SubagentManager } from "./subagents/manager.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
@@ -104,7 +106,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /rewind [<n>] /undo /clear /exit`;
 
 interface Args {
   task?: string;
@@ -1002,6 +1004,37 @@ async function main(): Promise<void> {
         } else {
           console.log(`Scratchpad ${session.scratchDir}`);
           console.log(formatScratchList(listScratch(session.scratchDir)));
+        }
+        continue;
+      }
+      if (line === "/rewind" || line.startsWith("/rewind ") || line === "/undo") {
+        const store = new CheckpointStore(session.id, session.sessionsDir);
+        const metas = store.list();
+        const doRewind = (seq: number): void => {
+          const meta = metas.find((m) => m.turnSeq === seq);
+          if (!meta) {
+            console.log(`no checkpoint #${seq} (try /rewind to list)`);
+            return;
+          }
+          const outcome = rewindTo(store, session, cwd, meta);
+          if (!outcome) return;
+          sessionReadFiles.clear();
+          console.log(
+            `rewound to checkpoint #${meta.turnSeq} ("${meta.promptPreview}") — restored ${outcome.restoredFiles.length} file(s)${outcome.restoredFiles.length ? `: ${outcome.restoredFiles.join(", ")}` : ""}; context truncated to ${outcome.truncatedTo} message(s)`,
+          );
+        };
+        if (line === "/undo") {
+          const latest = metas[metas.length - 1];
+          if (!latest) console.log("nothing to undo — no checkpoints in this session");
+          else doRewind(latest.turnSeq);
+        } else {
+          const arg = line.split(/\s+/)[1];
+          if (!arg) console.log(formatCheckpointList(metas));
+          else {
+            const seq = Number(arg);
+            if (!Number.isInteger(seq) || seq < 1) console.log("usage: /rewind — list checkpoints; /rewind <n> — restore checkpoint #n");
+            else doRewind(seq);
+          }
         }
         continue;
       }
