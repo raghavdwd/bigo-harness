@@ -11,6 +11,16 @@ import {
   type SlashCommand,
 } from "./state.js";
 
+/** Simulated caret: inverse-video block, visible even on spaces/end-of-input. */
+export function CursorGlyph({ char }: { char: string }) {
+  const theme = useTheme();
+  return (
+    <Text inverse color={theme.colors.accent} bold>
+      {char}
+    </Text>
+  );
+}
+
 export function InputBox({
   disabled,
   placeholder,
@@ -235,18 +245,18 @@ export function InputBox({
           {value ? (
             <>
               {before}
-              <Text color={col.accent} bold>{cursorChar}</Text>
+              <CursorGlyph char={cursorChar === " " ? "\u00A0" : cursorChar} />
               {after}
             </>
           ) : suggestionVisible ? (
             <>
-              <Text color={col.accent}>▌</Text>{" "}
+              <CursorGlyph char={"\u00A0"} />{" "}
               <Text color={col.muted} italic>{suggestionText}</Text>{" "}
               <Text color={col.muted}>(tab to accept)</Text>
             </>
           ) : (
             <>
-              <Text color={col.accent}>▌</Text> <Text color={col.muted}>{placeholder}</Text>
+              <CursorGlyph char={"\u00A0"} /> <Text color={col.muted}>{placeholder}</Text>
             </>
           )}
         </Text>

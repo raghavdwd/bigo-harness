@@ -7,7 +7,7 @@ import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
 import { EntryView, estimateEntryLines, Transcript } from "../src/tui/Transcript.js";
-import { InputBox } from "../src/tui/InputBox.js";
+import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
   addToHistory,
@@ -263,6 +263,20 @@ describe("startup logo", () => {
     );
     expect(narrow).toContain("◆ BIGO");
     expect(narrow).not.toContain("██");
+  });
+});
+
+describe("input caret", () => {
+  it("renders the caret inverse-video so it is visible on spaces/end-of-input", async () => {
+    const chalk = (await import("chalk")).default as unknown as { level: number };
+    const prevLevel = chalk.level;
+    chalk.level = 3;
+    try {
+      const out = renderToString(createElement(CursorGlyph, { char: " " }), { columns: 20 });
+      expect(out).toContain("\x1b[7m"); // inverse video => accent-colored block caret
+    } finally {
+      chalk.level = prevLevel;
+    }
   });
 });
 
