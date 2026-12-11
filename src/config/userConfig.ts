@@ -7,6 +7,7 @@ export interface SavedSelection {
   model?: string;
   instructions?: string;
   theme?: string;
+  permissionMode?: string;
 }
 
 export function userConfigFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -22,6 +23,7 @@ export function loadSelection(env: NodeJS.ProcessEnv = process.env): SavedSelect
       ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
       ...(typeof parsed.instructions === "string" ? { instructions: parsed.instructions } : {}),
       ...(typeof parsed.theme === "string" ? { theme: parsed.theme } : {}),
+      ...(typeof parsed.permissionMode === "string" ? { permissionMode: parsed.permissionMode } : {}),
     };
   } catch {
     return {};

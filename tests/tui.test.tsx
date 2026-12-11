@@ -73,7 +73,7 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model"]);
     expect(filterSlashCommands("/model x")).toEqual([]);
     expect(filterSlashCommands("hello")).toEqual([]);
-    expect(filterSlashCommands("/")).toHaveLength(11);
+    expect(filterSlashCommands("/")).toHaveLength(12);
   });
 
   it("navigates history and restores the draft", () => {
@@ -233,7 +233,7 @@ describe("component smoke renders", () => {
         tick: 0,
         model: "openrouter/free",
         usage: { promptTokens: 4900, completionTokens: 300, costUsd: 0.0012 },
-        autoAllow: false,
+        permissionMode: "ask",
         width: 100,
       }),
     );

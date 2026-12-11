@@ -66,6 +66,23 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 - **`/sessions`** (TUI) opens a searchable dropdown of older sessions — time, project, message count and last-message preview; ↑/↓ + Enter replays that session’s transcript and continues it with full history context. In the readline REPL, `/sessions` lists them and `/session <id>` resumes one.
 - **`bigo -c`** resumes the most recent session *for the current project* (interactive or one-shot: `bigo -c "keep going"`). `--resume` keeps its original meaning: most recent session overall.
 
+## Permission modes
+
+| Mode | Writes/edits | Shell (`bash`) | Persisted? |
+|---|---|---|---|
+| `ask` (default) | prompt (diff preview) | prompt (command preview) | yes |
+| `accept-edits` | auto-approved | prompt | yes |
+| `yolo` | auto-approved | auto-approved | **never** — session only, resets on restart |
+| `plan` | denied | denied | yes |
+
+- **TUI:** `/permissions` opens a mode picker; `/permissions yolo` switches directly. The status bar shows the active mode (`⚠ yolo` in warning color).
+- **REPL:** `/permissions` lists modes, `/permissions <mode>` switches.
+- **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny.
+- **CLI/env:** `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), `BIGO_PERMISSION_MODE`. Precedence: flags > env > saved preference — except yolo, which is never read back from saved config.
+- Read-only tools (`read_file`, `grep`, `list_files`, `web_search`) are allowed in every mode, including `plan`.
+
+Planned extensions: persistent per-command bash allowlists (`npm test` always allowed), per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
+
 ## Instructions (`AGENTS.md` + custom)
 
 The system prompt is assembled from instruction files, broadest first (later layers take precedence):
@@ -140,7 +157,9 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --provider <id>               openrouter|openai|groq|together|deepseek|mistral|ollama|lmstudio|custom
   --instructions <text>         extra custom instructions for this session
   --init                        generate AGENTS.md for the current project, then exit
-  --yes                         auto-allow write/bash tools
+  --yes                         auto-allow write/bash tools (same as --yolo)
+  --yolo                        bypass all permission prompts (session only)
+  --permission-mode <mode>      ask | accept-edits | yolo | plan
   --max-steps <n>               step cap per task (default 25)
   --max-cost <usd>              stop when estimated spend exceeds budget
   --fallback-model <id>         fallback if the primary model fails

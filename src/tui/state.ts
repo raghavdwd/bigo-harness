@@ -322,6 +322,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/help", description: "show help" },
   { name: "/init", description: "generate AGENTS.md for this project" },
   { name: "/theme", description: "list or switch UI theme" },
+  { name: "/permissions", description: "permission mode (ask/accept-edits/yolo/plan)" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },

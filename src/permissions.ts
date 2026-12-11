@@ -4,12 +4,78 @@ import { getTool } from "./tools/registry.js";
 import { truncate } from "./util.js";
 import type { PermissionFn } from "./agent/types.js";
 
+export type PermissionMode = "ask" | "accept-edits" | "yolo" | "plan";
+
+export interface PermissionModeInfo {
+  id: PermissionMode;
+  label: string;
+  description: string;
+}
+
+export const PERMISSION_MODES: PermissionModeInfo[] = [
+  { id: "ask", label: "Ask", description: "Prompt before writes and shell commands" },
+  { id: "accept-edits", label: "Accept edits", description: "Auto-approve file writes/edits; shell still prompts" },
+  { id: "yolo", label: "YOLO (bypass)", description: "Run everything without prompts — session only, never persisted" },
+  { id: "plan", label: "Plan (read-only)", description: "Deny writes and shell commands; exploration only" },
+];
+
+export function parsePermissionMode(input: string): PermissionMode | undefined {
+  const q = input.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  switch (q) {
+    case "ask":
+    case "default":
+      return "ask";
+    case "accept-edits":
+    case "accept":
+    case "edits":
+      return "accept-edits";
+    case "yolo":
+    case "bypass":
+    case "auto":
+      return "yolo";
+    case "plan":
+    case "readonly":
+    case "read-only":
+      return "plan";
+    default:
+      return undefined;
+  }
+}
+
+/** Session-allow category for "always this session": all edits, or one exact bash command. */
+export function permissionCategory(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === "write_file" || toolName === "edit_file") return "edits";
+  if (toolName === "bash") {
+    const cmd = typeof args.command === "string" ? args.command.trim() : "";
+    return cmd ? `bash:${cmd}` : "bash";
+  }
+  return toolName;
+}
+
+export type PermissionDecision = "allow" | "deny" | "prompt";
+
+export function decidePermission(
+  mode: PermissionMode,
+  toolName: string,
+  args: Record<string, unknown>,
+  sessionAllow: ReadonlySet<string>,
+): PermissionDecision {
+  const tool = getTool(toolName);
+  if (!tool?.requiresPermission) return "allow";
+  if (mode === "plan") return "deny";
+  if (mode === "yolo") return "allow";
+  if (sessionAllow.has(permissionCategory(toolName, args))) return "allow";
+  if (mode === "accept-edits" && permissionCategory(toolName, args) === "edits") return "allow";
+  return "prompt";
+}
+
 /**
- * Permission policy: read-only tools are always allowed; write/bash tools
- * prompt (showing a diff/command preview) unless `autoAllow` (--yes) is set.
- * Denied calls become tool errors the model can react to.
+ * Readline permission policy driven by the current mode (read via `getMode`,
+ * so `/permissions` can switch it mid-session). The `a` answer allowlists the
+ * call's category for the rest of the session.
  */
-export function createPermissionFn(autoAllow: boolean): PermissionFn {
+export function createPermissionFn(getMode: () => PermissionMode): PermissionFn {
+  const sessionAllow = new Set<string>();
   return async ({ toolName, args, preview }) => {
     const tool = getTool(toolName);
     if (!tool?.requiresPermission) return true;
@@ -17,7 +83,12 @@ export function createPermissionFn(autoAllow: boolean): PermissionFn {
     if (preview) {
       process.stderr.write(`\n${truncate(preview, PERMISSION_PREVIEW_CHARS)}\n`);
     }
-    if (autoAllow) return true;
+    const decision = decidePermission(getMode(), toolName, args, sessionAllow);
+    if (decision === "allow") return true;
+    if (decision === "deny") {
+      process.stderr.write(`Denied by plan (read-only) mode: ${toolName}\n`);
+      return false;
+    }
 
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
     const label = preview ? toolName : `${toolName} ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}`;
@@ -29,10 +100,15 @@ export function createPermissionFn(autoAllow: boolean): PermissionFn {
           resolve(v);
         }
       };
-      rl.question(`\nAllow ${label}? [y/N] `, done);
+      rl.question(`\nAllow ${label}? [y/a/N] `, done);
       rl.on("close", () => done("n")); // EOF on stdin = deny, never hang
     });
     rl.close();
-    return /^y(es)?$/i.test(answer.trim());
+    const trimmed = answer.trim().toLowerCase();
+    if (trimmed === "a" || trimmed === "always") {
+      sessionAllow.add(permissionCategory(toolName, args));
+      return true;
+    }
+    return /^y(es)?$/.test(trimmed);
   };
 }

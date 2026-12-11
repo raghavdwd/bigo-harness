@@ -14,6 +14,7 @@ export const ENV_KEYS = {
   harnessHome: "BIGO_HOME",
   instructions: "BIGO_INSTRUCTIONS",
   theme: "BIGO_THEME",
+  permissionMode: "BIGO_PERMISSION_MODE",
   home: "HOME",
   noColor: "NO_COLOR",
   legacy: {
@@ -25,6 +26,7 @@ export const ENV_KEYS = {
     harnessHome: "AI_HARNESS_HOME",
     instructions: "AI_HARNESS_INSTRUCTIONS",
     theme: "AI_HARNESS_THEME",
+    permissionMode: "AI_HARNESS_PERMISSION_MODE",
   },
 } as const;
 
@@ -65,6 +67,7 @@ export interface AppEnv {
   customApiKey?: string;
   instructions?: string;
   theme?: string;
+  permissionMode?: string;
   harnessHome?: string;
   home?: string;
   noColor: boolean;
@@ -83,6 +86,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     customApiKey: pick(env, ENV_KEYS.customApiKey, legacy.customApiKey),
     instructions: pick(env, ENV_KEYS.instructions, legacy.instructions),
     theme: pick(env, ENV_KEYS.theme, legacy.theme),
+    permissionMode: pick(env, ENV_KEYS.permissionMode, legacy.permissionMode),
     harnessHome: pick(env, ENV_KEYS.harnessHome, legacy.harnessHome),
     home: env[ENV_KEYS.home] || undefined,
     noColor: env[ENV_KEYS.noColor] !== undefined,

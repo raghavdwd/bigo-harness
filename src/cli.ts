@@ -17,7 +17,12 @@ import { readEnv } from "./config/env.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
 import { buildSystemPrompt, joinInstructions } from "./prompt.js";
-import { createPermissionFn } from "./permissions.js";
+import {
+  createPermissionFn,
+  parsePermissionMode,
+  PERMISSION_MODES,
+  type PermissionMode,
+} from "./permissions.js";
 import {
   createProvider,
   getEffectiveApiKey,
@@ -44,7 +49,9 @@ Options:
   --instructions <text>  extra custom instructions for this session
   --init              generate AGENTS.md for the current project, then exit
   --theme <name>      UI theme (built-in or ~/.bigo/themes/*.json / .bigo/themes/*.json)
-  --yes               auto-allow write/bash tools (use carefully)
+  --yes               auto-allow write/bash tools (use carefully; same as --yolo)
+  --yolo              bypass all permission prompts, session only (use carefully)
+  --permission-mode <mode>  ask | accept-edits | yolo | plan
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
   --fallback-model <id>  model to fall back to if the primary fails ($BIGO_FALLBACK_MODEL)
@@ -60,7 +67,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -69,6 +76,8 @@ interface Args {
   model?: string;
   instructions?: string;
   theme?: string;
+  yolo: boolean;
+  permissionMode?: string;
   init: boolean;
   providerId?: string;
   fallbackModel?: string;
@@ -86,7 +95,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -103,6 +112,8 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--instructions") args.instructions = argv[++i];
     else if (a === "--init") args.init = true;
     else if (a === "--theme") args.theme = argv[++i];
+    else if (a === "--yolo") args.yolo = true;
+    else if (a === "--permission-mode") args.permissionMode = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
     else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
@@ -233,7 +244,22 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   let currentThemeName = initialTheme.name;
-  const permission = createPermissionFn(args.yes);
+
+  const parsedFlagMode = args.permissionMode ? parsePermissionMode(args.permissionMode) : undefined;
+  if (args.permissionMode && !parsedFlagMode) {
+    console.error(
+      `Unknown permission mode: ${args.permissionMode}. Available: ${PERMISSION_MODES.map((m) => m.id).join(", ")}`,
+    );
+    process.exit(2);
+  }
+  const savedParsedMode = saved.permissionMode ? parsePermissionMode(saved.permissionMode) : undefined;
+  let currentPermissionMode: PermissionMode =
+    parsedFlagMode ??
+    (args.yolo || args.yes ? "yolo" : undefined) ??
+    parsePermissionMode(env.permissionMode ?? "") ??
+    (savedParsedMode && savedParsedMode !== "yolo" ? savedParsedMode : undefined) ??
+    "ask";
+  const permission = createPermissionFn(() => currentPermissionMode);
   let initialSessionId = args.sessionId;
   let resumedExisting = false;
   if (!initialSessionId && args.continue) {
@@ -318,7 +344,7 @@ async function main(): Promise<void> {
         session,
         initialEntries: entriesFromMessages(startupHistory),
         initialModel: model,
-        autoAllow: args.yes,
+        initialPermissionMode: currentPermissionMode,
         maxSteps: args.maxSteps,
         maxCostUsd: args.maxCostUsd,
         resumed: startupHistory.length > 0,
@@ -405,6 +431,28 @@ async function main(): Promise<void> {
             currentThemeName = found.name;
             saveSelection({ theme: found.name });
             console.log(`theme set to ${found.label} (${found.name})`);
+          }
+        }
+        continue;
+      }
+      if (line.startsWith("/permissions")) {
+        const arg = line.slice("/permissions".length).trim();
+        if (!arg) {
+          for (const m of PERMISSION_MODES) {
+            console.log(`  ${m.id === currentPermissionMode ? "✓" : " "} ${m.id} — ${m.label}: ${m.description}`);
+          }
+        } else {
+          const parsed = parsePermissionMode(arg);
+          if (!parsed) {
+            console.log(`unknown permission mode: ${arg}. Available: ${PERMISSION_MODES.map((m) => m.id).join(", ")}`);
+          } else {
+            currentPermissionMode = parsed;
+            if (parsed !== "yolo") saveSelection({ permissionMode: parsed });
+            console.log(
+              parsed === "yolo"
+                ? "⚠ YOLO permission mode: everything runs without prompts (session only — not saved)."
+                : `permission mode set to ${parsed}`,
+            );
           }
         }
         continue;

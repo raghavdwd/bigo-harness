@@ -1,4 +1,5 @@
 import { Box, Text } from "ink";
+import type { PermissionMode } from "../permissions.js";
 import { formatCost, formatTokens, type UsageTotals } from "./state.js";
 import { useTheme } from "./theme.js";
 
@@ -17,7 +18,7 @@ export function StatusBar({
   model,
   providerId,
   usage,
-  autoAllow,
+  permissionMode,
   keyMissing,
   showFullResults,
   width,
@@ -28,7 +29,7 @@ export function StatusBar({
   model: string;
   providerId?: string;
   usage: UsageTotals;
-  autoAllow: boolean;
+  permissionMode: PermissionMode;
   keyMissing?: boolean;
   showFullResults?: boolean;
   width: number;
@@ -72,7 +73,20 @@ export function StatusBar({
         <Text color={c.muted}> · {formatTokens(tokens)} tok · </Text>
         <Text color={costColor}>{formatCost(usage.costUsd)}</Text>
         <Text color={c.muted}> · </Text>
-        <Text color={autoAllow ? c.warning : c.muted}>{autoAllow ? "--yes" : "ask"}</Text>
+        <Text
+          color={
+            permissionMode === "yolo"
+              ? c.warning
+              : permissionMode === "accept-edits"
+                ? c.info
+                : permissionMode === "plan"
+                  ? c.success
+                  : c.muted
+          }
+          bold={permissionMode === "yolo"}
+        >
+          {permissionMode === "yolo" ? "⚠ yolo" : permissionMode}
+        </Text>
         {keyMissing && (
           <>
             <Text color={c.muted}> · </Text>

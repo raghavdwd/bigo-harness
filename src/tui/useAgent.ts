@@ -1,6 +1,11 @@
 import { useCallback, useRef } from "react";
 import { runAgent } from "../agent/loop.js";
 import type { PermissionFn, Provider } from "../agent/types.js";
+import {
+  decidePermission,
+  permissionCategory,
+  type PermissionMode,
+} from "../permissions.js";
 import type { SessionStore } from "../session.js";
 import { summarizeArgs, type TuiAction } from "./state.js";
 
@@ -9,7 +14,7 @@ export interface AgentRunnerOptions {
   cwd: string;
   getSystemPrompt: () => string;
   session: SessionStore;
-  autoAllow: boolean;
+  getPermissionMode: () => PermissionMode;
   maxSteps: number;
   maxCostUsd?: number;
   getModel: () => string;
@@ -19,22 +24,27 @@ export interface AgentRunnerOptions {
 /** Bridges the agent loop's callbacks into TUI reducer actions, incl. keypress permissions. */
 export function useAgentRun(opts: AgentRunnerOptions) {
   const abortRef = useRef<AbortController | null>(null);
-  const resolverRef = useRef<((allow: boolean) => void) | null>(null);
+  const resolverRef = useRef<{
+    resolve: (allow: boolean) => void;
+    toolName: string;
+    args: Record<string, unknown>;
+  } | null>(null);
+  const sessionAllowRef = useRef(new Set<string>());
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
   const abort = useCallback(() => abortRef.current?.abort(), []);
 
-  const resolvePermission = useCallback(
-    (allow: boolean) => {
-      const resolve = resolverRef.current;
-      if (!resolve) return;
-      resolverRef.current = null;
-      optsRef.current.dispatch({ type: "permission_resolved" });
-      resolve(allow);
-    },
-    [],
-  );
+  const resolvePermission = useCallback((allow: boolean, always = false) => {
+    const pending = resolverRef.current;
+    if (!pending) return;
+    resolverRef.current = null;
+    if (allow && always) {
+      sessionAllowRef.current.add(permissionCategory(pending.toolName, pending.args));
+    }
+    optsRef.current.dispatch({ type: "permission_resolved" });
+    pending.resolve(allow);
+  }, []);
 
   const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
@@ -47,10 +57,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     const permission: PermissionFn = ({ toolName, args, preview }) => {
       const argsSummary = summarizeArgs(toolName, args);
       if (preview) o.dispatch({ type: "tool_preview", preview });
-      if (o.autoAllow) return Promise.resolve(true);
+      const decision = decidePermission(o.getPermissionMode(), toolName, args, sessionAllowRef.current);
+      if (decision === "allow") return Promise.resolve(true);
+      if (decision === "deny") return Promise.resolve(false);
       o.dispatch({ type: "permission_pending", toolName, argsSummary, preview });
       return new Promise<boolean>((resolve) => {
-        resolverRef.current = resolve;
+        resolverRef.current = { resolve, toolName, args };
       });
     };
 

@@ -6,6 +6,11 @@ import { saveCredential } from "../config/credentials.js";
 import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
 import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
+import {
+  parsePermissionMode,
+  PERMISSION_MODES,
+  type PermissionMode,
+} from "../permissions.js";
 import { TOOLS } from "../tools/registry.js";
 import { ApiKeyPrompt } from "./ApiKeyPrompt.js";
 import { InputBox } from "./InputBox.js";
@@ -13,6 +18,7 @@ import { ModelPicker } from "./ModelPicker.js";
 import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
 import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
+import { PermissionsPicker } from "./PermissionsPicker.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -31,13 +37,13 @@ export interface AppProps {
   session: SessionStore;
   initialEntries?: Entry[];
   initialModel: string;
-  autoAllow: boolean;
+  initialPermissionMode: PermissionMode;
   maxSteps: number;
   maxCostUsd?: number;
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /init /theme [name] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session /clear /exit
+const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -67,6 +73,10 @@ export function App(props: AppProps) {
   const [providerStatuses, setProviderStatuses] = useState(props.providerStatuses);
   const [apiKeyDef, setApiKeyDef] = useState<ProviderDef | null>(null);
   const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
+  const [permissionsPickerOpen, setPermissionsPickerOpen] = useState(false);
+  const [permissionMode, setPermissionMode] = useState(props.initialPermissionMode);
+  const permissionModeRef = useRef(permissionMode);
+  permissionModeRef.current = permissionMode;
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
@@ -77,10 +87,10 @@ export function App(props: AppProps) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!state.running && !pickerOpen && !themePickerOpen && !sessionPickerOpen) return;
+    if (!state.running && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, pickerOpen, themePickerOpen, sessionPickerOpen]);
+  }, [state.running, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -120,6 +130,21 @@ export function App(props: AppProps) {
     return true;
   };
 
+  const applyPermissionMode = (mode: PermissionMode) => {
+    setPermissionMode(mode);
+    permissionModeRef.current = mode;
+    if (mode !== "yolo") saveSelection({ permissionMode: mode });
+    const text =
+      mode === "yolo"
+        ? "⚠ YOLO permission mode: everything runs without prompts (session only — restart resets it)."
+        : mode === "plan"
+          ? "Plan mode: writes and shell commands will be denied (read-only)."
+          : mode === "accept-edits"
+            ? "Permission mode: accept-edits (writes auto-approved, shell still prompts)."
+            : "Permission mode: ask before writes/shell.";
+    dispatch({ type: "system", text });
+  };
+
   const handleSaveApiKey = (key: string) => {
     if (!apiKeyDef) return;
     const def = apiKeyDef;
@@ -143,7 +168,7 @@ export function App(props: AppProps) {
     cwd: props.cwd,
     getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current),
     session: activeSession,
-    autoAllow: props.autoAllow,
+    getPermissionMode: () => permissionModeRef.current,
     maxSteps: props.maxSteps,
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
@@ -199,6 +224,22 @@ export function App(props: AppProps) {
             dispatch({ type: "system", text: "Custom instructions saved." });
           }
           return;
+        case "/permissions": {
+          if (!arg) {
+            setPermissionsPickerOpen(true);
+          } else {
+            const parsed = parsePermissionMode(arg);
+            if (!parsed) {
+              dispatch({
+                type: "system",
+                text: `Unknown permission mode: ${arg}. Available: ${PERMISSION_MODES.map((m) => m.id).join(", ")}`,
+              });
+            } else {
+              applyPermissionMode(parsed);
+            }
+          }
+          return;
+        }
         case "/init":
           if (hasInitFile(props.cwd)) {
             dispatch({
@@ -265,13 +306,14 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen || themePickerOpen || sessionPickerOpen || apiKeyDef) return; // pickers/prompts own the keyboard while open
+    if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef) return; // pickers/prompts own the keyboard while open
     if (key.ctrl && input === "o") {
       setShowFullResults((v) => !v);
       return;
     }
     if (state.pendingPermission) {
       if (input === "y" || input === "Y") runner.resolvePermission(true);
+      else if (input === "a" || input === "A") runner.resolvePermission(true, true);
       else if (input === "n" || input === "N" || key.escape) runner.resolvePermission(false);
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;
@@ -336,6 +378,17 @@ export function App(props: AppProps) {
           width={width}
         />
       )}
+      {permissionsPickerOpen && (
+        <PermissionsPicker
+          currentMode={permissionMode}
+          onSelect={(mode) => {
+            setPermissionsPickerOpen(false);
+            applyPermissionMode(mode);
+          }}
+          onClose={() => setPermissionsPickerOpen(false)}
+          width={width}
+        />
+      )}
       {apiKeyDef && (
         <ApiKeyPrompt
           def={apiKeyDef}
@@ -358,9 +411,9 @@ export function App(props: AppProps) {
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen || sessionPickerOpen || apiKeyDef !== null}
+        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef !== null}
         placeholder={
-          pickerOpen || themePickerOpen || sessionPickerOpen || apiKeyDef
+          pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef
             ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
@@ -378,7 +431,7 @@ export function App(props: AppProps) {
         model={model}
         providerId={providerId}
         usage={state.usage}
-        autoAllow={props.autoAllow}
+        permissionMode={permissionMode}
         keyMissing={keyMissing}
         showFullResults={showFullResults}
         width={width}
