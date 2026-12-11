@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { ModelInfo } from "../agent/types.js";
-import { ACCENT_COLOR } from "../config/constants.js";
+import { useTheme } from "./theme.js";
 import type { ProviderStatus } from "../providers/registry.js";
 
 export function filterProviders(statuses: ProviderStatus[], query: string): ProviderStatus[] {
@@ -189,74 +189,78 @@ export function ModelPicker({
     }
   });
 
+  const theme = useTheme();
+  const col = theme.colors;
   const panelWidth = Math.max(40, Math.min(width - 2, 92));
   const query = mode === "providers" ? providerQuery : modelQuery;
   const [mStart, mEnd] = windowRange(filteredModels.length, mIdx, PAGE_SIZE);
 
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={ACCENT_COLOR} paddingX={1} width={panelWidth} marginTop={1}>
+    <Box flexDirection="column" borderStyle="round" borderColor={col.accent} backgroundColor={col.toolBg} paddingX={1} width={panelWidth} marginTop={1}>
       <Box justifyContent="space-between">
-        <Text bold color={ACCENT_COLOR}>
+        <Text bold color={col.accent}>
           {mode === "providers" ? "Select provider" : `Model — ${selectedStatus?.def.label ?? ""}`}
         </Text>
-        <Text dimColor>Esc {mode === "models" ? "back" : "close"} · ↑↓ · Enter</Text>
+        <Text color={col.muted}>Esc {mode === "models" ? "back" : "close"} · ↑↓ · Enter</Text>
       </Box>
-      <Text>
-        <Text color={ACCENT_COLOR}>Search: </Text>
+      <Text color={col.text}>
+        <Text color={col.accent}>Search: </Text>
         {query}
-        <Text inverse> </Text>
+        <Text color={col.accent}>▌</Text>
       </Text>
 
       {mode === "providers" ? (
         <Box flexDirection="column">
-          {filteredProviders.length === 0 && <Text dimColor>No providers match “{query}”</Text>}
+          {filteredProviders.length === 0 && <Text color={col.muted}>No providers match “{query}”</Text>}
           {filteredProviders.map((s, i) => (
-            <Text key={s.def.id}>
-              <Text color={ACCENT_COLOR}>{i === pIdx ? "❯ " : "  "}</Text>
-              <Text bold={i === pIdx}>{s.def.label}</Text>{" "}
-              {s.def.id === currentProviderId && <Text color="green">✓ </Text>}
-              <Text dimColor>
-                {s.configured
-                  ? (s.def.envKey ?? "local")
-                  : `set ${s.def.envKey ?? "API key"}`}
+            <Box key={s.def.id} backgroundColor={i === pIdx ? col.selectionBg : undefined} paddingX={1}>
+              <Text color={col.text}>
+                <Text color={col.accent}>{i === pIdx ? "❯ " : "  "}</Text>
+                <Text bold={i === pIdx}>{s.def.label}</Text>{" "}
+                {s.def.id === currentProviderId && <Text color={col.success}>✓ </Text>}
+                <Text color={s.configured ? col.muted : col.warning}>
+                  {s.configured ? (s.def.envKey ?? "local") : `set ${s.def.envKey ?? "API key"}`}
+                </Text>
               </Text>
-            </Text>
+            </Box>
           ))}
         </Box>
       ) : (
         <Box flexDirection="column">
           {modelsState?.status === "loading" && (
             <Text>
-              <Text color={ACCENT_COLOR}>{spinner}</Text> <Text>Loading models…</Text>
+              <Text color={col.accent}>{spinner}</Text> <Text color={col.text}>Loading models…</Text>
             </Text>
           )}
           {modelsState?.status === "error" && (
-            <Text color="yellow">
+            <Text color={col.warning}>
               Could not load models ({modelsState.error})
               {modelsState.list.length ? " — showing built-in list" : ""}
             </Text>
           )}
           {modelsState?.status !== "loading" && filteredModels.length === 0 && (
-            <Text dimColor>No models match “{query}”</Text>
+            <Text color={col.muted}>No models match “{query}”</Text>
           )}
           {filteredModels.slice(mStart, mEnd).map((m, j) => {
             const i = mStart + j;
             const meta = [formatContext(m.contextLength), formatPricing(m)].filter(Boolean).join(" · ");
             return (
-              <Text key={m.id}>
-                <Text color={ACCENT_COLOR}>{i === mIdx ? "❯ " : "  "}</Text>
-                <Text bold={i === mIdx}>{m.id}</Text>{" "}
-                {selectedStatus?.def.id === currentProviderId && m.id === currentModel && (
-                  <Text color="green">✓ </Text>
-                )}
-                <Text dimColor>{meta}</Text>
-              </Text>
+              <Box key={m.id} backgroundColor={i === mIdx ? col.selectionBg : undefined} paddingX={1}>
+                <Text color={col.text}>
+                  <Text color={col.accent}>{i === mIdx ? "❯ " : "  "}</Text>
+                  <Text bold={i === mIdx}>{m.id}</Text>{" "}
+                  {selectedStatus?.def.id === currentProviderId && m.id === currentModel && (
+                    <Text color={col.success}>✓ </Text>
+                  )}
+                  <Text color={col.muted}>{meta}</Text>
+                </Text>
+              </Box>
             );
           })}
         </Box>
       )}
 
-      <Text dimColor>
+      <Text color={col.muted}>
         {mode === "providers"
           ? "↑↓ navigate · Enter choose provider · type to filter"
           : "↑↓ navigate · Enter select model · type to search"}

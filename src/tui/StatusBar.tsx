@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
-import { ACCENT_COLOR } from "../config/constants.js";
 import { formatCost, formatTokens, type UsageTotals } from "./state.js";
+import { useTheme } from "./theme.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -29,25 +29,46 @@ export function StatusBar({
   autoAllow: boolean;
   width: number;
 }) {
+  const theme = useTheme();
+  const c = theme.colors;
   const frame = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const tokens = usage.promptTokens + usage.completionTokens;
+  const costColor =
+    usage.costUsd === undefined ? c.muted : usage.costUsd === 0 ? c.success : c.warning;
   return (
-    <Box justifyContent="space-between" width={width} marginTop={1}>
+    <Box
+      justifyContent="space-between"
+      width={width}
+      marginTop={1}
+      backgroundColor={c.statusBg}
+      paddingX={1}
+    >
       <Text>
         {running ? (
           <>
-            <Text color={ACCENT_COLOR}>{frame}</Text>{" "}
-            <Text>Thinking… {formatElapsed(elapsedMs)}</Text>{" "}
-            <Text dimColor>· Ctrl-C to interrupt</Text>
+            <Text color={c.accent} bold>{frame}</Text>{" "}
+            <Text color={c.text}>Thinking… {formatElapsed(elapsedMs)}</Text>{" "}
+            <Text color={c.muted}>· Ctrl-C to interrupt</Text>
           </>
         ) : (
-          <Text dimColor>ready</Text>
+          <>
+            <Text color={c.success}>● </Text>
+            <Text color={c.muted}>ready</Text>
+          </>
         )}
       </Text>
-      <Text dimColor>
-        {providerId ? `${providerId} · ` : ""}
-        {model} · {formatTokens(tokens)} tok · {formatCost(usage.costUsd)} ·{" "}
-        {autoAllow ? "--yes" : "ask"}
+      <Text>
+        {providerId && (
+          <>
+            <Text color={c.accent} bold>{providerId}</Text>
+            <Text color={c.muted}> · </Text>
+          </>
+        )}
+        <Text color={c.text}>{model}</Text>
+        <Text color={c.muted}> · {formatTokens(tokens)} tok · </Text>
+        <Text color={costColor}>{formatCost(usage.costUsd)}</Text>
+        <Text color={c.muted}> · </Text>
+        <Text color={autoAllow ? c.warning : c.muted}>{autoAllow ? "--yes" : "ask"}</Text>
       </Text>
     </Box>
   );

@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { Box, Text } from "ink";
-import { ACCENT_COLOR, CODE_COLOR } from "../config/constants.js";
+import { useTheme } from "./theme.js";
+import { BUILTIN_THEMES, type ThemeColors } from "./themes.js";
 
-const ACCENT = ACCENT_COLOR;
+const FALLBACK_COLORS: ThemeColors = BUILTIN_THEMES[0].colors;
 
 /** Inline markdown → Ink nodes. Handles code spans, bold, italic, strikethrough, links, autolinks, escapes. */
-export function parseInline(text: string): ReactNode[] {
+export function parseInline(text: string, colors: ThemeColors = FALLBACK_COLORS): ReactNode[] {
   const nodes: ReactNode[] = [];
   let buf = "";
   let key = 0;
@@ -35,7 +36,7 @@ export function parseInline(text: string): ReactNode[] {
       if (end !== -1) {
         flush();
         nodes.push(
-          <Text key={key++} color="cyan">
+          <Text key={key++} color={colors.code} backgroundColor={colors.codeBg}>
             {text.slice(i + run, end)}
           </Text>,
         );
@@ -51,7 +52,7 @@ export function parseInline(text: string): ReactNode[] {
         flush();
         nodes.push(
           <Text key={key++} bold>
-            {parseInline(text.slice(i + 2, end))}
+            {parseInline(text.slice(i + 2, end), colors)}
           </Text>,
         );
         i = end + 2;
@@ -64,8 +65,8 @@ export function parseInline(text: string): ReactNode[] {
       if (end > i + 2) {
         flush();
         nodes.push(
-          <Text key={key++} strikethrough dimColor>
-            {parseInline(text.slice(i + 2, end))}
+          <Text key={key++} strikethrough color={colors.muted}>
+            {parseInline(text.slice(i + 2, end), colors)}
           </Text>,
         );
         i = end + 2;
@@ -79,7 +80,7 @@ export function parseInline(text: string): ReactNode[] {
         flush();
         nodes.push(
           <Text key={key++} italic>
-            {parseInline(text.slice(i + 1, end))}
+            {parseInline(text.slice(i + 1, end), colors)}
           </Text>,
         );
         i = end + 1;
@@ -95,13 +96,13 @@ export function parseInline(text: string): ReactNode[] {
         const url = text.slice(mid + 2, close).trim();
         flush();
         nodes.push(
-          <Text key={key++} color={ACCENT} underline>
-            {parseInline(label)}
+          <Text key={key++} color={colors.link} underline>
+            {parseInline(label, colors)}
           </Text>,
         );
         if (url && url !== label) {
           nodes.push(
-            <Text key={key++} dimColor>
+            <Text key={key++} color={colors.muted}>
               {" "}
               ({url})
             </Text>,
@@ -117,7 +118,7 @@ export function parseInline(text: string): ReactNode[] {
       if (m) {
         flush();
         nodes.push(
-          <Text key={key++} color={ACCENT} underline>
+          <Text key={key++} color={colors.link} underline>
             {m[1]}
           </Text>,
         );
@@ -156,8 +157,15 @@ function isBlockStarter(lines: string[], idx: number): boolean {
   return line.includes("|") && idx + 1 < lines.length && TABLE_SEP_RE.test(lines[idx + 1]) && lines[idx + 1].includes("-");
 }
 
+function InlineText({ text }: { text: string }) {
+  const theme = useTheme();
+  return <>{parseInline(text, theme.colors)}</>;
+}
+
 /** Block-level markdown → Ink nodes. Tolerates streaming fragments (unclosed fences, partial lines). */
 export function Markdown({ text, width = 80 }: { text: string; width?: number }) {
+  const theme = useTheme();
+  const c = theme.colors;
   const lines = text.split("\n");
   const blocks: ReactNode[] = [];
   let key = 0;
@@ -169,7 +177,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
     const isLast = i === lines.length - 1;
 
     if (line.trim() === "") {
-      if (!isLast) blocks.push(<Box key={key++} height={1} />);
+      void isLast;
       i++;
       prevWasList = false;
       continue;
@@ -186,11 +194,15 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       }
       i++; // closing fence (or EOF while streaming)
       blocks.push(
-        <Box key={key++} flexDirection="column" marginTop={1}>
-          {lang && <Text dimColor>{lang}</Text>}
-          {code.map((c, j) => (
-            <Text key={j} color={CODE_COLOR} wrap="truncate">
-              {c || " "}
+        <Box key={key++} flexDirection="column" marginTop={1} backgroundColor={c.codeBg} paddingX={1}>
+          {lang && (
+            <Text color={c.accent} bold>
+              {lang}
+            </Text>
+          )}
+          {code.map((lineText, j) => (
+            <Text key={j} color={c.code} wrap="truncate">
+              {lineText || " "}
             </Text>
           ))}
         </Box>,
@@ -204,8 +216,8 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       const level = heading[1].length;
       blocks.push(
         <Box key={key++} marginTop={1}>
-          <Text bold color={level <= 2 ? ACCENT : "cyan"} underline={level === 1}>
-            {parseInline(heading[2])}
+          <Text bold color={level <= 2 ? c.heading : c.info} underline={level === 1}>
+            <InlineText text={heading[2]} />
           </Text>
         </Box>,
       );
@@ -217,7 +229,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
     if (HR_RE.test(line)) {
       blocks.push(
         <Box key={key++} marginTop={1}>
-          <Text dimColor>{"─".repeat(Math.min(width, 60))}</Text>
+          <Text color={c.border}>{"─".repeat(Math.min(width, 60))}</Text>
         </Box>,
       );
       i++;
@@ -236,9 +248,9 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       blocks.push(
         <Box key={key++} flexDirection="column" marginTop={1}>
           {quoted.map((q, j) => (
-            <Text key={j}>
-              <Text color={ACCENT}>│ </Text>
-              {parseInline(q)}
+            <Text key={j} color={c.text}>
+              <Text color={c.accent}>│ </Text>
+              <InlineText text={q} />
             </Text>
           ))}
         </Box>,
@@ -264,11 +276,11 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
         Math.min(30, Math.max(3, h.length, ...rows.map((r) => (r[c] ?? "").length))),
       );
       const renderRow = (cells: string[], bold = false) => (
-        <Text bold={bold}>
-          {header.map((_, c) => (
-            <Text key={c}>
-              {parseInline((cells[c] ?? "").padEnd(widths[c]))}
-              {c < header.length - 1 ? "  " : ""}
+        <Text bold={bold} color={bold ? c.heading : c.text}>
+          {header.map((_, col) => (
+            <Text key={col}>
+              <InlineText text={(cells[col] ?? "").padEnd(widths[col])} />
+              {col < header.length - 1 ? "  " : ""}
             </Text>
           ))}
         </Text>
@@ -276,7 +288,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       blocks.push(
         <Box key={key++} flexDirection="column" marginTop={1}>
           {renderRow(header, true)}
-          <Text dimColor>{"─".repeat(widths.reduce((a, b) => a + b, 0) + 2 * (widths.length - 1))}</Text>
+          <Text color={c.border}>{"─".repeat(widths.reduce((a, b) => a + b, 0) + 2 * (widths.length - 1))}</Text>
           {rows.map((r, j) => (
             <Box key={j}>{renderRow(r)}</Box>
           ))}
@@ -300,9 +312,9 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       }
       blocks.push(
         <Box key={key++} paddingLeft={indent * 2}>
-          <Text>
-            <Text color={ACCENT}>{marker} </Text>
-            {parseInline(content)}
+          <Text color={c.text}>
+            <Text color={marker === "☑" ? c.success : c.accent}>{marker} </Text>
+            <InlineText text={content} />
           </Text>
         </Box>,
       );
@@ -314,7 +326,9 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
     if (prevWasList && /^\s{2,}\S/.test(line)) {
       blocks.push(
         <Box key={key++} paddingLeft={2}>
-          <Text>{parseInline(line.trim())}</Text>
+          <Text color={c.text}>
+            <InlineText text={line.trim()} />
+          </Text>
         </Box>,
       );
       i++;
@@ -329,7 +343,9 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
     }
     blocks.push(
       <Box key={key++} marginTop={1}>
-        <Text>{parseInline(para.join(" "))}</Text>
+        <Text color={c.text}>
+          <InlineText text={para.join(" ")} />
+        </Text>
       </Box>,
     );
     prevWasList = false;

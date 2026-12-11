@@ -1,28 +1,34 @@
 import { Box, Static, Text } from "ink";
-import { ACCENT_COLOR, DIFF_PREVIEW_LINES } from "../config/constants.js";
+import { DIFF_PREVIEW_LINES } from "../config/constants.js";
 import { Markdown } from "./markdown.js";
 import type { Entry } from "./state.js";
+import { useTheme } from "./theme.js";
+import type { Theme, ThemeColors } from "./themes.js";
 
-const ACCENT = ACCENT_COLOR;
-
-export function diffLineColor(line: string): string | undefined {
-  if (line.startsWith("---") || line.startsWith("+++")) return "gray";
-  if (line.startsWith("@@")) return "cyan";
-  if (line.startsWith("+")) return "green";
-  if (line.startsWith("-")) return "red";
-  return undefined;
+export function diffLineStyle(line: string, colors: ThemeColors): { fg: string; bg?: string } {
+  if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("@@")) {
+    return { fg: colors.diffHeader, bg: colors.diffHeaderBg };
+  }
+  if (line.startsWith("+")) return { fg: colors.diffAdd, bg: colors.diffAddBg };
+  if (line.startsWith("-")) return { fg: colors.diffRemove, bg: colors.diffRemoveBg };
+  return { fg: colors.muted };
 }
 
 export function DiffText({ text, maxLines = DIFF_PREVIEW_LINES }: { text: string; maxLines?: number }) {
+  const theme = useTheme();
+  const colors = theme.colors;
   const lines = text.split("\n");
   const shown = lines.slice(0, maxLines);
   return (
     <Box flexDirection="column">
-      {shown.map((line, i) => (
-        <Text key={i} color={diffLineColor(line)} dimColor={!diffLineColor(line)}>
-          {line}
-        </Text>
-      ))}
+      {shown.map((line, i) => {
+        const s = diffLineStyle(line, colors);
+        return (
+          <Box key={i} backgroundColor={s.bg} paddingX={1}>
+            <Text color={s.fg}>{line || " "}</Text>
+          </Box>
+        );
+      })}
       {lines.length > maxLines && (
         <Text dimColor>… (+{lines.length - maxLines} more lines)</Text>
       )}
@@ -31,29 +37,60 @@ export function DiffText({ text, maxLines = DIFF_PREVIEW_LINES }: { text: string
 }
 
 function ToolCard({ entry, spinner }: { entry: Extract<Entry, { kind: "tool" }>; spinner: string }) {
-  const icon =
-    entry.status === "running" ? spinner : entry.status === "done" ? "✓" : "✗";
-  const color = entry.status === "done" ? "green" : entry.status === "error" ? "red" : ACCENT;
+  const theme = useTheme();
+  const c = theme.colors;
+  const icon = entry.status === "running" ? spinner : entry.status === "done" ? "✓" : "✗";
+  const color = entry.status === "done" ? c.success : entry.status === "error" ? c.error : c.accent;
   return (
-    <Box flexDirection="column">
+    <Box
+      flexDirection="column"
+      backgroundColor={c.toolBg}
+      borderLeft
+      borderLeftColor={color}
+      paddingX={1}
+    >
       <Text>
-        <Text color={color}>{icon}</Text> <Text bold>{entry.name}</Text>{" "}
-        <Text dimColor>{entry.argsSummary}</Text>
+        <Text color={color} bold>{icon}</Text> <Text bold color={c.text}>{entry.name}</Text>{" "}
+        <Text color={c.muted}>{entry.argsSummary}</Text>
       </Text>
-      {entry.preview && (
-        <Box paddingLeft={2}>
-          <DiffText text={entry.preview} />
-        </Box>
-      )}
+      {entry.preview && <DiffText text={entry.preview} />}
       {entry.resultPreview && entry.status !== "running" && (
-        <Box paddingLeft={2}>
+        <Box flexDirection="column" paddingLeft={2}>
           {entry.resultPreview.split("\n").map((line, i) => (
-            <Text key={i} dimColor>
+            <Text key={i} color={c.muted}>
               {line}
             </Text>
           ))}
         </Box>
       )}
+    </Box>
+  );
+}
+
+function SystemEntry({ text }: { text: string }) {
+  const theme = useTheme();
+  const c = theme.colors;
+  const lines = text.split("\n");
+  if (text.startsWith("Error:")) {
+    return (
+      <Box marginTop={1} paddingLeft={1}>
+        <Text color={c.error}>{text}</Text>
+      </Box>
+    );
+  }
+  if (lines[0]?.startsWith("BigO")) {
+    return (
+      <Box flexDirection="column" marginTop={1} borderLeft borderLeftColor={c.accent} paddingLeft={1}>
+        <Text bold color={c.accent}>{lines[0]}</Text>
+        {lines.slice(1).map((l, i) => (
+          <Text key={i} color={c.muted}>{l}</Text>
+        ))}
+      </Box>
+    );
+  }
+  return (
+    <Box marginTop={1} paddingLeft={1}>
+      <Text color={c.muted}>{text}</Text>
     </Box>
   );
 }
@@ -67,34 +104,38 @@ export function EntryView({
   spinner: string;
   width?: number;
 }) {
+  const theme: Theme = useTheme();
+  const c = theme.colors;
   switch (entry.kind) {
     case "user":
       return (
-        <Box marginTop={1}>
+        <Box
+          marginTop={1}
+          backgroundColor={c.userBg}
+          borderLeft
+          borderLeftColor={c.accent}
+          paddingX={1}
+        >
           <Text>
-            <Text color={ACCENT} bold>❯ </Text>
-            {entry.text}
+            <Text color={c.accent} bold>❯ </Text>
+            <Text color={c.text} bold>{entry.text}</Text>
           </Text>
         </Box>
       );
     case "assistant":
       return (
-        <Box marginTop={1} paddingLeft={2}>
+        <Box marginTop={1} borderLeft borderLeftColor={c.border} paddingLeft={1}>
           <Markdown text={entry.text} width={Math.max(20, width - 4)} />
         </Box>
       );
     case "tool":
       return (
-        <Box marginTop={1} paddingLeft={2}>
+        <Box marginTop={1}>
           <ToolCard entry={entry} spinner={spinner} />
         </Box>
       );
     case "system":
-      return (
-        <Box marginTop={1}>
-          <Text dimColor>{entry.text}</Text>
-        </Box>
-      );
+      return <SystemEntry text={entry.text} />;
   }
 }
 
@@ -105,10 +146,14 @@ export function PermissionPrompt({
   toolName: string;
   argsSummary: string;
 }) {
+  const theme = useTheme();
+  const c = theme.colors;
   return (
-    <Box marginTop={1}>
-      <Text color="yellow">
-        Allow <Text bold>{toolName}</Text> <Text dimColor>{argsSummary}</Text> ? [y/n]{" "}
+    <Box marginTop={1} backgroundColor={c.toolBg} borderLeft borderLeftColor={c.warning} paddingX={1}>
+      <Text>
+        <Text color={c.warning} bold>Allow {toolName}</Text>{" "}
+        <Text color={c.muted}>{argsSummary}</Text>{" "}
+        <Text color={c.text}>? [y/n] </Text>
       </Text>
     </Box>
   );

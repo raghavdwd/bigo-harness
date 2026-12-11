@@ -1,9 +1,8 @@
 import { useCallback, useRef } from "react";
 import { runAgent } from "../agent/loop.js";
 import type { PermissionFn, Provider } from "../agent/types.js";
-import { ARG_SUMMARY_CHARS } from "../config/constants.js";
 import type { SessionStore } from "../session.js";
-import type { TuiAction } from "./state.js";
+import { summarizeArgs, type TuiAction } from "./state.js";
 
 export interface AgentRunnerOptions {
   getProvider: () => Provider;
@@ -44,7 +43,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     o.dispatch({ type: "submit", text: runOpts?.displayText ?? task });
 
     const permission: PermissionFn = ({ toolName, args, preview }) => {
-      const argsSummary = JSON.stringify(args).slice(0, ARG_SUMMARY_CHARS);
+      const argsSummary = summarizeArgs(toolName, args);
       if (preview) o.dispatch({ type: "tool_preview", preview });
       if (o.autoAllow) return Promise.resolve(true);
       o.dispatch({ type: "permission_pending", toolName, argsSummary, preview });
@@ -72,7 +71,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         session: runOpts?.recordSession === false ? undefined : o.session,
         onText: (d) => o.dispatch({ type: "stream_delta", text: d }),
         onToolCall: (name, args) =>
-          o.dispatch({ type: "tool_start", name, argsSummary: JSON.stringify(args).slice(0, ARG_SUMMARY_CHARS) }),
+          o.dispatch({ type: "tool_start", name, argsSummary: summarizeArgs(name, args) }),
         onToolResult: (name, resultText, isError) =>
           o.dispatch({ type: "tool_result", name, result: resultText, isError }),
       });

@@ -1,4 +1,9 @@
-import { HISTORY_LIMIT, RESULT_PREVIEW_CHARS, RESULT_PREVIEW_LINES } from "../config/constants.js";
+import {
+  ARG_SUMMARY_CHARS,
+  HISTORY_LIMIT,
+  RESULT_PREVIEW_CHARS,
+  RESULT_PREVIEW_LINES,
+} from "../config/constants.js";
 
 export type ToolStatus = "running" | "done" | "error";
 
@@ -204,6 +209,34 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
   }
 }
 
+/** Human-readable one-line summary of a tool call for its card. */
+export function summarizeArgs(name: string, args: Record<string, unknown>): string {
+  const str = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : undefined);
+  let text: string;
+  switch (name) {
+    case "web_search":
+      text = str("query") ? `"${str("query")}"` : JSON.stringify(args);
+      break;
+    case "bash":
+      text = str("command") ?? JSON.stringify(args);
+      break;
+    case "read_file":
+    case "write_file":
+    case "edit_file":
+      text = str("path") ?? JSON.stringify(args);
+      break;
+    case "grep":
+      text = str("pattern") ? `${str("pattern")} in ${str("path") ?? "."}` : JSON.stringify(args);
+      break;
+    case "list_files":
+      text = str("path") ?? ".";
+      break;
+    default:
+      text = JSON.stringify(args);
+  }
+  return text.length > ARG_SUMMARY_CHARS ? `${text.slice(0, ARG_SUMMARY_CHARS)}…` : text;
+}
+
 // ----- slash commands -------------------------------------------------------
 
 export interface SlashCommand {
@@ -214,6 +247,7 @@ export interface SlashCommand {
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/help", description: "show help" },
   { name: "/init", description: "generate AGENTS.md for this project" },
+  { name: "/theme", description: "list or switch UI theme" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/instructions", description: "view/set persistent custom instructions" },

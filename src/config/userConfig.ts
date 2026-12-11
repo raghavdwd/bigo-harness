@@ -6,6 +6,7 @@ export interface SavedSelection {
   providerId?: string;
   model?: string;
   instructions?: string;
+  theme?: string;
 }
 
 export function userConfigFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -20,6 +21,7 @@ export function loadSelection(env: NodeJS.ProcessEnv = process.env): SavedSelect
       ...(typeof parsed.providerId === "string" ? { providerId: parsed.providerId } : {}),
       ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
       ...(typeof parsed.instructions === "string" ? { instructions: parsed.instructions } : {}),
+      ...(typeof parsed.theme === "string" ? { theme: parsed.theme } : {}),
     };
   } catch {
     return {};

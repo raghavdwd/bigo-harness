@@ -24,6 +24,7 @@ import {
   pickDefaultProviderId,
 } from "./providers/registry.js";
 import { SessionStore } from "./session.js";
+import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
 
@@ -39,6 +40,7 @@ Options:
   --provider <id>     provider id: openrouter, openai, groq, together, deepseek, mistral, ollama, lmstudio, custom
   --instructions <text>  extra custom instructions for this session
   --init              generate AGENTS.md for the current project, then exit
+  --theme <name>      UI theme (built-in or ~/.bigo/themes/*.json / .bigo/themes/*.json)
   --yes               auto-allow write/bash tools (use carefully)
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
@@ -54,7 +56,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit`;
+REPL commands: /help /init /theme [name] /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit`;
 
 interface Args {
   task?: string;
@@ -62,6 +64,7 @@ interface Args {
   yes: boolean;
   model?: string;
   instructions?: string;
+  theme?: string;
   init: boolean;
   providerId?: string;
   fallbackModel?: string;
@@ -93,6 +96,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
     else if (a === "--init") args.init = true;
+    else if (a === "--theme") args.theme = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
     else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
@@ -157,6 +161,16 @@ async function main(): Promise<void> {
     return p;
   };
   let provider = getProvider(initialProviderId);
+
+  const themeName = args.theme ?? env.theme ?? saved.theme ?? DEFAULT_THEME_NAME;
+  const initialTheme = getTheme(themeName, cwd);
+  if (!initialTheme) {
+    console.error(
+      `Unknown theme: ${themeName}. Available: ${listThemes(cwd).map((t) => t.name).join(", ")}`,
+    );
+    process.exit(2);
+  }
+  let currentThemeName = initialTheme.name;
   const permission = createPermissionFn(args.yes);
   const session = new SessionStore(
     args.sessionId ?? (args.resume ? SessionStore.latestId() : undefined),
@@ -220,6 +234,7 @@ async function main(): Promise<void> {
         getProvider,
         providerStatuses,
         initialProviderId,
+        initialTheme,
         cwd,
         buildPrompt: (custom?: string) => buildSystemPrompt(cwd, { customInstructions: custom }),
         initialCustomInstructions: effectiveCustom(),
@@ -293,6 +308,23 @@ async function main(): Promise<void> {
           savedInstructions = arg;
           saveSelection({ instructions: arg });
           console.log("custom instructions saved");
+        }
+        continue;
+      }
+      if (line.startsWith("/theme")) {
+        const arg = line.slice("/theme".length).trim();
+        if (!arg) {
+          for (const t of listThemes(cwd)) {
+            console.log(`  ${t.name === currentThemeName ? "✓" : " "} ${t.name} — ${t.label} (${t.source})`);
+          }
+        } else {
+          const found = getTheme(arg, cwd);
+          if (!found) console.log(`unknown theme: ${arg}. Available: ${listThemes(cwd).map((t) => t.name).join(", ")}`);
+          else {
+            currentThemeName = found.name;
+            saveSelection({ theme: found.name });
+            console.log(`theme set to ${found.label} (${found.name})`);
+          }
         }
         continue;
       }

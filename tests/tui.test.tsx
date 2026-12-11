@@ -73,7 +73,7 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model"]);
     expect(filterSlashCommands("/model x")).toEqual([]);
     expect(filterSlashCommands("hello")).toEqual([]);
-    expect(filterSlashCommands("/")).toHaveLength(9);
+    expect(filterSlashCommands("/")).toHaveLength(10);
   });
 
   it("navigates history and restores the draft", () => {

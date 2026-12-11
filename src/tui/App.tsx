@@ -9,6 +9,8 @@ import { TOOLS } from "../tools/registry.js";
 import { InputBox } from "./InputBox.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
+import { ThemeProvider } from "./theme.js";
+import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
 import { createInitialState, tuiReducer } from "./state.js";
 import { useAgentRun } from "./useAgent.js";
@@ -17,6 +19,7 @@ export interface AppProps {
   getProvider: (providerId: string) => Provider;
   providerStatuses: ProviderStatus[];
   initialProviderId: string;
+  initialTheme: Theme;
   cwd: string;
   buildPrompt: (customInstructions?: string) => string;
   initialCustomInstructions?: string;
@@ -28,7 +31,7 @@ export interface AppProps {
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /init /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit
+const HELP = `Commands: /help /init /theme [name] /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -50,6 +53,7 @@ export function App(props: AppProps) {
   customInstructionsRef.current = customInstructions;
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [theme, setTheme] = useState(props.initialTheme);
 
   const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
     createInitialStateWithWelcome(props),
@@ -174,6 +178,34 @@ export function App(props: AppProps) {
             });
           }
           return;
+        case "/theme": {
+          const themes = listThemes(props.cwd);
+          if (!arg) {
+            dispatch({
+              type: "system",
+              text: [
+                "Themes (built-in + ~/.bigo/themes + .bigo/themes):",
+                ...themes.map(
+                  (t) => `${t.name === theme.name ? "✓" : " "} ${t.name} — ${t.label}${t.description ? ` · ${t.description}` : ""} (${t.source})`,
+                ),
+                "Switch with /theme <name>.",
+              ].join("\n"),
+            });
+          } else {
+            const found = getTheme(arg, props.cwd);
+            if (!found) {
+              dispatch({
+                type: "system",
+                text: `Unknown theme: ${arg}. Available: ${themes.map((t) => t.name).join(", ")}`,
+              });
+            } else {
+              setTheme(found);
+              saveSelection({ theme: found.name });
+              dispatch({ type: "system", text: `Theme set to ${found.label} (${found.name})` });
+            }
+          }
+          return;
+        }
         case "/tools":
           dispatch({
             type: "system",
@@ -217,7 +249,8 @@ export function App(props: AppProps) {
   const elapsedMs = state.running && state.startedAt ? Date.now() - state.startedAt : 0;
 
   return (
-    <Box flexDirection="column" width={width}>
+    <ThemeProvider theme={theme}>
+      <Box flexDirection="column" width={width}>
       <Transcript entries={state.entries} active={state.active} spinner={spinner} width={width} />
       {state.pendingPermission && (
         <PermissionPrompt
@@ -261,7 +294,8 @@ export function App(props: AppProps) {
         autoAllow={props.autoAllow}
         width={width}
       />
-    </Box>
+      </Box>
+    </ThemeProvider>
   );
 }
 

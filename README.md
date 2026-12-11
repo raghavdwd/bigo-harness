@@ -30,6 +30,20 @@ In a terminal, interactive mode opens an Ink TUI inspired by Claude Code:
 
 Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; one-shot and `--print` modes are unchanged. `--tui` forces the TUI, `--no-tui` forces the REPL.
 
+## Themes
+
+The TUI is fully themed (accents, panels, diff/code backgrounds, status bar). Built-ins: `midnight` (default), `ember`, `dracula`, `matrix`, `mono`. Switch with `/theme` (list) or `/theme <name>` in the TUI/REPL, `--theme <name>`, or `BIGO_THEME`; the choice persists in `~/.bigo/config.json`.
+
+Custom themes are plain JSON files — **BigO can create its own**: ask it to write `.bigo/themes/ocean.json` (project-local, so its file tools can reach it) or drop one in `~/.bigo/themes/` yourself, then `/theme ocean`. Project themes override global ones with the same name. Partial files are fine — unspecified colors fall back to Midnight, invalid values are ignored:
+
+```json
+{
+  "name": "ocean",
+  "label": "Ocean",
+  "colors": { "accent": "#12b5e5", "heading": "#4dd0e1", "success": "#69f0ae" }
+}
+```
+
 ## Providers & model picker
 
 Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `BIGO_BASE_URL` (+ optional `BIGO_API_KEY`). Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none).
@@ -123,6 +137,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --fallback-model <id>         fallback if the primary model fails
   --timeout <sec> / --retries <n>  per-request deadline / retry count
   --session <id> / --resume     session selection
+  --theme <name>                UI theme (built-in or custom JSON theme)
   --tui / --no-tui              force TUI / force readline REPL (interactive)
 ```
 
@@ -153,6 +168,8 @@ src/tui/markdown.tsx    hand-rolled markdown → Ink renderer
 src/tui/InputBox.tsx    pinned input box, slash menu, history
 src/tui/StatusBar.tsx   spinner + model/tokens/cost/mode bar
 src/tui/ModelPicker.tsx searchable provider/model picker
+src/tui/themes.ts       built-in + custom JSON theme loading
+src/tui/theme.tsx       React theme context for components
 src/permissions.ts      prompt/auto-allow policy
 src/session.ts          JSONL session store
 src/prompt.ts           system prompt + AGENTS.md instruction discovery

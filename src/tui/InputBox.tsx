@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { ACCENT_COLOR } from "../config/constants.js";
+import { useTheme } from "./theme.js";
 import {
   addToHistory,
   filterSlashCommands,
@@ -8,8 +8,6 @@ import {
   historyPrevious,
   type HistoryCursor,
 } from "./state.js";
-
-const ACCENT = ACCENT_COLOR;
 
 export function InputBox({
   disabled,
@@ -22,6 +20,8 @@ export function InputBox({
   onSubmit: (text: string) => void;
   onExit: () => void;
 }) {
+  const theme = useTheme();
+  const col = theme.colors;
   const [value, setValue] = useState("");
   const [cursor, setCursor] = useState(0);
   const [history, setHistory] = useState<string[]>([]);
@@ -163,27 +163,34 @@ export function InputBox({
     <Box flexDirection="column" marginTop={1}>
       {menuOpen && (
         <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
-          {commands.map((c, i) => (
-            <Text key={c.name} dimColor={i !== selected}>
-              {i === selected ? <Text color={ACCENT}>❯ </Text> : "  "}
-              <Text bold={i === selected}>{c.name}</Text>{" "}
-              <Text dimColor>{c.description}</Text>
-            </Text>
+          {commands.map((cmd, i) => (
+            <Box key={cmd.name} backgroundColor={i === selected ? col.selectionBg : undefined} paddingX={1}>
+              <Text color={i === selected ? col.text : col.muted}>
+                {i === selected ? <Text color={col.accent}>❯ </Text> : "  "}
+                <Text bold={i === selected}>{cmd.name}</Text>{" "}
+                <Text color={col.muted}>{cmd.description}</Text>
+              </Text>
+            </Box>
           ))}
         </Box>
       )}
-      <Box borderStyle="round" borderColor={disabled ? "gray" : ACCENT} paddingX={1}>
-        <Text>
-          <Text color={ACCENT} bold>❯ </Text>
+      <Box
+        borderStyle="round"
+        borderColor={disabled ? col.border : col.accent}
+        backgroundColor={col.inputBg}
+        paddingX={1}
+      >
+        <Text color={col.text}>
+          <Text color={col.accent} bold>❯ </Text>
           {value ? (
             <>
               {before}
-              <Text inverse>{cursorChar}</Text>
+              <Text color={col.accent} bold>{cursorChar}</Text>
               {after}
             </>
           ) : (
             <>
-              <Text inverse> </Text> <Text dimColor>{placeholder}</Text>
+              <Text color={col.accent}>▌</Text> <Text color={col.muted}>{placeholder}</Text>
             </>
           )}
         </Text>
