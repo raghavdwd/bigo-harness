@@ -7,6 +7,7 @@ import {
   historyNext,
   historyPrevious,
   type HistoryCursor,
+  type SlashCommand,
 } from "./state.js";
 
 export function InputBox({
@@ -18,6 +19,7 @@ export function InputBox({
   suggestionText,
   onAcceptSuggestion,
   onDismissSuggestion,
+  extraSlashCommands,
 }: {
   disabled: boolean;
   placeholder: string;
@@ -29,6 +31,8 @@ export function InputBox({
   suggestionText?: string | null;
   onAcceptSuggestion?: () => void;
   onDismissSuggestion?: () => void;
+  /** Dynamic slash commands (e.g. user-invocable skills) merged into the menu. */
+  extraSlashCommands?: SlashCommand[];
 }) {
   const theme = useTheme();
   const col = theme.colors;
@@ -46,7 +50,7 @@ export function InputBox({
     setSuggestionDismissedLocal(false);
   }, [suggestionText]);
 
-  const commands = filterSlashCommands(value);
+  const commands = filterSlashCommands(value, extraSlashCommands);
   const menuOpen = !disabled && commands.length > 0 && menuDismissedFor !== value;
   const suggestionVisible = !disabled && !value && !!suggestionText && !suggestionDismissedLocal;
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));

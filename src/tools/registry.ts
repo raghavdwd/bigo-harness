@@ -5,6 +5,7 @@ import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
 import { delegate } from "./delegate.js";
 import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
+import { skill } from "./skill.js";
 import { webSearch } from "./web.js";
 
 export interface ToolContext {
@@ -29,7 +30,7 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, askQuestion];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, askQuestion, skill];
 
 export interface ToolFilter {
   allowedTools?: ReadonlySet<string>;

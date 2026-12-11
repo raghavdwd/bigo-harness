@@ -472,6 +472,9 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
     case "ask_question":
       text = str("question") ?? JSON.stringify(args);
       break;
+    case "skill":
+      text = str("name") ?? JSON.stringify(args);
+      break;
     default:
       text = JSON.stringify(args);
   }
@@ -494,6 +497,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },
   { name: "/tasks", description: "list/cancel subagents" },
+  { name: "/skills", description: "list available skills" },
   { name: "/instructions", description: "view/set persistent custom instructions" },
   { name: "/tools", description: "list tools" },
   { name: "/session", description: "show session id and file" },
@@ -501,10 +505,10 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/exit", description: "quit" },
 ];
 
-export function filterSlashCommands(input: string): SlashCommand[] {
+export function filterSlashCommands(input: string, extra: SlashCommand[] = []): SlashCommand[] {
   if (!input.startsWith("/") || input.includes(" ")) return [];
   const q = input.toLowerCase();
-  return SLASH_COMMANDS.filter((c) => c.name.startsWith(q));
+  return [...SLASH_COMMANDS, ...extra].filter((c) => c.name.startsWith(q));
 }
 
 // ----- input history --------------------------------------------------------

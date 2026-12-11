@@ -16,7 +16,7 @@ export interface SubagentDef {
 
 export const READONLY_TOOL_NAMES = ["read_file", "list_files", "grep", "web_search"] as const;
 
-export const ALL_TOOL_NAMES = [...READONLY_TOOL_NAMES, "write_file", "edit_file", "bash"] as const;
+export const ALL_TOOL_NAMES = [...READONLY_TOOL_NAMES, "write_file", "edit_file", "bash", "skill"] as const;
 
 const exploreSystem = [
   "You are the `explore` subagent: a fast, read-only codebase and web explorer.",
@@ -52,7 +52,7 @@ export const BUILTIN_SUBAGENTS: SubagentDef[] = [
   },
 ];
 
-function parseFrontmatter(content: string): { fields: Record<string, string>; body: string } {
+export function parseFrontmatter(content: string): { fields: Record<string, string>; body: string } {
   const lines = content.split("\n");
   if (lines[0]?.trim() !== "---") return { fields: {}, body: content.trim() };
   const fields: Record<string, string> = {};

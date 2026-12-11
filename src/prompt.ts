@@ -9,6 +9,7 @@ import {
 } from "./config/constants.js";
 import { readEnv, resolveHarnessHome } from "./config/env.js";
 import type { PermissionMode } from "./permissions.js";
+import { loadSkills } from "./skills/registry.js";
 import { getSubagentDefs } from "./subagents/registry.js";
 import { walkFiles } from "./tools/paths.js";
 
@@ -99,6 +100,8 @@ export interface BuildPromptOptions {
   permissionMode?: PermissionMode;
   /** List available subagents (false for subagent runs themselves). Default true. */
   includeSubagents?: boolean;
+  /** List available skills. Default true. */
+  includeSkills?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -160,6 +163,17 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
         "",
         "Available subagents (delegate tool; give each a complete, self-contained prompt):",
         ...defs.map((d) => `- ${d.id}: ${d.description} (tools: ${d.tools.join(", ")})`),
+      );
+    }
+  }
+
+  if (opts.includeSkills !== false) {
+    const skills = loadSkills(cwd, env).filter((s) => !s.disableModelInvocation);
+    if (skills.length) {
+      parts.push(
+        "",
+        "Available skills (load with the skill tool when a task matches the description):",
+        ...skills.map((s) => `- ${s.name}: ${s.description.slice(0, 200)}`),
       );
     }
   }

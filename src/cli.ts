@@ -34,6 +34,7 @@ import {
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
 import { SubagentManager } from "./subagents/manager.js";
+import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
 import { entriesFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
@@ -75,7 +76,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /tasks [cancel <id>] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -624,6 +625,16 @@ async function main(): Promise<void> {
         }
         continue;
       }
+      if (line === "/skills") {
+        const skills = loadSkills(cwd);
+        if (!skills.length) console.log("(no skills found — add ~/.bigo/skills/<name>/SKILL.md or .bigo/skills/<name>/SKILL.md)");
+        for (const s of skills) {
+          console.log(
+            `  ${s.name} — ${s.description} (${s.source}${s.disableModelInvocation ? ", user-only" : ""}${s.userInvocable ? "" : ", model-only"})`,
+          );
+        }
+        continue;
+      }
       if (line === "/tools") {
         for (const t of TOOLS) console.log(`  ${t.name}${t.requiresPermission ? " (permission)" : ""} — ${t.description}`);
         continue;
@@ -661,6 +672,23 @@ async function main(): Promise<void> {
         session.append({ type: "clear" });
         console.log("context cleared for next task (session file kept; use a new --session to start fresh)");
         continue;
+      }
+      if (line.startsWith("/")) {
+        const [cmd, ...rest] = line.split(/\s+/);
+        const skill = loadSkills(cwd).find((s) => s.name === cmd.slice(1));
+        if (skill) {
+          if (!skill.userInvocable) {
+            console.log(`Skill ${cmd} is model-invoked only and cannot be run from the input.`);
+            continue;
+          }
+          rl.pause();
+          try {
+            await runTask(buildSkillInvocationTask(skill, rest.join(" ")), session.loadMessages());
+          } finally {
+            rl.resume();
+          }
+          continue;
+        }
       }
       rl.pause();
       try {

@@ -221,5 +221,6 @@ describe("summarizeArgs", () => {
     expect(summarizeArgs("bash", { command: "npm test" })).toBe("npm test");
     expect(summarizeArgs("grep", { pattern: "TODO", path: "src" })).toBe("TODO in src");
     expect(summarizeArgs("read_file", { path: "a.ts" })).toBe("a.ts");
+    expect(summarizeArgs("skill", { name: "code-review" })).toBe("code-review");
   });
 });

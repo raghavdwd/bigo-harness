@@ -201,6 +201,7 @@ export class SubagentManager {
       env: this.opts.env,
       permissionMode: parent.permissionMode,
       includeSubagents: false,
+      includeSkills: def.tools.includes("skill"),
     });
     const parts = [
       base,

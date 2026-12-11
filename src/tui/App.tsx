@@ -26,7 +26,14 @@ import { QuestionPrompt } from "./QuestionPrompt.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
-import { createInitialState, entriesFromMessages, tuiReducer, type Entry } from "./state.js";
+import { buildSkillInvocationTask, loadSkills } from "../skills/registry.js";
+import {
+  createInitialState,
+  entriesFromMessages,
+  SLASH_COMMANDS,
+  tuiReducer,
+  type Entry,
+} from "./state.js";
 import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
@@ -85,6 +92,11 @@ export function App(props: AppProps) {
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
+  const [skillCommands] = useState(() =>
+    loadSkills(props.cwd)
+      .filter((s) => s.userInvocable)
+      .map((s) => ({ name: `/${s.name}`, description: s.description.slice(0, 80) })),
+  );
 
   const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
     createInitialStateWithWelcome(props),
@@ -197,6 +209,22 @@ export function App(props: AppProps) {
     if (text.startsWith("/")) {
       const [cmd, ...rest] = text.split(/\s+/);
       const arg = rest.join(" ");
+      if (!SLASH_COMMANDS.some((c) => c.name === cmd)) {
+        const skill = loadSkills(props.cwd).find((s) => s.name === cmd.slice(1));
+        if (skill) {
+          if (!skill.userInvocable) {
+            dispatch({
+              type: "system",
+              text: `Skill /${skill.name} is model-invoked only and cannot be run from the input.`,
+            });
+          } else {
+            void runner.run(buildSkillInvocationTask(skill, arg), {
+              displayText: `/${skill.name}${arg ? ` ${arg}` : ""}`,
+            });
+          }
+          return;
+        }
+      }
       switch (cmd) {
         case "/help":
           dispatch({ type: "system", text: HELP });
@@ -309,6 +337,21 @@ export function App(props: AppProps) {
               dispatch({ type: "system", text: `Theme set to ${found.label} (${found.name})` });
             }
           }
+          return;
+        }
+        case "/skills": {
+          const skills = loadSkills(props.cwd);
+          dispatch({
+            type: "system",
+            text: skills.length
+              ? skills
+                  .map(
+                    (s) =>
+                      `${s.name} — ${s.description} (${s.source}${s.disableModelInvocation ? ", user-only" : ""}${s.userInvocable ? "" : ", model-only"})`,
+                  )
+                  .join("\n")
+              : "(no skills found — add one under ~/.bigo/skills/<name>/SKILL.md or .bigo/skills/<name>/SKILL.md)",
+          });
           return;
         }
         case "/tools":
@@ -510,6 +553,7 @@ export function App(props: AppProps) {
         onSubmit={handleSubmit}
         onExit={() => exit()}
         onCyclePermissionMode={cyclePermissionMode}
+        extraSlashCommands={skillCommands}
         suggestionText={state.suggestion}
         onAcceptSuggestion={() => dispatch({ type: "suggestion_clear" })}
         onDismissSuggestion={() => dispatch({ type: "suggestion_dismiss" })}

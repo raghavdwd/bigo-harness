@@ -107,6 +107,23 @@ The agent can delegate independent side tasks with the `delegate` tool; each sub
 
   Frontmatter fields: `description`, `tools`, `provider`, `model`, `maxSteps`, `background`; the body is the agent’s system prompt. Disable delegation entirely with `--no-subagents`.
 
+## Skills
+
+Agent Skills (the open `SKILL.md` standard) with progressive disclosure: the prompt catalog lists only each skill’s name + description; full instructions load on demand via the `skill` tool (including bundled `references/`/`scripts/` files by relative path), and users can also invoke `/<skill-name>` directly in the TUI/REPL.
+
+- **Locations (later wins):** `~/.agents/skills`, `~/.claude/skills`, `~/.bigo/skills` (global), then per ancestor from the git root to your cwd: `.agents/skills`, `.claude/skills`, `.bigo/skills`. Claude/OpenCode-written skills work as-is.
+- **Format:** a directory named after the skill containing `SKILL.md` with `name` + `description` frontmatter (description ≤1024 chars; skills without one are skipped). Optional fields: `allowed-tools` (advisory list, shown on load), `disable-model-invocation: true` (user-only: hidden from the model/tool), `user-invocable: false` (model-only: hidden from `/` invocation).
+- **Commands:** `/skills` lists discovered skills; `/<name> [request]` runs one with its content preloaded (also in slash autocomplete). Subagents can use skills only if their tool list includes `skill` (`general` and omitted-tools customs do by default).
+
+```markdown
+<!-- .bigo/skills/code-review/SKILL.md -->
+---
+name: code-review
+description: Reviews code for bugs, security issues and style. Use when reviewing changes.
+---
+Review thoroughly. Check auth flows first; see references/checklist.md.
+```
+
 ## Instructions (`AGENTS.md` + custom)
 
 The system prompt is assembled from instruction files, broadest first (later layers take precedence):
