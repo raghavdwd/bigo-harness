@@ -9,7 +9,7 @@ import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../
 import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { CheckpointStore } from "../checkpoint.js";
-import { formatCheckpointList, rewindTo } from "../rewind.js";
+import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "../rewind.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
   loadBashAllowlist,
@@ -610,7 +610,16 @@ export function App(props: AppProps) {
               dispatch({ type: "system", text: `No checkpoint #${seq} (try /rewind to list).` });
               return;
             }
-            const outcome = rewindTo(store, activeSession, props.cwd, meta);
+            let outcome;
+            try {
+              outcome = rewindTo(store, activeSession, props.cwd, meta);
+            } catch (err) {
+              dispatch({
+                type: "system",
+                text: err instanceof CrossEpochRewindError ? err.message : `Rewind failed: ${(err as Error).message}`,
+              });
+              return;
+            }
             if (!outcome) return;
             setScrollTopLine(null);
             const replay = entriesFromMessages(activeSession.loadMessages(), 2);

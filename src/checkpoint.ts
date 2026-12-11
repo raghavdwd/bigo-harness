@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { walkFiles } from "./tools/paths.js";
+import { resolveWithin, walkFiles } from "./tools/paths.js";
 import {
   CHECKPOINT_BASH_MAX_FILES,
   CHECKPOINT_MAX_FILE_BYTES,
@@ -24,6 +24,8 @@ export interface CheckpointMeta {
   turnSeq: number;
   /** Context message count before this turn's user message (rewind target). */
   startMessageCount: number;
+  /** Number of `clear` events before this turn; rewinds never cross epochs. */
+  clearEpoch: number;
   at: string;
   /** First user prompt of the turn, truncated — shown in /rewind listings. */
   promptPreview: string;
@@ -32,12 +34,59 @@ export interface CheckpointMeta {
   /** True when this is a pre-bash tree snapshot (best-effort mtime/size diff). */
   isBash?: boolean;
   bashCommand?: string;
+  /** Pre-bash walked paths (names only); restore sweeps only paths absent here. */
+  bashExisting?: string[];
+  /** True when the bash walk hit a cap — the created-file sweep is disabled. */
+  bashTruncated?: boolean;
 }
 
 const META_FILE = "meta.json";
 
 function hashRel(rel: string): string {
   return createHash("sha256").update(rel).digest("hex").slice(0, 16);
+}
+
+const BLOB_RE = /^[a-f0-9]{16}$/;
+
+/** Confine a project-relative path, returning its normalized relative spelling or null. */
+function confine(cwd: string, rel: string): string | null {
+  try {
+    const abs = resolveWithin(cwd, rel);
+    const normalized = path.relative(fs.realpathSync(cwd), abs).split(path.sep).join("/");
+    return normalized && normalized !== "." ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidMeta(parsed: unknown): parsed is CheckpointMeta {
+  if (!parsed || typeof parsed !== "object") return false;
+  const m = parsed as Record<string, unknown>;
+  return (
+    typeof m.id === "string" &&
+    /^[a-f0-9]{8}$/.test(m.id) &&
+    Number.isInteger(m.turnSeq) && (m.turnSeq as number) >= 1 &&
+    Number.isInteger(m.startMessageCount) && (m.startMessageCount as number) >= 0 &&
+    Number.isInteger(m.clearEpoch) && (m.clearEpoch as number) >= 0 &&
+    typeof m.at === "string" &&
+    typeof m.promptPreview === "string" &&
+    typeof m.tool === "string" &&
+    Array.isArray(m.files) &&
+    m.files.every((f) => {
+      if (!f || typeof f !== "object") return false;
+      const e = f as Record<string, unknown>;
+      return (
+        typeof e.rel === "string" && e.rel.length > 0 &&
+        typeof e.existed === "boolean" &&
+        Number.isFinite(e.size) && (e.size as number) >= 0 &&
+        (e.blob === undefined || (typeof e.blob === "string" && BLOB_RE.test(e.blob)))
+      );
+    }) &&
+    (m.isBash === undefined || typeof m.isBash === "boolean") &&
+    (m.bashCommand === undefined || typeof m.bashCommand === "string") &&
+    (m.bashExisting === undefined || (Array.isArray(m.bashExisting) && m.bashExisting.every((r) => typeof r === "string"))) &&
+    (m.bashTruncated === undefined || typeof m.bashTruncated === "boolean")
+  );
 }
 
 function isFile(path_: string): boolean {
@@ -79,14 +128,14 @@ export class CheckpointStore {
     }
     const metas: CheckpointMeta[] = [];
     for (const name of entries) {
-      const metaFile = path.join(this.dir, name, META_FILE);
+      // Single source of truth: seq/id come from the dir name
+      // (<seq>-<id>), and the meta must agree with it.
+      const match = /^(\d+)-([a-f0-9]{8})$/.exec(name);
+      if (!match) continue;
+      const seq = Number(match[1]);
       try {
-        const parsed = JSON.parse(fs.readFileSync(metaFile, "utf8")) as CheckpointMeta;
-        if (
-          typeof parsed.id === "string" &&
-          Number.isInteger(parsed.turnSeq) &&
-          Array.isArray(parsed.files)
-        ) {
+        const parsed = JSON.parse(fs.readFileSync(path.join(this.dir, name, META_FILE), "utf8")) as CheckpointMeta;
+        if (isValidMeta(parsed) && parsed.turnSeq === seq && parsed.id === match[2]) {
           metas.push(parsed);
         }
       } catch {
@@ -134,9 +183,12 @@ export class CheckpointStore {
    * when caps are exhausted.
    */
   captureFile(meta: CheckpointMeta, cwd: string, rel: string): void {
-    if (meta.files.some((f) => f.rel === rel)) return;
     if (meta.files.length >= CHECKPOINT_MAX_FILES_PER_TURN) return;
-    const absPath = path.join(cwd, rel);
+    const normalized = confine(cwd, rel);
+    if (!normalized) return;
+    rel = normalized;
+    if (meta.files.some((f) => f.rel === rel)) return;
+    const absPath = resolveWithin(cwd, rel);
     if (!isFile(absPath)) {
       // Didn't exist (or is a directory/symlink we won't shadow): record absence
       // so a restore deletes a file the turn created.
@@ -170,13 +222,19 @@ export class CheckpointStore {
   captureTree(meta: CheckpointMeta, cwd: string): boolean {
     if (meta.isBash) return true;
     const rels = walkFiles(cwd);
-    // Files already captured this turn (e.g. by an earlier write_file) are
-    // covered too — the snapshot counts as taken if anything is covered.
-    let covered = meta.files.length > 0;
+    // Manifest every walked path first: restore sweeps only files absent from
+    // it, so capped-out pre-existing files are never deleted. A truncated
+    // walk (file-count cap, or walkFiles' own cap) disables the sweep.
+    const existing = new Set(rels);
+    const known = new Set(meta.files.map((f) => f.rel));
+    let truncated = rels.length >= CHECKPOINT_BASH_MAX_FILES;
     let count = 0;
     for (const rel of rels) {
-      if (count >= CHECKPOINT_BASH_MAX_FILES) break;
-      if (meta.files.some((f) => f.rel === rel)) continue;
+      if (known.has(rel)) continue;
+      if (count >= CHECKPOINT_BASH_MAX_FILES) {
+        truncated = true;
+        break;
+      }
       const absPath = path.join(cwd, rel);
       let size: number;
       try {
@@ -186,20 +244,25 @@ export class CheckpointStore {
       }
       if (size > CHECKPOINT_MAX_FILE_BYTES) continue;
       const total = meta.files.reduce((n, f) => n + f.size, 0);
-      if (total + size > CHECKPOINT_MAX_TOTAL_BYTES) break;
+      if (total + size > CHECKPOINT_MAX_TOTAL_BYTES) {
+        truncated = true;
+        break;
+      }
       try {
         meta.files.push(this.copyIntoBlob(meta, absPath, rel));
+        known.add(rel);
         count++;
-        covered = true;
       } catch {
         // best-effort
       }
     }
-    if (covered) {
-      meta.isBash = true;
-      return true;
-    }
-    return false;
+    // Files captured earlier this turn (e.g. by write_file) were not walked
+    // yet when bash ran — they pre-existed at bash time too.
+    for (const rel of known) existing.add(rel);
+    meta.bashExisting = [...existing];
+    meta.bashTruncated = truncated;
+    meta.isBash = true;
+    return true;
   }
 
   /** Persist (or update) a turn checkpoint's meta. */
@@ -212,7 +275,7 @@ export class CheckpointStore {
   }
 
   /** Create a fresh turn checkpoint meta (not yet persisted). */
-  newTurn(promptPreview: string, tool: string, startMessageCount = 0): CheckpointMeta {
+  newTurn(promptPreview: string, tool: string, startMessageCount = 0, clearEpoch = 0): CheckpointMeta {
     return {
       id: createHash("sha256")
         .update(`${this.sessionId}:${Date.now()}:${Math.random()}`)
@@ -220,6 +283,7 @@ export class CheckpointStore {
         .slice(0, 8),
       turnSeq: this.nextSeq(),
       startMessageCount,
+      clearEpoch,
       at: new Date().toISOString(),
       promptPreview: promptPreview.replace(/\s+/g, " ").trim().slice(0, 120),
       tool,
@@ -227,7 +291,8 @@ export class CheckpointStore {
     };
   }
 
-  private blobPath(meta: CheckpointMeta, blob: string): string {
+  private blobPath(meta: CheckpointMeta, blob: string): string | null {
+    if (!BLOB_RE.test(blob)) return null;
     return path.join(this.turnDir(meta), "blobs", blob);
   }
 
@@ -240,30 +305,37 @@ export class CheckpointStore {
    */
   restore(meta: CheckpointMeta, cwd: string): string[] {
     const touched: string[] = [];
-    const known = new Set(meta.files.map((f) => f.rel));
     for (const entry of meta.files) {
-      const absPath = path.join(cwd, entry.rel);
+      const rel = confine(cwd, entry.rel);
+      if (!rel) continue;
+      let absPath: string;
+      try {
+        absPath = resolveWithin(cwd, rel);
+      } catch {
+        continue;
+      }
       try {
         if (entry.existed && entry.blob) {
           const src = this.blobPath(meta, entry.blob);
-          if (!isFile(src)) continue;
+          if (!src || !isFile(src)) continue;
           fs.mkdirSync(path.dirname(absPath), { recursive: true });
           fs.copyFileSync(src, absPath);
-          touched.push(entry.rel);
+          touched.push(rel);
         } else if (!entry.existed) {
           if (isFile(absPath)) {
             fs.unlinkSync(absPath);
-            touched.push(entry.rel);
+            touched.push(rel);
           }
         }
       } catch {
         // best-effort per file
       }
     }
-    if (meta.isBash) {
-      // Delete files created since the snapshot that we didn't record.
+    if (meta.isBash && !meta.bashTruncated) {
+      // Delete only files created since the snapshot (absent from its manifest).
+      const existing = new Set(meta.bashExisting ?? meta.files.map((f) => f.rel));
       for (const rel of walkFiles(cwd)) {
-        if (known.has(rel)) continue;
+        if (existing.has(rel)) continue;
         const absPath = path.join(cwd, rel);
         try {
           if (isFile(absPath)) {
