@@ -145,7 +145,7 @@ describe("prompt_cache_key", () => {
     expect(bodies[1]).not.toHaveProperty("prompt_cache_key");
   });
 
-  it("retries without the key when a provider rejects prompt_cache_key", async () => {
+  it("retries without the key after a generic 400 rejection (Command Code-style)", async () => {
     const bodies: any[] = [];
     let calls = 0;
     const fetchFn = (async (_url: string, init: { body: string }) => {
@@ -153,7 +153,9 @@ describe("prompt_cache_key", () => {
       calls++;
       if (calls === 1) {
         return new Response(
-          JSON.stringify({ error: { message: "Unrecognized request argument: prompt_cache_key" } }),
+          JSON.stringify({
+            error: { message: "The provider rejected this request (type: invalid_request_error).", type: "invalid_request_error" },
+          }),
           { status: 400, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -165,5 +167,19 @@ describe("prompt_cache_key", () => {
     expect(out.content).toBe("ok");
     expect(bodies[0].prompt_cache_key).toBeDefined();
     expect(bodies[1]).not.toHaveProperty("prompt_cache_key");
+  });
+
+  it("surfaces the error when the retry without the key also fails", async () => {
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const p = new OpenRouterProvider("k", { fetchFn });
+    await expect(p.stream("m", sys, tools, () => {})).rejects.toThrow(/bad request/);
+    expect(calls).toBe(2);
   });
 });

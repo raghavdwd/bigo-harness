@@ -301,9 +301,10 @@ export class OpenAICompatibleProvider implements Provider {
           err instanceof ProviderError
             ? err
             : new ProviderError((err as Error).message, undefined, true);
-        // Strict backends that reject unknown fields: drop the key for this
-        // instance and retry the same request without it.
-        if (pErr.status === 400 && this.promptCacheKey !== false && /prompt_cache_key/.test(pErr.message)) {
+        // Some gateways reject unknown fields with a generic 400 that never names
+        // prompt_cache_key: if we sent the key, drop it for this instance and
+        // retry the same request without it (a genuinely bad request fails again).
+        if ((pErr.status === 400 || pErr.status === 422) && this.promptCacheKey !== false) {
           this.promptCacheKey = false;
           continue;
         }
