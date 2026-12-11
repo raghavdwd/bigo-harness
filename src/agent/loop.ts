@@ -23,6 +23,7 @@ import { getTool, getToolDefinitions } from "../tools/registry.js";
 import { ZodError } from "zod";
 import { resolveWithin } from "../tools/paths.js";
 import type { ToolContext } from "../tools/registry.js";
+import type { BackgroundTaskManager } from "../tools/background.js";
 import type { SessionStore } from "../session.js";
 import { createTodoStore, type TodoStore } from "../todo.js";
 import type { DraftImage } from "../images.js";
@@ -109,6 +110,8 @@ export interface RunAgentOptions {
   session?: SessionStore;
   /** Absolute per-session scratchpad directory (defaults to the session's, when present). */
   scratchDir?: string;
+  /** Owns bash processes; completed background tasks notify at step boundaries (main agent only). */
+  backgroundTasks?: BackgroundTaskManager;
   recordSession?: boolean;
   /** Restrict this run to these tools (subagents). */
   allowedTools?: ReadonlySet<string>;
@@ -245,6 +248,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     // Deliver finished background-subagent results into the parent context.
     if ((opts.agentDepth ?? 0) === 0 && opts.subagentManager) {
       for (const note of opts.subagentManager.drainNotifications()) {
+        const m: Message = { role: "user", content: note };
+        messages.push(m);
+        session?.appendMessage(m);
+      }
+    }
+    // Deliver completed background-bash notifications into the parent context.
+    if ((opts.agentDepth ?? 0) === 0 && opts.backgroundTasks) {
+      for (const note of opts.backgroundTasks.drainNotifications()) {
         const m: Message = { role: "user", content: note };
         messages.push(m);
         session?.appendMessage(m);
@@ -478,6 +489,7 @@ async function executeToolCall(
     signal: opts.signal,
     askQuestion: opts.askQuestion,
     scratchDir,
+    backgroundTasks: opts.backgroundTasks,
     readFiles: opts.readFiles,
     todos: opts.todos ?? createTodoStore(),
     checkpoints,
@@ -496,6 +508,7 @@ async function executeToolCall(
               askQuestion: opts.askQuestion,
               memorySnapshot: opts.memorySnapshot,
               scratchDir,
+              backgroundTasks: opts.backgroundTasks,
               checkpoints,
               captureForCheckpoint: captureForCheckpoint
                 ? (toolName, validated, cwd) => captureForCheckpoint(toolName, validated, { cwd })

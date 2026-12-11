@@ -14,6 +14,7 @@ import { scratchpadSection, todoSection } from "../prompt.js";
 import { createTodoStore, deriveTodos, type TodoStore } from "../todo.js";
 import { buildToolSummary, reflectAndSave } from "../learning/reflection.js";
 import { SubagentManager } from "../subagents/manager.js";
+import type { BackgroundTaskManager } from "../tools/background.js";
 import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
 import type { SessionStore } from "../session.js";
 import { summarizeArgs, type TuiAction } from "./state.js";
@@ -25,6 +26,7 @@ export interface AgentRunnerOptions {
   cwd: string;
   getSystemPrompt: () => string;
   memorySnapshot?: string;
+  backgroundTasks?: BackgroundTaskManager;
   session: SessionStore;
   getPermissionMode: () => PermissionMode;
   maxSteps: number;
@@ -176,6 +178,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         o.session.appendMessage(m);
         history.push(m);
       }
+      // Background bash tasks that finished between turns ride along too.
+      for (const note of o.backgroundTasks?.drainNotifications() ?? []) {
+        const m = { role: "user" as const, content: note };
+        o.session.appendMessage(m);
+        history.push(m);
+      }
       // Steering typed just as the previous turn ended joins this run's context.
       for (const m of drainSteering()) {
         o.session.appendMessage(m);
@@ -198,6 +206,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         askQuestion,
         confirmContinuation: askQuestion,
         getSteeringMessages: drainSteering,
+        backgroundTasks: o.backgroundTasks,
         readFiles: readFilesRef.current,
         todos: todosRef.current,
         signal: controller.signal,
@@ -354,6 +363,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   return {
     run,
     abort,
+    backgroundCurrentBash: () => optsRef.current.backgroundTasks?.backgroundForeground() ?? null,
     queueSteering: (text: string) => {
       steeringQueueRef.current.push(text);
     },

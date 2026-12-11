@@ -5,6 +5,7 @@ import { loadActivePromptAddendum } from "../learning/prompts.js";
 import type { PermissionMode } from "../permissions.js";
 import { truncate } from "../util.js";
 import { getSubagentDefs, READONLY_TOOL_NAMES, type SubagentDef } from "./registry.js";
+import type { BackgroundTaskManager } from "../tools/background.js";
 
 export type SubagentStatus = "running" | "done" | "error" | "cancelled";
 
@@ -51,6 +52,7 @@ export interface SpawnContext {
   askQuestion?: AskQuestionFn;
   memorySnapshot?: string;
   scratchDir?: string;
+  backgroundTasks?: BackgroundTaskManager;
   signal?: AbortSignal;
   /** Captures a child's mutation targets into the parent turn's file checkpoint. */
   captureForCheckpoint?: (toolName: string, validated: unknown, cwd: string) => void;
@@ -350,6 +352,7 @@ export class SubagentManager {
         providerId: def.providerId ?? parent.providerId,
         permissionMode: parent.permissionMode,
         scratchDir: withheldNote ? undefined : parent.scratchDir,
+        backgroundTasks: withheldNote ? undefined : parent.backgroundTasks,
       });
       record.messages = result.messages;
       info.usage = result.usage;

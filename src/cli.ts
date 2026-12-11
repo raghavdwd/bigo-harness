@@ -41,6 +41,7 @@ import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
 import { createTodoStore, deriveTodos, formatTodos, type TodoStore } from "./todo.js";
 import { SubagentManager } from "./subagents/manager.js";
 import { McpManager, formatMcpServerDetail, formatMcpServers } from "./mcp/manager.js";
+import { BackgroundTaskManager } from "./tools/background.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
 import { appendEpisode, loadEpisodes } from "./learning/episodes.js";
 import {
@@ -430,6 +431,17 @@ async function main(): Promise<void> {
     });
   }
 
+  const backgroundTasks = new BackgroundTaskManager();
+  process.once("exit", () => backgroundTasks.shutdownSync());
+  /** One-shot runs wait for agent-started background bash before exiting. */
+  const waitForBackgroundTasks = async (): Promise<void> => {
+    if (!backgroundTasks.hasRunning()) return;
+    await backgroundTasks.waitForAll();
+    for (const note of backgroundTasks.drainNotifications()) {
+      process.stderr.write(`${note}\n`);
+    }
+  };
+
   let learningEnabled =
     !args.noLearning && !["0", "false", "no"].includes((env.learning ?? "").toLowerCase());
   let reflectionChain: Promise<unknown> = Promise.resolve();
@@ -470,6 +482,7 @@ async function main(): Promise<void> {
       session: taskSession,
       onImageWarning: (message) => process.stderr.write(`${message}\n`),
       subagentManager,
+      backgroundTasks,
       getProvider: (id: string) => getProvider(id),
       providerId: currentProviderId,
       permissionMode: currentPermissionMode,
@@ -621,16 +634,19 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     await runTask(buildInitTask());
+    await waitForBackgroundTasks();
     return;
   }
 
   if (args.learnSkill) {
     await runTask(buildLearnSkillTask(loadEpisodes(cwd)));
+    await waitForBackgroundTasks();
     return;
   }
 
   if (args.task) {
     await runTask(args.task);
+    await waitForBackgroundTasks();
     return;
   }
 
@@ -671,6 +687,7 @@ async function main(): Promise<void> {
       maxCostUsd: args.maxCostUsd,
       resumed: startupHistory.length > 0,
       mcpManager,
+      backgroundTasks,
     });
     const stdin = process.stdin;
     const wasRaw = stdin.isRaw;
@@ -860,30 +877,41 @@ async function main(): Promise<void> {
         continue;
       }
       if (line.startsWith("/tasks")) {
-        if (!subagentManager) {
-          console.log("(subagents disabled — restart without --no-subagents)");
-        } else if (line.startsWith("/tasks cancel ")) {
+        const bgList = backgroundTasks.list();
+        if (line.startsWith("/tasks cancel ")) {
           const target = line.slice("/tasks cancel ".length).trim();
-          console.log(subagentManager.cancel(target) ? `cancelling ${target}…` : `no running subagent: ${target}`);
+          if (subagentManager?.cancel(target)) console.log(`cancelling ${target}…`);
+          else if (backgroundTasks.kill(target)) console.log(`killing ${target}…`);
+          else console.log(`no running task: ${target}`);
         } else if (line.startsWith("/tasks ")) {
           const target = line.slice("/tasks ".length).trim();
-          const t = subagentManager.listTasks().find((x) => x.id === target);
-          if (!t) console.log(`no such subagent task: ${target}`);
-          else {
+          const t = subagentManager?.listTasks().find((x) => x.id === target);
+          const bash = bgList.find((x) => x.id === target);
+          if (t) {
             console.log(`  ${t.id} · ${t.type} · ${t.status}${t.background ? " · background" : ""}`);
             console.log(`  Description: ${t.description}`);
             console.log(`  Prompt: ${t.prompt}`);
             if (t.activity) console.log(`  Now: ${t.activity}`);
             if (t.result) console.log(`  Result: ${t.result}`);
             if (t.error) console.log(`  Error: ${t.error}`);
-          }
+          } else if (bash) {
+            console.log(`  ${bash.id} · bash · ${bash.status}${bash.backgrounded ? " · background" : ""}`);
+            console.log(`  Command: ${bash.command}`);
+            if (bash.output) console.log(`  Output:\n${bash.output.slice(-2000)}`);
+          } else console.log(`no such task: ${target}`);
         } else {
-          const tasks = subagentManager.listTasks();
-          if (!tasks.length) console.log("(no subagents yet)");
+          const tasks = subagentManager?.listTasks() ?? [];
+          if (!subagentManager && !bgList.length) console.log("(subagents disabled — restart without --no-subagents)");
+          else if (!tasks.length && !bgList.length) console.log("(no subagents or background bash tasks yet)");
           for (const t of tasks)
             console.log(
               `  ${t.id} · ${t.type} · ${t.status} — ${t.description}${t.activity ? ` · ↳ ${t.activity}` : ""}`,
             );
+          if (bgList.length) {
+            console.log("Background bash:");
+            for (const b of bgList)
+              console.log(`  ${b.id} · bash · ${b.status}${b.backgrounded ? " · background" : ""} — ${b.command}`);
+          }
         }
         continue;
       }

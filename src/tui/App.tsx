@@ -56,6 +56,8 @@ import {
   type Entry,
 } from "./state.js";
 import { formatMcpServerDetail, formatMcpServers, type McpManager } from "../mcp/manager.js";
+import type { BackgroundTaskInfo, BackgroundTaskManager } from "../tools/background.js";
+import { BackgroundBar } from "./BackgroundBar.js";
 import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
@@ -78,6 +80,7 @@ export interface AppProps {
   learningEnabled?: boolean;
   resumed: boolean;
   mcpManager?: McpManager;
+  backgroundTasks?: BackgroundTaskManager;
 }
 
 const HELP = `BigO help
@@ -88,7 +91,7 @@ Keyboard shortcuts
   Ctrl+F · Find in transcript   Ctrl+O · Expand or collapse tool output
   Ctrl+V · Attach image         Esc · Close or remove draft image
   Shift+Tab · Permissions       Ctrl+C · Interrupt or exit
-  Ctrl+D · Exit an empty prompt
+  Ctrl+D · Exit an empty prompt  Ctrl+B · Move running bash to background
 
 Commands
   Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /mcp · /rewind <n> · /undo · /clear · /exit
@@ -133,6 +136,10 @@ export function App(props: AppProps) {
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
   const [mouseEnabled, setMouseEnabled] = useState(true);
+  const [bgTasks, setBgTasks] = useState<BackgroundTaskInfo[]>(() =>
+    (props.backgroundTasks?.list() ?? []).filter((t) => t.backgrounded),
+  );
+  const announcedBgRef = useRef(new Set<string>());
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [memorySnapshot, setMemorySnapshot] = useState(() => memoryIndexForPrompt(props.cwd));
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
@@ -160,10 +167,31 @@ export function App(props: AppProps) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!state.running && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
+    const manager = props.backgroundTasks;
+    if (!manager) return;
+    const sync = () => {
+      const bg = manager.list().filter((t) => t.backgrounded);
+      setBgTasks(bg);
+      for (const t of bg) {
+        if (t.status !== "running" && !announcedBgRef.current.has(t.id)) {
+          announcedBgRef.current.add(t.id);
+          const detail = t.signal ? `killed (${t.signal})` : `exit ${t.exitCode ?? "?"}`;
+          dispatch({
+            type: "system",
+            text: `${t.status === "done" ? "✓" : "✗"} ${t.id} ${t.status}: ${detail} — ${t.command}`,
+          });
+        }
+      }
+    };
+    sync();
+    return manager.subscribe(sync);
+  }, [props.backgroundTasks]);
+
+  useEffect(() => {
+    if (!state.running && !bgTasks.some((t) => t.status === "running") && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
+  }, [state.running, bgTasks, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -257,6 +285,7 @@ export function App(props: AppProps) {
     cwd: props.cwd,
     getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current, memorySnapshot),
     memorySnapshot,
+    backgroundTasks: props.backgroundTasks,
     session: activeSession,
     getPermissionMode: () => permissionModeRef.current,
     suggestionsEnabled: props.suggestionsEnabled,
@@ -532,34 +561,56 @@ export function App(props: AppProps) {
           setSessionPickerOpen(true);
           return;
         case "/tasks": {
+          const bgTasks = props.backgroundTasks?.list() ?? [];
           if (arg.startsWith("cancel ")) {
             const target = arg.slice("cancel ".length).trim();
+            const cancelledBash = props.backgroundTasks?.kill(target) ?? false;
             dispatch({
               type: "system",
               text: runner.cancelSubagent(target)
                 ? `Cancelling subagent ${target}…`
-                : `No running subagent: ${target}`,
+                : cancelledBash
+                  ? `Killing background task ${target}…`
+                  : `No running task: ${target}`,
             });
           } else if (arg) {
             const t = runner.listSubagents().find((x) => x.id === arg);
+            const bash = bgTasks.find((x) => x.id === arg);
             dispatch({
               type: "system",
               text: t
                 ? `${t.id} · ${t.type} · ${t.status}${t.background ? " · background" : ""}\nDescription: ${t.description}\nPrompt: ${t.prompt}${t.activity ? `\nNow: ${t.activity}` : ""}${t.result ? `\nResult: ${t.result}` : ""}${t.error ? `\nError: ${t.error}` : ""}`
-                : `No such subagent task: ${arg}`,
+                : bash
+                  ? `${bash.id} · bash · ${bash.status}${bash.backgrounded ? " · background" : ""}\nCommand: ${bash.command}${bash.output ? `\nOutput:\n${bash.output.slice(-2000)}` : ""}`
+                  : `No such task: ${arg}`,
             });
           } else {
             const tasks = runner.listSubagents();
+            const sections: string[] = [];
+            if (tasks.length) {
+              sections.push(
+                tasks
+                  .map(
+                    (t) =>
+                      `${t.id} · ${t.type} · ${t.status} — ${t.description}${t.activity ? ` · ↳ ${t.activity}` : ""}`,
+                  )
+                  .join("\n"),
+              );
+            }
+            if (bgTasks.length) {
+              sections.push(
+                "Background bash:",
+                ...bgTasks.map(
+                  (t) =>
+                    `${t.id} · bash · ${t.status}${t.backgrounded ? " · background" : ""} — ${t.command}`,
+                ),
+              );
+            }
             dispatch({
               type: "system",
-              text: tasks.length
-                ? tasks
-                    .map(
-                      (t) =>
-                        `${t.id} · ${t.type} · ${t.status} — ${t.description}${t.activity ? ` · ↳ ${t.activity}` : ""}`,
-                    )
-                    .join("\n")
-                : "(no subagents yet — the agent can delegate with the delegate tool)",
+              text: sections.length
+                ? sections.join("\n")
+                : "(no subagents or background bash tasks yet — the agent can delegate with the delegate tool, or run bash with run_in_background)",
             });
           }
           return;
@@ -804,6 +855,11 @@ export function App(props: AppProps) {
         return;
       }
     }
+    if (!modalOpen && state.running && key.ctrl && input === "b") {
+      const id = runner.backgroundCurrentBash();
+      if (id) dispatch({ type: "system", text: `Moved ${id} to background (Ctrl+B). It keeps running; you'll be notified when it finishes.` });
+      return;
+    }
     if (!modalOpen && state.running && key.ctrl && input === "c") runner.abort();
   });
 
@@ -969,6 +1025,7 @@ export function App(props: AppProps) {
         scrolled={scrollTop < maxScrollTop}
         width={width}
       />
+      <BackgroundBar tasks={bgTasks} spinner={spinner} width={width} />
     </Box>
   );
 

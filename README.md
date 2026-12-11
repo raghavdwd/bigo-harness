@@ -244,7 +244,7 @@ you ──► CLI (REPL / one-shot)
 | `grep` | — | `rg` fast path when available, pure-JS fallback; 100-match cap |
 | `write_file` | ✓ | creates parent dirs; unified-diff preview at prompt |
 | `edit_file` | ✓ | exact-once string replace; unified-diff preview at prompt |
-| `bash` | ✓ | `bash -c`, timeout (default 60s), output truncated |
+| `bash` | ✓ | `bash -c`, timeout (default 60s), output truncated. `run_in_background: true` starts it detached and returns a task id immediately; completion arrives as `<bash_notification>`. In the TUI, **Ctrl+B** moves a running foreground command to the background the same way (tmux users: Ctrl+B is the tmux prefix — send it through or double-tap). Background tasks list under the status bar and in `/tasks` (with `cancel <id>`) |
 | `web_search` | — | Exa web search (titles, URLs, highlights). With `EXA_API_KEY` uses the REST API (free Starter credits); without a key it uses Exa's keyless MCP free tier. `numResults` caps at 10 |
 | `web_fetch` | — | read a URL's full text via Exa (REST with `EXA_API_KEY`, else keyless MCP, else direct fetch); public http(s) only, local/private refused |
 | `ask_question` | — | Pauses and asks you a clarifying question with up to 4 options (or free text); your answer is returned to the model. Interactive sessions only; subagents cannot ask |

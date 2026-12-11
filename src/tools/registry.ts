@@ -1,6 +1,7 @@
 import type { ZodType } from "zod";
 import type { AskQuestionFn, ToolDefinition } from "../agent/types.js";
 import type { CheckpointStore } from "../checkpoint.js";
+import type { BackgroundTaskManager } from "./background.js";
 import type { TodoStore } from "../todo.js";
 import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
 import { askQuestion } from "./ask.js";
@@ -27,6 +28,8 @@ export interface ToolContext {
   checkpoints?: CheckpointStore;
   /** Present in the main agent (depth 0): lets `delegate` spawn children. */
   subagents?: { manager: SubagentManager; parent: SpawnContext };
+  /** Owns bash child processes; foreground commands can detach to background. */
+  backgroundTasks?: BackgroundTaskManager;
 }
 
 export interface ToolSpec {
