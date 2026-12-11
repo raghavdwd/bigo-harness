@@ -508,7 +508,17 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 export function filterSlashCommands(input: string, extra: SlashCommand[] = []): SlashCommand[] {
   if (!input.startsWith("/") || input.includes(" ")) return [];
   const q = input.toLowerCase();
-  return [...SLASH_COMMANDS, ...extra].filter((c) => c.name.startsWith(q));
+  // Bare "/" shows only built-in commands; skill commands appear once the
+  // user types a prefix (full skill list lives in the /skills picker).
+  const all = input.length <= 1 ? SLASH_COMMANDS : [...SLASH_COMMANDS, ...extra];
+  return all.filter((c) => c.name.startsWith(q));
+}
+
+/** [start, end) window of `pageSize` rows that keeps `selected` visible. */
+export function windowRange(length: number, selected: number, pageSize: number): [number, number] {
+  if (length <= pageSize) return [0, length];
+  const start = Math.max(0, Math.min(selected - Math.floor(pageSize / 2), length - pageSize));
+  return [start, start + pageSize];
 }
 
 // ----- input history --------------------------------------------------------

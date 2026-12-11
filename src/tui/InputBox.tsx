@@ -6,6 +6,7 @@ import {
   filterSlashCommands,
   historyNext,
   historyPrevious,
+  windowRange,
   type HistoryCursor,
   type SlashCommand,
 } from "./state.js";
@@ -54,6 +55,7 @@ export function InputBox({
   const menuOpen = !disabled && commands.length > 0 && menuDismissedFor !== value;
   const suggestionVisible = !disabled && !value && !!suggestionText && !suggestionDismissedLocal;
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));
+  const [menuStart, menuEnd] = windowRange(commands.length, selected, 8);
 
   const setText = (text: string, at = text.length) => {
     setValue(text);
@@ -209,15 +211,18 @@ export function InputBox({
     <Box flexDirection="column" marginTop={1}>
       {menuOpen && (
         <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
-          {commands.map((cmd, i) => (
-            <Box key={cmd.name} backgroundColor={i === selected ? col.selectionBg : undefined} paddingX={1}>
-              <Text color={i === selected ? col.text : col.muted}>
-                {i === selected ? <Text color={col.accent}>❯ </Text> : "  "}
-                <Text bold={i === selected}>{cmd.name}</Text>{" "}
-                <Text color={col.muted}>{cmd.description}</Text>
-              </Text>
-            </Box>
-          ))}
+          {commands.slice(menuStart, menuEnd).map((cmd, j) => {
+            const i = menuStart + j;
+            return (
+              <Box key={cmd.name} backgroundColor={i === selected ? col.selectionBg : undefined} paddingX={1}>
+                <Text color={i === selected ? col.text : col.muted}>
+                  {i === selected ? <Text color={col.accent}>❯ </Text> : "  "}
+                  <Text bold={i === selected}>{cmd.name}</Text>{" "}
+                  <Text color={col.muted}>{cmd.description}</Text>
+                </Text>
+              </Box>
+            );
+          })}
         </Box>
       )}
       <Box

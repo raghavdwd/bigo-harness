@@ -113,7 +113,7 @@ Agent Skills (the open `SKILL.md` standard) with progressive disclosure: the pro
 
 - **Locations (later wins):** `~/.agents/skills`, `~/.claude/skills`, `~/.bigo/skills` (global), then per ancestor from the git root to your cwd: `.agents/skills`, `.claude/skills`, `.bigo/skills`. Claude/OpenCode-written skills work as-is.
 - **Format:** a directory named after the skill containing `SKILL.md` with `name` + `description` frontmatter (description ≤1024 chars; skills without one are skipped). Optional fields: `allowed-tools` (advisory list, shown on load), `disable-model-invocation: true` (user-only: hidden from the model/tool), `user-invocable: false` (model-only: hidden from `/` invocation).
-- **Commands:** `/skills` lists discovered skills; `/<name> [request]` runs one with its content preloaded (also in slash autocomplete). Subagents can use skills only if their tool list includes `skill` (`general` and omitted-tools customs do by default).
+- **Commands:** `/skills` opens a searchable dropdown of all discovered skills (Enter runs a user-invocable one); `/<name> [request]` runs one directly with its content preloaded. Bare `/` autocomplete shows only built-in commands (windowed to 8 rows); skill commands appear once you type a prefix like `/cod`. Subagents can use skills only if their tool list includes `skill` (`general` and omitted-tools customs do by default).
 
 ```markdown
 <!-- .bigo/skills/code-review/SKILL.md -->

@@ -20,12 +20,8 @@ export function filterModels(models: ModelInfo[], query: string): ModelInfo[] {
   );
 }
 
-/** [start, end) window of `pageSize` rows that keeps `selected` visible. */
-export function windowRange(length: number, selected: number, pageSize: number): [number, number] {
-  if (length <= pageSize) return [0, length];
-  const start = Math.max(0, Math.min(selected - Math.floor(pageSize / 2), length - pageSize));
-  return [start, start + pageSize];
-}
+export { windowRange } from "./state.js";
+import { windowRange } from "./state.js";
 
 export function formatContext(ctx?: number): string {
   if (!ctx) return "";

@@ -1,11 +1,14 @@
+import { createElement } from "react";
 import fs from "node:fs";
+import { renderToString } from "ink";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { buildSystemPrompt } from "../src/prompt.js";
-import { loadSkills, parseAllowedTools } from "../src/skills/registry.js";
+import { loadSkills, parseAllowedTools, type SkillDef } from "../src/skills/registry.js";
+import { filterSkills, SkillsPicker } from "../src/tui/SkillsPicker.js";
 import { skill } from "../src/tools/skill.js";
 
 let home: string;
@@ -93,6 +96,53 @@ describe("skill discovery", () => {
       "web_search",
       "skill",
     ]);
+  });
+});
+
+describe("skills picker (/skills dropdown)", () => {
+  const fixture: SkillDef[] = [
+    {
+      name: "code-review",
+      description: "Review code for bugs and style",
+      dir: "/x/code-review",
+      file: "/x/code-review/SKILL.md",
+      source: "project",
+      disableModelInvocation: false,
+      userInvocable: true,
+      allowedTools: [],
+    },
+    {
+      name: "doc-writer",
+      description: "Writes documentation",
+      dir: "/x/doc-writer",
+      file: "/x/doc-writer/SKILL.md",
+      source: "global",
+      disableModelInvocation: false,
+      userInvocable: false,
+      allowedTools: [],
+    },
+  ];
+
+  it("filters by name/description", () => {
+    expect(filterSkills(fixture, "review").map((s) => s.name)).toEqual(["code-review"]);
+    expect(filterSkills(fixture, "documentation").map((s) => s.name)).toEqual(["doc-writer"]);
+    expect(filterSkills(fixture, "")).toHaveLength(2);
+  });
+
+  it("renders all skills with source and invocation flags", () => {
+    const out = renderToString(
+      createElement(SkillsPicker, {
+        skills: fixture,
+        onSelect: () => {},
+        onClose: () => {},
+        width: 100,
+      }),
+      { columns: 100 },
+    ).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(out).toContain("Skills");
+    expect(out).toContain("code-review");
+    expect(out).toContain("doc-writer");
+    expect(out).toContain("model-only");
   });
 });
 

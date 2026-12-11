@@ -128,6 +128,12 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("/")).toHaveLength(14);
   });
 
+  it("hides skill commands on bare '/', shows them once a prefix is typed", () => {
+    const extra = [{ name: "/code-review", description: "Review code" }];
+    expect(filterSlashCommands("/", extra).map((c) => c.name)).not.toContain("/code-review");
+    expect(filterSlashCommands("/cod", extra).map((c) => c.name)).toEqual(["/code-review"]);
+  });
+
   it("navigates history and restores the draft", () => {
     const history = addToHistory(addToHistory([], "first"), "second");
     const cursor = { index: null, draft: "draft" };

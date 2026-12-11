@@ -25,8 +25,9 @@ import { PermissionsPicker } from "./PermissionsPicker.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
 import { SessionPicker } from "./SessionPicker.js";
+import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
-import { buildSkillInvocationTask, loadSkills } from "../skills/registry.js";
+import { buildSkillInvocationTask, loadSkills, type SkillDef } from "../skills/registry.js";
 import {
   createInitialState,
   entriesFromMessages,
@@ -85,6 +86,8 @@ export function App(props: AppProps) {
   const [providerStatuses, setProviderStatuses] = useState(props.providerStatuses);
   const [apiKeyDef, setApiKeyDef] = useState<ProviderDef | null>(null);
   const [sessionPickerOpen, setSessionPickerOpen] = useState(false);
+  const [skillsPickerOpen, setSkillsPickerOpen] = useState(false);
+  const [skillList, setSkillList] = useState<SkillDef[]>([]);
   const [permissionsPickerOpen, setPermissionsPickerOpen] = useState(false);
   const [permissionMode, setPermissionMode] = useState(props.initialPermissionMode);
   const permissionModeRef = useRef(permissionMode);
@@ -104,10 +107,10 @@ export function App(props: AppProps) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!state.running && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen) return;
+    if (!state.running && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen]);
+  }, [state.running, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -340,18 +343,8 @@ export function App(props: AppProps) {
           return;
         }
         case "/skills": {
-          const skills = loadSkills(props.cwd);
-          dispatch({
-            type: "system",
-            text: skills.length
-              ? skills
-                  .map(
-                    (s) =>
-                      `${s.name} — ${s.description} (${s.source}${s.disableModelInvocation ? ", user-only" : ""}${s.userInvocable ? "" : ", model-only"})`,
-                  )
-                  .join("\n")
-              : "(no skills found — add one under ~/.bigo/skills/<name>/SKILL.md or .bigo/skills/<name>/SKILL.md)",
-          });
+          setSkillList(loadSkills(props.cwd));
+          setSkillsPickerOpen(true);
           return;
         }
         case "/tools":
@@ -420,7 +413,7 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef || state.pendingQuestion) return; // pickers/prompts own the keyboard while open
+    if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion) return; // pickers/prompts own the keyboard while open
     if (key.ctrl && input === "o") {
       setShowFullResults((v) => !v);
       return;
@@ -469,6 +462,19 @@ export function App(props: AppProps) {
             dispatch({ type: "system", text: `Theme set to ${t.label} (${t.name})` });
           }}
           onClose={() => setThemePickerOpen(false)}
+          width={width}
+        />
+      )}
+      {skillsPickerOpen && (
+        <SkillsPicker
+          skills={skillList}
+          onSelect={(skill) => {
+            setSkillsPickerOpen(false);
+            void runner.run(buildSkillInvocationTask(skill, ""), {
+              displayText: `/${skill.name}`,
+            });
+          }}
+          onClose={() => setSkillsPickerOpen(false)}
           width={width}
         />
       )}
@@ -538,11 +544,11 @@ export function App(props: AppProps) {
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || state.pendingQuestion !== null || pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef !== null}
+        disabled={state.running || state.pendingPermission !== null || state.pendingQuestion !== null || pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef !== null}
         placeholder={
           state.pendingQuestion
             ? "Answer the question above…"
-            : pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef
+            : pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef
               ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
