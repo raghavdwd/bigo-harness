@@ -18,6 +18,7 @@ export const ENV_KEYS = {
   altScreen: "BIGO_ALT_SCREEN",
   suggestions: "BIGO_SUGGESTIONS",
   learning: "BIGO_LEARNING",
+  promptCacheKey: "BIGO_PROMPT_CACHE_KEY",
   home: "HOME",
   noColor: "NO_COLOR",
   legacy: {
@@ -33,6 +34,7 @@ export const ENV_KEYS = {
     altScreen: "AI_HARNESS_ALT_SCREEN",
     suggestions: "AI_HARNESS_SUGGESTIONS",
     learning: "AI_HARNESS_LEARNING",
+    promptCacheKey: "AI_HARNESS_PROMPT_CACHE_KEY",
   },
 } as const;
 
@@ -79,6 +81,7 @@ export interface AppEnv {
   altScreen?: string;
   suggestions?: string;
   learning?: string;
+  promptCacheKey?: string;
   harnessHome?: string;
   home?: string;
   noColor: boolean;
@@ -101,6 +104,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     altScreen: pick(env, ENV_KEYS.altScreen, legacy.altScreen),
     suggestions: pick(env, ENV_KEYS.suggestions, legacy.suggestions),
     learning: pick(env, ENV_KEYS.learning, legacy.learning),
+    promptCacheKey: pick(env, ENV_KEYS.promptCacheKey, legacy.promptCacheKey),
     harnessHome: pick(env, ENV_KEYS.harnessHome, legacy.harnessHome),
     home: env[ENV_KEYS.home] || undefined,
     noColor: env[ENV_KEYS.noColor] !== undefined,

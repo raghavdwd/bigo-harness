@@ -25,6 +25,7 @@ import {
 afterEach(() => {
   delete process.env.OPENAI_API_KEY;
   delete process.env.CMD_API_KEY;
+  delete process.env.BIGO_PROMPT_CACHE_KEY;
 });
 
 describe("provider registry", () => {
@@ -119,6 +120,29 @@ describe("createProvider + listModels", () => {
     expect(url).toBe("https://api.commandcode.ai/provider/v1/models");
     expect(auth).toBe("Bearer cmd-test-key");
     expect(models.map((m) => m.id)).toEqual(["deepseek/deepseek-v4-flash", "some/model-no-field"]);
+  });
+
+  it("sends prompt_cache_key for every provider, honoring BIGO_PROMPT_CACHE_KEY", async () => {
+    const bodies: any[] = [];
+    const fetchFn = (async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }) as unknown as typeof fetch;
+    const msgs = [{ role: "system" as const, content: "SYS" }];
+
+    await createProvider("groq", { fetchFn }).stream("m", msgs, [], () => {});
+    expect(typeof bodies[0].prompt_cache_key).toBe("string");
+
+    process.env.BIGO_PROMPT_CACHE_KEY = "shared-key";
+    await createProvider("commandcode", { fetchFn }).stream("m", msgs, [], () => {});
+    expect(bodies[1].prompt_cache_key).toBe("shared-key");
+
+    process.env.BIGO_PROMPT_CACHE_KEY = "off";
+    await createProvider("openai", { fetchFn }).stream("m", msgs, [], () => {});
+    expect(bodies[2]).not.toHaveProperty("prompt_cache_key");
   });
 
   it("throws for unknown providers", () => {

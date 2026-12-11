@@ -160,6 +160,14 @@ export interface CreateProviderOptions {
   fallbackModel?: string;
   timeoutMs?: number;
   maxRetries?: number;
+  /** Explicit `prompt_cache_key` for all requests; `false` disables it. Defaults to `BIGO_PROMPT_CACHE_KEY`, else derived per request. */
+  promptCacheKey?: string | false;
+}
+
+function envPromptCacheKey(env: NodeJS.ProcessEnv): string | false | undefined {
+  const value = readEnv(env).promptCacheKey;
+  if (value === undefined) return undefined;
+  return ["0", "false", "off", "no"].includes(value.toLowerCase()) ? false : value;
 }
 
 export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}): Provider {
@@ -176,6 +184,7 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
     name: def.label,
     title: def.title,
     cachePrompt: def.id === "openrouter",
+    promptCacheKey: opts.promptCacheKey ?? envPromptCacheKey(process.env),
     fallbackModel: opts.fallbackModel,
     chatCompletionsOnly: def.chatCompletionsOnly,
     timeoutMs: opts.timeoutMs,
