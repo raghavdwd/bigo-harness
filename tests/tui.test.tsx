@@ -8,6 +8,7 @@ import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
 import { EntryView, estimateEntryLines, Transcript, TranscriptViewport } from "../src/tui/Transcript.js";
+import { findTranscriptMatches, locateTranscriptMatch } from "../src/tui/TranscriptSearch.js";
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
 import { createMouseWheelReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
@@ -21,6 +22,7 @@ import {
   historyNext,
   historyPrevious,
   tuiReducer,
+  type Entry,
   type TuiState,
 } from "../src/tui/state.js";
 
@@ -259,6 +261,29 @@ describe("multiline input", () => {
     } finally {
       instance.unmount();
     }
+  });
+});
+
+describe("transcript search", () => {
+  const entries: Entry[] = [
+    { id: 1, kind: "system", text: "BigO · started\nFind an error[1]" },
+    { id: 2, kind: "assistant", text: "Discussed ERROR[1] and error1." },
+    { id: 3, kind: "tool", name: "read_file", argsSummary: "file.ts", status: "done", result: "start\nError[1] hidden output\nother" },
+  ];
+
+  it("matches literal text in collapsed tool results and skips the welcome message", () => {
+    expect(findTranscriptMatches(entries, "error[1]")).toMatchObject([
+      { entryId: 2, label: "Assistant", start: 10, end: 18 },
+      { entryId: 3, label: "read_file", line: "Error[1] hidden output" },
+    ]);
+    expect(findTranscriptMatches(entries, " ")).toEqual([]);
+  });
+
+  it("locates the selected result in rendered rows with ANSI formatting", async () => {
+    const [match] = findTranscriptMatches(entries, "hidden output");
+    const rendered = await renderFrame(createElement(EntryView, { entry: entries[2], spinner: "", showFullResults: true }));
+    const row = locateTranscriptMatch(rendered.replace("hidden output", "\x1b[1mhidden\x1b[22m output"), match);
+    expect(rendered.split("\n")[row]).toContain("Error[1] hidden output");
   });
 });
 

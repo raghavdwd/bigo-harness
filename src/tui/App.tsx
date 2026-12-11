@@ -1,6 +1,6 @@
 import path from "node:path";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { Box, useApp, useBoxMetrics, useInput, useWindowSize, type DOMElement } from "ink";
+import { Box, renderToString, Text, useApp, useBoxMetrics, useInput, useWindowSize, type DOMElement } from "ink";
 import type { ModelInfo, Provider } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
 import { saveSelection } from "../config/userConfig.js";
@@ -25,7 +25,8 @@ import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionsPicker } from "./PermissionsPicker.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
-import { PermissionPrompt, Transcript, TranscriptViewport } from "./Transcript.js";
+import { EntryView, PermissionPrompt, Transcript, TranscriptViewport } from "./Transcript.js";
+import { locateTranscriptMatch, MatchExcerpt, TranscriptSearch, type TranscriptMatch } from "./TranscriptSearch.js";
 import { useMouseWheel } from "./mouse.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { SkillsPicker } from "./SkillsPicker.js";
@@ -71,7 +72,7 @@ export interface AppProps {
 }
 
 const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /remember <text> /memory [forget <text>|clear] /learning [on|off] /tools /session /clear /exit
-Enter: send · Shift+Enter or Ctrl+J: newline · Ctrl+V: attach clipboard image · Esc: remove last draft image · ↑/↓: move caret, history, or menu · Tab: complete · Shift+Tab: cycle permission mode · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
+Enter: send · Shift+Enter or Ctrl+J: newline · Ctrl+F: find in transcript · Ctrl+V: attach clipboard image · Esc: remove last draft image · ↑/↓: move caret, history, or menu · Tab: complete · Shift+Tab: cycle permission mode · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
   const { exit } = useApp();
@@ -108,6 +109,9 @@ export function App(props: AppProps) {
   const [showFullResults, setShowFullResults] = useState(false);
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [openedMatch, setOpenedMatch] = useState<{ entry: Entry; match: TranscriptMatch; offset: number; rows: number } | null>(null);
+  const focusedEntryRef = useRef<DOMElement>(null);
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
   const { height: viewportHeight } = useBoxMetrics(viewportRef);
@@ -233,6 +237,7 @@ export function App(props: AppProps) {
     const trimmed = raw.trim();
     if ((!trimmed && !images.length) || state.running || state.pendingPermission) return;
     setScrollTopLine(null);
+    setOpenedMatch(null);
 
     if (!multiline && !images.length && trimmed.startsWith("/")) {
       const [cmd, ...rest] = trimmed.split(/\s+/);
@@ -515,9 +520,37 @@ export function App(props: AppProps) {
 
   const modalOpen = pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen ||
     skillsPickerOpen || apiKeyDef !== null || state.pendingQuestion !== null;
+  const searchBlocked = modalOpen || state.pendingPermission !== null;
+  const searchVisible = searchOpen && !searchBlocked;
   const chromeLines = 8 + (state.pendingPermission || state.pendingQuestion ? 3 : 0) + (modalOpen ? 12 : 0);
   const maxScrollTop = Math.max(0, contentHeight - viewportHeight);
   const scrollTop = Math.min(scrollTopLine ?? maxScrollTop, maxScrollTop);
+
+  useEffect(() => {
+    if (searchBlocked) setSearchOpen(false);
+  }, [searchBlocked]);
+
+  useEffect(() => {
+    if (!openedMatch || !props.alternateScreen) return;
+    const top = focusedEntryRef.current?.yogaNode?.getComputedTop();
+    if (top !== undefined) setScrollTopLine(top + openedMatch.offset);
+  }, [openedMatch, props.alternateScreen]);
+
+  const openSearchMatch = (match: TranscriptMatch) => {
+    const entry = state.entries.find((entry) => entry.id === match.entryId) ??
+      state.active.find((entry) => entry.id === match.entryId);
+    if (!entry) return;
+    const entryWidth = props.alternateScreen ? width : Math.max(1, width - 2);
+    const frame = renderToString(
+      <ThemeProvider theme={theme}>
+        <EntryView entry={entry} spinner="" width={entryWidth} showFullResults />
+      </ThemeProvider>,
+      { columns: entryWidth },
+    );
+    const offset = Math.max(0, locateTranscriptMatch(frame, match) - 1);
+    setOpenedMatch({ entry, match, offset, rows: frame.split("\n").length });
+    setSearchOpen(false);
+  };
 
   const scrollTranscript = (delta: number) => {
     setScrollTopLine((current) => {
@@ -529,9 +562,15 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (modalOpen) return;
+    if (modalOpen || searchVisible || key.eventType === "release") return;
     if (key.ctrl && input === "o") {
-      setShowFullResults((v) => !v);
+      if (openedMatch?.entry.kind === "tool" || openedMatch?.entry.kind === "subagent") setOpenedMatch(null);
+      else setShowFullResults((v) => !v);
+      return;
+    }
+    if (key.ctrl && input === "f") {
+      if (!props.alternateScreen) setOpenedMatch(null);
+      setSearchOpen(true);
       return;
     }
     if (state.pendingPermission) {
@@ -558,7 +597,7 @@ export function App(props: AppProps) {
   });
 
   useMouseWheel(props.alternateScreen, (direction) => {
-    if (!modalOpen && !state.pendingPermission) scrollTranscript(direction * 3);
+    if (!searchBlocked && !searchVisible) scrollTranscript(direction * 3);
   });
 
   const spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
@@ -669,27 +708,37 @@ export function App(props: AppProps) {
           width={width}
         />
       )}
-      <InputBox
-        disabled={state.running || state.pendingPermission !== null || modalOpen}
-        placeholder={
-          state.pendingQuestion
-            ? "Answer the question above…"
-            : modalOpen
-              ? "Close the picker (Esc) to type"
-            : state.pendingPermission
-              ? "Waiting for permission…"
-              : state.running
-                ? "Agent is running… (Ctrl-C to interrupt)"
-                : "Type a message, / for commands"
-        }
-        onSubmit={handleSubmit}
-        onExit={() => exit()}
-        onCyclePermissionMode={cyclePermissionMode}
-        extraSlashCommands={skillCommands}
-        suggestionText={state.suggestion}
-        onAcceptSuggestion={() => dispatch({ type: "suggestion_clear" })}
-        onDismissSuggestion={() => dispatch({ type: "suggestion_dismiss" })}
-      />
+      <Box display={searchVisible ? "none" : "flex"} flexDirection="column">
+        <InputBox
+          disabled={state.running || searchBlocked || searchVisible}
+          placeholder={
+            state.pendingQuestion
+              ? "Answer the question above…"
+              : modalOpen
+                ? "Close the picker (Esc) to type"
+                : state.pendingPermission
+                  ? "Waiting for permission…"
+                  : state.running
+                    ? "Agent is running… (Ctrl-C to interrupt)"
+                    : "Type a message, / for commands"
+          }
+          onSubmit={handleSubmit}
+          onExit={() => exit()}
+          onCyclePermissionMode={cyclePermissionMode}
+          extraSlashCommands={skillCommands}
+          suggestionText={state.suggestion}
+          onAcceptSuggestion={() => dispatch({ type: "suggestion_clear" })}
+          onDismissSuggestion={() => dispatch({ type: "suggestion_dismiss" })}
+        />
+      </Box>
+      {searchVisible && (
+        <TranscriptSearch
+          entries={state.entries}
+          active={state.active}
+          onOpen={openSearchMatch}
+          onClose={() => setSearchOpen(false)}
+        />
+      )}
       <StatusBar
         running={state.running}
         elapsedMs={elapsedMs}
@@ -715,9 +764,34 @@ export function App(props: AppProps) {
         overflowY={props.alternateScreen ? "hidden" : undefined}
       >
         {props.alternateScreen ? (
-          <TranscriptViewport {...transcriptProps} offset={scrollTop} viewportRef={viewportRef} contentRef={contentRef} />
+          <TranscriptViewport
+            {...transcriptProps}
+            offset={scrollTop}
+            viewportRef={viewportRef}
+            contentRef={contentRef}
+            focusedEntryId={openedMatch?.entry.id}
+            focusedEntryRef={focusedEntryRef}
+          />
         ) : (
-          <Transcript {...transcriptProps} height={height} chromeLines={chromeLines} />
+          <>
+            <Transcript {...transcriptProps} height={height} chromeLines={chromeLines} />
+            {openedMatch && (
+              <Box flexDirection="column" borderStyle="round" borderColor={theme.colors.border}>
+                <Text color={theme.colors.muted} wrap="truncate-end">{openedMatch.match.label} · Search result</Text>
+                <MatchExcerpt match={openedMatch.match} />
+                <Box maxHeight={Math.min(6, openedMatch.rows - openedMatch.offset)} overflowY="hidden">
+                  <TranscriptViewport
+                    entries={[openedMatch.entry]}
+                    active={[]}
+                    spinner={spinner}
+                    width={Math.max(1, width - 2)}
+                    showFullResults
+                    offset={openedMatch.offset}
+                  />
+                </Box>
+              </Box>
+            )}
+          </>
         )}
         {controls}
       </Box>

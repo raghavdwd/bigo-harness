@@ -62,7 +62,7 @@ function ToolCard({
         <Text color={color} bold>{icon}</Text> <Text bold color={c.text}>{entry.name}</Text>{" "}
         <Text color={c.muted}>{entry.argsSummary}</Text>
       </Text>
-      {entry.preview && <DiffText text={entry.preview} />}
+      {entry.preview && <DiffText text={entry.preview} maxLines={expanded ? Infinity : DIFF_PREVIEW_LINES} />}
       {entry.status !== "running" &&
         (entry.result ?? entry.resultPreview) &&
         (expanded ? (
@@ -362,23 +362,33 @@ export function TranscriptViewport({
   offset,
   viewportRef,
   contentRef,
+  focusedEntryId,
+  focusedEntryRef,
 }: TranscriptProps & {
   offset: number;
   viewportRef?: Ref<DOMElement>;
   contentRef?: Ref<DOMElement>;
+  focusedEntryId?: number;
+  focusedEntryRef?: Ref<DOMElement>;
 }) {
   return (
     <Box ref={viewportRef} flexDirection="column" width={width} overflowY="hidden" contentOffsetY={offset}>
       <Box ref={contentRef} flexDirection="column" flexShrink={0}>
-        {[...entries, ...active].map((entry) => (
-          <ViewportEntry
-            key={entry.id}
-            entry={entry}
-            spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
-            width={width}
-            showFullResults={showFullResults}
-          />
-        ))}
+        {[...entries, ...active].map((entry) => {
+          const focused = entry.id === focusedEntryId;
+          const view = (
+            <ViewportEntry
+              key={entry.id}
+              entry={entry}
+              spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
+              width={width}
+              showFullResults={showFullResults || focused}
+            />
+          );
+          return focused ? (
+            <Box key={entry.id} ref={focusedEntryRef} flexDirection="column" flexShrink={0}>{view}</Box>
+          ) : view;
+        })}
       </Box>
     </Box>
   );
