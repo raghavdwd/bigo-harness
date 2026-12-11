@@ -80,6 +80,7 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 - **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny. For bash there’s also **`A` — always allow this exact command**, persisted in `~/.bigo/config.json` (`bashAllowlist`) and honored in later sessions (still denied under `plan`). Manage rules with `/permissions allowlist` and `/permissions allowlist remove <command|index>`.
 - **CLI/env:** `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), `BIGO_PERMISSION_MODE`. Precedence: flags > env > saved preference — except yolo, which is never read back from saved config.
 - Read-only tools (`read_file`, `grep`, `list_files`, `web_search`) are allowed in every mode, including `plan`.
+- The system prompt states the current mode and its implications on every run (e.g. in `plan` the model is told writes/shell will be denied; in `ask`, that a denial means the action did not happen), plus anti-hallucination rules: only report observed facts/outputs, never invent file contents, line numbers, test results or URLs, distinguish attempted/completed/verified, and say “unverified” when tests weren’t run. Tab/`/permissions` switches apply from the next task.
 
 Planned extensions: per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
 

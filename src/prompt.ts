@@ -8,6 +8,7 @@ import {
   MAX_INSTRUCTIONS_CHARS,
 } from "./config/constants.js";
 import { readEnv, resolveHarnessHome } from "./config/env.js";
+import type { PermissionMode } from "./permissions.js";
 import { walkFiles } from "./tools/paths.js";
 
 function readSnippet(cwd: string, name: string, max = CONTEXT_SNIPPET_CHARS): string | undefined {
@@ -93,8 +94,29 @@ export function discoverInstructionFiles(
 export interface BuildPromptOptions {
   /** Complete custom-instruction layer (caller combines env + saved + flag), applied last. */
   customInstructions?: string;
+  /** Current permission mode, stated in the prompt so the model never assumes approval. */
+  permissionMode?: PermissionMode;
   env?: NodeJS.ProcessEnv;
 }
+
+const PERMISSION_MODE_GUIDANCE: Record<PermissionMode, string[]> = {
+  ask: [
+    "Mutating tools (write_file, edit_file, bash) require the user's approval when you call them; BigO prompts automatically — do not ask for permission in prose first.",
+    "A denied tool call means the action did NOT happen. Report it as denied/blocked, adapt, and never claim it succeeded.",
+  ],
+  "accept-edits": [
+    "File writes/edits are auto-approved; bash still requires the user's approval when you call it.",
+    "A denied bash call means the command did NOT run. Report it as denied/blocked, never as executed.",
+  ],
+  yolo: [
+    "All tools are auto-approved and run without prompting. Auto-approval does not expand the task scope: only take actions reasonably within the user's request.",
+    "Still verify outcomes with tools; an executed tool call is not proof the task succeeded.",
+  ],
+  plan: [
+    "This is a read-only mode: write_file, edit_file and bash calls will be denied. Do not call them expecting success — explore, answer, or present a plan instead.",
+    "If the task requires changes, say so plainly and describe the change you would make rather than claiming to have made it.",
+  ],
+};
 
 export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): string {
   const env = opts.env ?? process.env;
@@ -106,15 +128,26 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- Use tools to inspect the project before editing; do not guess file contents.",
     "- Prefer edit_file for small changes, write_file for new files. Make minimal, focused changes.",
     "- After changing code, verify with bash (run the project's tests/build when available) and report what you ran.",
-    "- If a tool call is denied or fails, read the error and adapt; do not retry the identical failing call.",
+    "- If a tool call is denied or fails, read the error and adapt; do not retry the identical failing call, and never report it as successful.",
     "- Never claim success for something you did not actually do or verify.",
-    "- Use web_search for current or external information you are not sure about, and cite the result URLs.",
+    "- Only state facts you observed in this conversation: the user's words, files you read, tool outputs, and search results. Never invent file contents, line numbers, command output, test results, URLs, API signatures, or quotes.",
+    "- Report status precisely: distinguish attempted, completed, failed/denied, and verified. If you did not run tests, say the change is unverified rather than done.",
+    "- If you do not know something or the evidence is insufficient, say so (or check with a tool) instead of guessing.",
+    "- Use web_search for current or external information you are not sure about, and cite the specific URLs it returned; never invent sources or quotes.",
     "",
     `Working directory: ${cwd}`,
     "",
     "Project files (top levels):",
     tree.join("\n") || "(empty)",
   ];
+
+  if (opts.permissionMode) {
+    parts.push(
+      "",
+      `Current permission mode: ${opts.permissionMode}`,
+      ...PERMISSION_MODE_GUIDANCE[opts.permissionMode].map((l) => `- ${l}`),
+    );
+  }
 
   const readme = readSnippet(cwd, "README.md");
   if (readme) parts.push("", "README.md (excerpt):", readme);

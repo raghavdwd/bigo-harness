@@ -291,7 +291,10 @@ async function main(): Promise<void> {
       model,
       cwd,
       task,
-      systemPrompt: buildSystemPrompt(cwd, { customInstructions: effectiveCustom() }),
+      systemPrompt: buildSystemPrompt(cwd, {
+        customInstructions: effectiveCustom(),
+        permissionMode: currentPermissionMode,
+      }),
       history,
       maxSteps: args.maxSteps,
       maxCostUsd: args.maxCostUsd,
@@ -341,7 +344,8 @@ async function main(): Promise<void> {
         initialProviderId,
         initialTheme,
         cwd,
-        buildPrompt: (custom?: string) => buildSystemPrompt(cwd, { customInstructions: custom }),
+        buildPrompt: (custom?: string, permissionMode?: PermissionMode) =>
+          buildSystemPrompt(cwd, { customInstructions: custom, permissionMode }),
         initialCustomInstructions: effectiveCustom(),
         session,
         initialEntries: entriesFromMessages(startupHistory),

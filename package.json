@@ -1,6 +1,6 @@
 {
   "name": "bigo-harness",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "BigO Harness — a bounded, from-scratch coding-agent CLI in TypeScript (multi-provider, tool calling, diff permissions, cost budgets).",
   "type": "module",
   "private": true,

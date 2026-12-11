@@ -35,7 +35,7 @@ export interface AppProps {
   initialProviderId: string;
   initialTheme: Theme;
   cwd: string;
-  buildPrompt: (customInstructions?: string) => string;
+  buildPrompt: (customInstructions?: string, permissionMode?: PermissionMode) => string;
   initialCustomInstructions?: string;
   session: SessionStore;
   initialEntries?: Entry[];
@@ -176,7 +176,7 @@ export function App(props: AppProps) {
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
     cwd: props.cwd,
-    getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current),
+    getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current),
     session: activeSession,
     getPermissionMode: () => permissionModeRef.current,
     maxSteps: props.maxSteps,

@@ -62,6 +62,34 @@ describe("instruction discovery", () => {
     expect(bigoGlobals[0].scope).toBe("global");
   });
 
+  it("states the permission mode and its implications", () => {
+    const ask = buildSystemPrompt(home, { env, permissionMode: "ask" });
+    expect(ask).toContain("Current permission mode: ask");
+    expect(ask).toContain("do not ask for permission in prose");
+    expect(ask).toContain("A denied tool call means the action did NOT happen");
+
+    const edits = buildSystemPrompt(home, { env, permissionMode: "accept-edits" });
+    expect(edits).toContain("Current permission mode: accept-edits");
+    expect(edits).toContain("bash still requires the user's approval");
+
+    const yolo = buildSystemPrompt(home, { env, permissionMode: "yolo" });
+    expect(yolo).toContain("Current permission mode: yolo");
+    expect(yolo).toContain("does not expand the task scope");
+
+    const plan = buildSystemPrompt(home, { env, permissionMode: "plan" });
+    expect(plan).toContain("Current permission mode: plan");
+    expect(plan).toContain("read-only mode");
+    expect(plan).toContain("Do not call them expecting success");
+  });
+
+  it("always includes anti-hallucination rules", () => {
+    const prompt = buildSystemPrompt(home, { env });
+    expect(prompt).toContain("Never invent file contents, line numbers, command output");
+    expect(prompt).toContain("distinguish attempted, completed, failed/denied, and verified");
+    expect(prompt).toContain("unverified rather than done");
+    expect(prompt).not.toContain("Current permission mode:");
+  });
+
   it("custom instructions are appended last, after local files", () => {
     const repo = path.join(home, "repo");
     fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
