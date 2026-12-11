@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text, useInput, usePaste } from "ink";
+import { MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage } from "../images.js";
+import { readClipboardImage } from "./clipboard.js";
 import { useTheme } from "./theme.js";
 import {
   addToHistory,
   filterSlashCommands,
   historyNext,
   historyPrevious,
+  imageAttachmentLabel,
   windowRange,
   type HistoryCursor,
   type SlashCommand,
@@ -34,10 +37,9 @@ export function InputBox({
 }: {
   disabled: boolean;
   placeholder: string;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, images: readonly DraftImage[]) => void;
   onExit: () => void;
-  /** Tab (Shift+Tab backwards) when no slash menu is open. */
-  onCyclePermissionMode?: (dir: 1 | -1) => void;
+  onCyclePermissionMode?: () => void;
   /** Ghost follow-up suggestion shown in the empty input; Tab accepts it. */
   suggestionText?: string | null;
   onAcceptSuggestion?: () => void;
@@ -53,6 +55,9 @@ export function InputBox({
   const [histCursor, setHistCursor] = useState<HistoryCursor>({ index: null, draft: "" });
   const [slashIndex, setSlashIndex] = useState(0);
   const [menuDismissedFor, setMenuDismissedFor] = useState<string | null>(null);
+  const [images, setImages] = useState<DraftImage[]>([]);
+  const [clipboardStatus, setClipboardStatus] = useState("");
+  const pasteRef = useRef<AbortController | null>(null);
   // Guard against duplicate Enter events (CRLF/key-repeat) submitting twice
   // before React state updates flush: reset on any non-Return key.
   const submittedRef = useRef(false);
@@ -60,10 +65,11 @@ export function InputBox({
   useEffect(() => {
     setSuggestionDismissedLocal(false);
   }, [suggestionText]);
+  useEffect(() => () => pasteRef.current?.abort(), [disabled]);
 
   const commands = filterSlashCommands(value, extraSlashCommands);
-  const menuOpen = !disabled && commands.length > 0 && menuDismissedFor !== value;
-  const suggestionVisible = !disabled && !value && !!suggestionText && !suggestionDismissedLocal;
+  const menuOpen = !disabled && !images.length && commands.length > 0 && menuDismissedFor !== value;
+  const suggestionVisible = !disabled && !images.length && !value && !!suggestionText && !suggestionDismissedLocal;
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));
   const [menuStart, menuEnd] = windowRange(commands.length, selected, 8);
 
@@ -82,14 +88,54 @@ export function InputBox({
   };
 
   const submit = (text: string) => {
-    if (submittedRef.current || !text.trim()) return;
+    if (submittedRef.current || pasteRef.current || (!text.trim() && !images.length)) return;
     submittedRef.current = true;
-    setHistory((h) => addToHistory(h, text));
+    if (text.trim()) setHistory((h) => addToHistory(h, text));
     setHistCursor({ index: null, draft: "" });
     setText("");
-    submittedRef.current = true;
-    onSubmit(text);
+    setImages([]);
+    setClipboardStatus("");
+    onSubmit(text, images);
   };
+
+  const insertText = (input: string) => {
+    const clean = input.replace(/[\r\n]+/g, " ");
+    const text = value.slice(0, cursor) + clean + value.slice(cursor);
+    setText(text, cursor + clean.length);
+    setHistCursor({ index: null, draft: text });
+    setClipboardStatus("");
+  };
+
+  const pasteImage = async () => {
+    if (pasteRef.current) return;
+    const draftBytes = images.reduce((total, image) => total + image.bytes.length, 0);
+    if (images.length >= MAX_REQUEST_IMAGES || draftBytes >= MAX_REQUEST_IMAGE_BYTES) {
+      setClipboardStatus("Draft image limit reached (8 images or 10 MiB).");
+      return;
+    }
+    const controller = new AbortController();
+    pasteRef.current = controller;
+    setClipboardStatus("Reading clipboard image…");
+    try {
+      const image = await readClipboardImage(controller.signal);
+      if (controller.signal.aborted) return;
+      if (draftBytes + image.bytes.length > MAX_REQUEST_IMAGE_BYTES) {
+        setClipboardStatus("Draft images would exceed the 10 MiB limit.");
+        return;
+      }
+      setImages((draft) => [...draft, image]);
+      setClipboardStatus("");
+    } catch (err) {
+      if (!controller.signal.aborted) setClipboardStatus((err as Error).message);
+    } finally {
+      if (pasteRef.current === controller) pasteRef.current = null;
+    }
+  };
+
+  usePaste((text) => {
+    submittedRef.current = false;
+    insertText(text);
+  }, { isActive: !disabled });
 
   useInput(
     (input, key) => {
@@ -100,7 +146,10 @@ export function InputBox({
             onExit();
             return;
           case "d":
-            if (!value) onExit();
+            if (!value && !images.length) onExit();
+            return;
+          case "v":
+            if (key.eventType !== "release") void pasteImage();
             return;
           case "u":
             setText(value.slice(cursor));
@@ -127,7 +176,15 @@ export function InputBox({
       }
 
       if (key.escape) {
-        if (menuOpen) setMenuDismissedFor(value);
+        if (pasteRef.current) {
+          pasteRef.current.abort();
+          pasteRef.current = null;
+          setClipboardStatus("");
+        } else if (images.length) {
+          setImages((draft) => draft.slice(0, -1));
+          setClipboardStatus("");
+        } else if (clipboardStatus) setClipboardStatus("");
+        else if (menuOpen) setMenuDismissedFor(value);
         else if (suggestionVisible) {
           setSuggestionDismissedLocal(true);
           onDismissSuggestion?.();
@@ -136,19 +193,20 @@ export function InputBox({
       }
 
       if (key.tab) {
-        if (menuOpen) {
+        if (key.shift) {
+          onCyclePermissionMode?.();
+        } else if (menuOpen) {
           const cmd = commands[selected];
           const next = cmd.name === "/model" ? `${cmd.name} ` : cmd.name;
           setText(next);
-        } else if (suggestionVisible && !key.shift) {
+        } else if (suggestionVisible) {
           acceptSuggestion();
-        } else {
-          onCyclePermissionMode?.(key.shift ? -1 : 1);
         }
         return;
       }
 
       if (key.return) {
+        if (pasteRef.current) return;
         if (menuOpen) {
           const cmd = commands[selected];
           if (value !== cmd.name) {
@@ -209,12 +267,7 @@ export function InputBox({
         return;
       }
 
-      if (input) {
-        const clean = input.replace(/[\r\n]+/g, " ");
-        setText(value.slice(0, cursor) + clean + value.slice(cursor), cursor + clean.length);
-        // Typing starts a fresh draft relative to history navigation.
-        setHistCursor({ index: null, draft: value.slice(0, cursor) + clean + value.slice(cursor) });
-      }
+      if (input) insertText(input);
     },
     { isActive: !disabled },
   );
@@ -262,9 +315,11 @@ export function InputBox({
             </>
           ) : (
             <>
-              <CursorGlyph char={"\u00A0"} /> <Text color={col.muted}>{placeholder}</Text>
+              <CursorGlyph char={"\u00A0"} />{!images.length && <Text color={col.muted}> {placeholder}</Text>}
             </>
           )}
+          {images.length > 0 && <Text color={col.muted}> {imageAttachmentLabel(images.length)}</Text>}
+          {clipboardStatus && <Text color={col.muted}> {clipboardStatus}</Text>}
         </Text>
       </Box>
     </Box>

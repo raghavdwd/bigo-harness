@@ -75,7 +75,7 @@ Options:
   --theme <name>      UI theme (built-in or ~/.bigo/themes/*.json / .bigo/themes/*.json)
   --yes               auto-allow write/bash tools (use carefully; same as --yolo)
   --yolo              bypass all permission prompts, session only (use carefully)
-  --permission-mode <mode>  ask | accept-edits | yolo | plan
+  --permission-mode <mode>  ask | accept-edits | auto (yolo) | plan
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
   --fallback-model <id>  model to fall back to if the primary fails ($BIGO_FALLBACK_MODEL)
@@ -87,7 +87,7 @@ Options:
   --tui               force the Ink TUI (interactive mode)
   --no-tui            use the plain readline REPL instead of the TUI
   --inline            render TUI inline (terminal scrollback; screen clears on exit)
-  --alt-screen        force alternate-screen rendering (default; PgUp/PgDn scrolls the chat)
+  --alt-screen        force alternate-screen rendering (default; wheel or PgUp/PgDn to scroll)
   --no-subagents      disable the delegate tool (no subagents)
   --no-suggestions    disable ghost follow-up suggestions in the input box
   --no-learning       disable self-learning (episode log + learned memory)
@@ -371,12 +371,12 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const savedParsedMode = saved.permissionMode ? parsePermissionMode(saved.permissionMode) : undefined;
-  let currentPermissionMode: PermissionMode =
+  const preferredPermissionMode =
     parsedFlagMode ??
     (args.yolo || args.yes ? "yolo" : undefined) ??
     parsePermissionMode(env.permissionMode ?? "") ??
-    (savedParsedMode && savedParsedMode !== "yolo" ? savedParsedMode : undefined) ??
-    "ask";
+    (savedParsedMode && savedParsedMode !== "yolo" ? savedParsedMode : undefined);
+  let currentPermissionMode: PermissionMode = preferredPermissionMode ?? "ask";
   const permission = createPermissionFn(() => currentPermissionMode);
   let initialSessionId = args.sessionId;
   let resumedExisting = false;
@@ -427,6 +427,7 @@ async function main(): Promise<void> {
       askQuestion: createReadlineAskQuestion(),
       readFiles: sessionReadFiles,
       session,
+      onImageWarning: (message) => process.stderr.write(`${message}\n`),
       subagentManager,
       getProvider: (id: string) => getProvider(id),
       providerId: currentProviderId,
@@ -612,7 +613,7 @@ async function main(): Promise<void> {
         suggestionsEnabled:
           !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
         learningEnabled,
-        initialPermissionMode: currentPermissionMode,
+        initialPermissionMode: preferredPermissionMode ?? "yolo",
         alternateScreen: useAltScreen,
         maxSteps: args.maxSteps,
         maxCostUsd: args.maxCostUsd,

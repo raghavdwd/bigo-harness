@@ -7,7 +7,7 @@ import {
   RETRY_BASE_MS,
   RETRY_MAX_MS,
 } from "../config/constants.js";
-import type { Message, ModelInfo, Pricing, Provider, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
+import type { ModelInfo, Pricing, Provider, ProviderMessage, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
 
 type DeltaToolCall = {
   index?: number;
@@ -18,6 +18,7 @@ type DeltaToolCall = {
 type StreamChunk = {
   choices?: { delta?: { content?: string | null; tool_calls?: DeltaToolCall[] } }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+  error?: { message?: string };
 };
 
 /** Accumulates streamed text and fragmented tool calls from an OpenAI-compatible SSE stream. */
@@ -85,6 +86,8 @@ export interface OpenRouterOptions {
   title?: boolean;
   /** Mark the system prompt with an ephemeral cache breakpoint (OpenRouter prompt caching). */
   cachePrompt?: boolean;
+  /** Explicit `prompt_cache_key` sent on every request; `false` disables it. Default: derived from the system prompt + tools. */
+  promptCacheKey?: string | false;
   /** Per-attempt deadline for the whole streamed response. */
   timeoutMs?: number;
   /** Extra attempts after the first failure (default 2). */
@@ -98,8 +101,24 @@ export interface OpenRouterOptions {
 }
 
 const isRetryableStatus = (s: number) => s === 429 || s >= 500;
+const IMAGE_ERROR_RE = /\b(?:images?|image_url|vision|multimodal|input modalit(?:y|ies)|text.only)\b|\bcontent\b.{0,80}\bstring\b/i;
 
 const NON_CHAT_MODEL_RE = /(embed|whisper|tts|audio|moderation|dall-e|image|rerank|classifier|speech|transcrib)/i;
+
+function stableHash(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+/** Cache-routing key for the stable request prefix (system prompt + tool schemas). */
+export function derivePromptCacheKey(messages: ProviderMessage[], tools: ToolDefinition[]): string {
+  const system = messages.find((m) => m.role === "system")?.content ?? "";
+  return `bigo-${stableHash(`${system}\n${JSON.stringify(tools)}`)}`;
+}
 
 /** OpenAI-compatible chat-completions backend (OpenRouter, OpenAI, Groq, Ollama, …). */
 export class OpenAICompatibleProvider implements Provider {
@@ -114,6 +133,7 @@ export class OpenAICompatibleProvider implements Provider {
   private name: string;
   private title: boolean;
   private cachePrompt: boolean;
+  private promptCacheKey: string | false | undefined;
   private pricingCache = new Map<string, Pricing | undefined>();
   private modelsCache?: Promise<ModelInfo[]>;
 
@@ -129,6 +149,7 @@ export class OpenAICompatibleProvider implements Provider {
     this.name = opts.name ?? "Provider";
     this.title = opts.title ?? false;
     this.cachePrompt = opts.cachePrompt ?? false;
+    this.promptCacheKey = opts.promptCacheKey;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
     this.fallbackModel = opts.fallbackModel;
@@ -137,13 +158,22 @@ export class OpenAICompatibleProvider implements Provider {
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  private withCacheMarkers(messages: Message[]): unknown[] {
-    if (!this.cachePrompt) return messages;
-    return messages.map((m, i) =>
-      i === 0 && m.role === "system" && typeof m.content === "string" && m.content
-        ? { ...m, content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }] }
-        : m,
-    );
+  private requestMessages(messages: ProviderMessage[]): unknown[] {
+    return messages.map(({ imageUrls, ...message }, index) => {
+      if (message.role === "user" && imageUrls?.length) {
+        return {
+          ...message,
+          content: [
+            ...(message.content ? [{ type: "text", text: message.content }] : []),
+            ...imageUrls.map((url) => ({ type: "image_url", image_url: { url } })),
+          ],
+        };
+      }
+      if (this.cachePrompt && index === 0 && message.role === "system" && message.content) {
+        return { ...message, content: [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }] };
+      }
+      return message;
+    });
   }
 
   private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -219,7 +249,7 @@ export class OpenAICompatibleProvider implements Provider {
 
   async stream(
     model: string,
-    messages: Message[],
+    messages: ProviderMessage[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
     signal?: AbortSignal,
@@ -241,7 +271,7 @@ export class OpenAICompatibleProvider implements Provider {
 
   private async streamWithRetries(
     model: string,
-    messages: Message[],
+    messages: ProviderMessage[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
     signal?: AbortSignal,
@@ -254,6 +284,12 @@ export class OpenAICompatibleProvider implements Provider {
           err instanceof ProviderError
             ? err
             : new ProviderError((err as Error).message, undefined, true);
+        // Strict backends that reject unknown fields: drop the key for this
+        // instance and retry the same request without it.
+        if (pErr.status === 400 && this.promptCacheKey !== false && /prompt_cache_key/.test(pErr.message)) {
+          this.promptCacheKey = false;
+          continue;
+        }
         if (!pErr.retryable || pErr.emitted || attempt >= this.maxRetries) throw pErr;
         await this.sleepFn(Math.min(this.retryBaseMs * 2 ** attempt, RETRY_MAX_MS));
       }
@@ -262,7 +298,7 @@ export class OpenAICompatibleProvider implements Provider {
 
   private async streamOnce(
     model: string,
-    messages: Message[],
+    messages: ProviderMessage[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
     signal?: AbortSignal,
@@ -277,17 +313,36 @@ export class OpenAICompatibleProvider implements Provider {
       emitted = true;
       onText(d);
     };
+    const hasImages = messages.some((message) => message.imageUrls?.length);
+    const imageRejection = () => `${this.name} rejected the image input. Switch to a vision-capable model and resend your prompt.`;
+
+    const promptCacheKey =
+      this.promptCacheKey === false
+        ? undefined
+        : (this.promptCacheKey ?? derivePromptCacheKey(messages, tools));
 
     try {
       const res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
         method: "POST",
         headers: this.authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ model, messages: this.withCacheMarkers(messages), tools, stream: true }),
+        body: JSON.stringify({
+          model,
+          messages: this.requestMessages(messages),
+          tools,
+          stream: true,
+          ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+        }),
         signal: controller.signal,
       });
 
       if (!res.ok) {
-        const body = await res.text();
+        let body = await res.text();
+        if (hasImages) {
+          body = body.replace(/data:image\/[^;,\s]+;base64,[\w+/=-]+/gi, "[image data]");
+          if ([400, 404, 415, 422].includes(res.status) && IMAGE_ERROR_RE.test(body)) {
+            throw new ProviderError(imageRejection(), res.status);
+          }
+        }
         throw new ProviderError(
           `${this.name} request failed (${res.status}): ${body.slice(0, PROVIDER_ERROR_BODY_CHARS)}`,
           res.status,
@@ -313,9 +368,13 @@ export class OpenAICompatibleProvider implements Provider {
           const data = trimmed.slice(5).trim();
           if (data === "[DONE]") return assembler.build();
           try {
-            assembler.apply(JSON.parse(data) as StreamChunk, emit);
-          } catch {
-            // Ignore malformed/keepalive lines; real errors surface as missing content.
+            const chunk = JSON.parse(data) as StreamChunk;
+            if (hasImages && chunk?.error?.message && IMAGE_ERROR_RE.test(chunk.error.message)) {
+              throw new ProviderError(imageRejection(), undefined, false, emitted);
+            }
+            assembler.apply(chunk, emit);
+          } catch (err) {
+            if (err instanceof ProviderError) throw err;
           }
         }
       }

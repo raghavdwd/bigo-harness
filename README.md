@@ -20,11 +20,12 @@ npm test                                   # no API key needed
 
 ## TUI (v3)
 
-In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped by a block-letter BIGO ASCII logo colored from the active theme (compact `◆ BIGO` on narrow terminals; the readline REPL prints the same art as text). The TUI renders in the **alternate screen buffer** by default: the transcript is a windowed viewport anchored to an absolute scroll position (clamped, no drift while reading, never taller than the terminal so Ink never repaints scrolled lines into scrollback). **PageUp/PageDown** (or Ctrl+↑/Ctrl+↓ for line-wise, Shift+arrows too) scroll the chat — status bar shows `↑ scrolled (PgDn/Ctrl+↓)` while away from the tail — and exiting with Ctrl+C/`/exit` restores your shell exactly. Prefer native terminal scrollback/mouse-wheel scrolling? `--inline` (or `BIGO_ALT_SCREEN=0`) renders inline and clears the visible screen on exit while keeping history in scrollback:
+In a terminal, interactive mode opens an Ink TUI inspired by Claude Code, topped by a block-letter BIGO ASCII logo colored from the active theme (compact `◆ BIGO` on narrow terminals; the readline REPL prints the same art as text). BigO uses the **alternate screen buffer** by default. Scroll through the transcript with the **mouse wheel**, **PageUp/PageDown**, or **Ctrl+↑/Ctrl+↓** (Shift+↑/↓ also works). The transcript stays where you scrolled while a reply streams and follows new output again when you return to the bottom. Exit with Ctrl+C or `/exit` to restore your shell. For native terminal scrollback, use `--inline` or `BIGO_ALT_SCREEN=0`.
 
-- **Transcript** — finished entries render through Ink `<Static>` into terminal scrollback; the current turn (streaming text, `✓/✗` tool cards with diff previews and result snippets) renders live below it. Assistant text is rendered as Markdown by a hand-rolled Ink renderer (`src/tui/markdown.tsx`): headings, bold/italic/code/strikethrough, fenced blocks, lists incl. task items, blockquotes, rules, pipe tables, and links — tolerant of streaming fragments (unclosed fences, partial emphasis).
+- **Transcript** — fullscreen mode shows a slice of rendered rows, including inside long replies. In inline mode, finished entries go into terminal scrollback, with the current turn rendered live below. Assistant text is rendered as Markdown by a hand-rolled Ink renderer (`src/tui/markdown.tsx`): headings, bold/italic/code/strikethrough, fenced blocks, lists incl. task items, blockquotes, rules, pipe tables, and links — tolerant of streaming fragments (unclosed fences, partial emphasis).
 - **Input box** — bordered box pinned at the bottom with a `❯` prompt, full cursor editing (←/→, Home/End, Ctrl-U/K/W/A/E), ↑/↓ history, and a `/` autocomplete menu (↑/↓ + Tab/Enter).
-- **Follow-up suggestion** — after each response, a ghost suggestion (predicted next message, generated in the background) appears in the empty input; **Tab accepts it** (or Right-arrow/End; Esc dismisses). When no suggestion is showing, Tab keeps its other job: cycling permission modes. Disable with `--no-suggestions` or `BIGO_SUGGESTIONS=0`.
+- **Image paste on Linux** — copy an image, then press **Ctrl+V** to attach it. Press **Esc** to remove the latest attachment or **Enter** to send with optional text. BigO reads PNG, JPEG, and WebP through `wl-paste` on Wayland or `xclip` on X11. Each image can be up to 5 MiB. A request can carry up to 8 images and 10 MiB of image data. Images are saved privately alongside the session and sent to the selected vision-capable model again as follow-up context when you resume.
+- **Follow-up suggestion** — after each response, a ghost suggestion (predicted next message, generated in the background) appears in the empty input. Press **Tab**, Right-arrow, or End to accept it, or Esc to dismiss. Disable with `--no-suggestions` or `BIGO_SUGGESTIONS=0`.
 - **Status bar** — spinner + elapsed while running, model, cumulative tokens/cost, permission mode.
 - **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
 - **Collapsed tool results** — finished tool calls show only a `ctrl+o to see full result` hint; press **Ctrl+O** to expand/collapse full results (the status bar shows `ctrl+o full` while expanded).
@@ -48,7 +49,7 @@ Custom themes are plain JSON files — **BigO can create its own**: ask it to wr
 
 ## Providers & model picker
 
-Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Command Code, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `BIGO_BASE_URL` (+ optional `BIGO_API_KEY`). Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `CMD_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none). Command Code's Claude models only serve its Anthropic `/messages` route, so BigO lists only its chat-completions-capable models for that provider.
+Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Command Code, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `BIGO_BASE_URL` (+ optional `BIGO_API_KEY`). Every chat request carries a `prompt_cache_key` derived from the stable system-prompt + tool-schema prefix (override with `BIGO_PROMPT_CACHE_KEY=<key>`, disable with `BIGO_PROMPT_CACHE_KEY=off`; if a backend rejects the field, BigO retries without it), and OpenRouter additionally gets the ephemeral `cache_control` marker on the system block. Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `CMD_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none). Command Code's Claude models only serve its Anthropic `/messages` route, so BigO lists only its chat-completions-capable models for that provider.
 
 - **In the TUI:** `/model` or `/providers` opens a searchable picker — ↑/↓ through providers (configured/missing-key marked), Enter, then type to search that provider's live model list (`GET /models`, non-chat models filtered, built-in fallback list offline), Enter to select. Selections persist to `~/.bigo/config.json` and are restored on next launch.
 - **No key yet? No problem:** interactive launches (`bigo`, TUI or REPL) open without any key set — the header/status bar warns `no key`, and in `/providers` pressing Enter (or `K`) on an unconfigured provider opens a masked key prompt. Keys save to `~/.bigo/credentials.json` (`0600`); env vars still take precedence over stored keys. REPL: `/setkey [providerId]`. Non-interactive one-shots still require a key and say so.
@@ -71,17 +72,17 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 
 | Mode | Writes/edits | Shell (`bash`) | Persisted? |
 |---|---|---|---|
-| `ask` (default) | prompt (diff preview) | prompt (command preview) | yes |
+| `ask` (CLI and REPL default) | prompt (diff preview) | prompt (command preview) | yes |
 | `accept-edits` | auto-approved | prompt | yes |
-| `yolo` | auto-approved | auto-approved | **never** — session only, resets on restart |
+| `auto` / `yolo` (TUI default) | auto-approved | auto-approved | **never** |
 | `plan` | denied | denied | yes |
 
-- **TUI:** `/permissions` opens a mode picker; `/permissions yolo` switches directly. **Tab / Shift+Tab** cycles modes while typing (slash-menu completion still takes priority when the menu is open; entering yolo via Tab shows the warning once). The status bar shows the active mode (`⚠ yolo` in warning color).
+- **TUI** uses **Shift+Tab** to cycle permission modes and **Tab** to complete commands or accept suggestions. `/permissions` opens the mode picker and `/permissions auto` switches directly to Auto. The status bar shows Auto as `⚠ yolo`.
 - **REPL:** `/permissions` lists modes, `/permissions <mode>` switches.
 - **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny. For bash there’s also **`A` — always allow this exact command**, persisted in `~/.bigo/config.json` (`bashAllowlist`) and honored in later sessions (still denied under `plan`). Manage rules with `/permissions allowlist` and `/permissions allowlist remove <command|index>`.
-- **CLI/env:** `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), `BIGO_PERMISSION_MODE`. Precedence: flags > env > saved preference — except yolo, which is never read back from saved config.
+- **CLI and environment** overrides include `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), and `BIGO_PERMISSION_MODE`. Flags take precedence over the environment, then the saved preference, then the default for the interface.
 - Read-only tools (`read_file`, `grep`, `list_files`, `web_search`) are allowed in every mode, including `plan`.
-- The system prompt states the current mode and its implications on every run (e.g. in `plan` the model is told writes/shell will be denied; in `ask`, that a denial means the action did not happen), plus anti-hallucination rules: only report observed facts/outputs, never invent file contents, line numbers, test results or URLs, distinguish attempted/completed/verified, and say “unverified” when tests weren’t run. Tab/`/permissions` switches apply from the next task.
+- The system prompt states the current mode and its implications on every run (e.g. in `plan` the model is told writes/shell will be denied; in `ask`, that a denial means the action did not happen), plus anti-hallucination rules: only report observed facts/outputs, never invent file contents, line numbers, test results or URLs, distinguish attempted/completed/verified, and say “unverified” when tests weren’t run. Shift+Tab and `/permissions` switches apply from the next task.
 
 Planned extensions: per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
 
@@ -220,7 +221,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --init                        generate AGENTS.md for the current project, then exit
   --yes                         auto-allow write/bash tools (same as --yolo)
   --yolo                        bypass all permission prompts (session only)
-  --permission-mode <mode>      ask | accept-edits | yolo | plan
+  --permission-mode <mode>      ask | accept-edits | auto (yolo) | plan
   --max-steps <n>               step cap per task (default 25)
   --max-cost <usd>              stop when estimated spend exceeds budget
   --fallback-model <id>         fallback if the primary model fails
@@ -286,7 +287,7 @@ npm run typecheck
 - **Why `rg` with a JS fallback?** Speed on big repos when `rg` exists; deterministic pure-JS walker in CI/minimal environments. `rg` is invoked via `execFile` (no shell), and its exit-1 (no matches) vs exit-2 (bad regex) semantics are handled separately.
 - **Why preview-before-permission from a separate `preview()` per tool?** The loop validates args, asks the tool for a human-readable preview of *that exact change*, and only then prompts — so what you approve is what executes, and read-only tools never pay the cost.
 - **Failure handling:** every failure mode in tool execution is an observation, not an exception out of the loop. The model is part of the error-recovery path.
-- **Why Ink for the TUI?** It's the stack Claude Code popularized: declarative components map cleanly to transcript/tool-card/input, and `<Static>` keeps finished history in scrollback so streaming doesn't re-render everything. The core stays framework-free — Ink only renders; the reducer in `state.ts` is pure and terminal-independent, which is what makes the TUI logic unit-testable.
+- **Why Ink for the TUI?** Its declarative components map to the transcript, tool cards, and input. Ink clips the fullscreen transcript to the visible rows and uses `<Static>` for finished entries in inline mode. The reducer in `state.ts` stays independent of the terminal and can be unit-tested directly.
 
 ## Limitations / roadmap
 

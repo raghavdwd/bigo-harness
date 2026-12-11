@@ -1,13 +1,14 @@
 import { createElement } from "react";
-import { renderToString } from "ink";
+import { Box, renderToString, Text } from "ink";
 import { describe, expect, it } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
-import { computeViewportWindow, EntryView, estimateEntryLines, Transcript } from "../src/tui/Transcript.js";
+import { EntryView, estimateEntryLines, Transcript, TranscriptViewport } from "../src/tui/Transcript.js";
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
+import { createMouseWheelReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import {
   addToHistory,
@@ -296,52 +297,26 @@ describe("transcript height budget", () => {
     expect(frame).not.toContain("unique-msg-1");
   });
 
-  it("alt-screen mode renders a windowed viewport and PgUp-style offsets", async () => {
-    const entries = [0, 1, 2, 3, 4, 5].map((i) => ({
-      id: i + 1,
-      kind: "user" as const,
-      text: `alt-msg-${i}`,
-    }));
-    const tail = await renderFrame(
-      createElement(Transcript, {
-        entries,
-        active: [],
-        spinner: "⠋",
-        width: 80,
-        height: 12,
-        alternateScreen: true,
-        chromeLines: 8,
-      }),
+  it("scrolls through the rows of one long fullscreen entry and leaves room for the input", async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => `reply-row-${String(i + 1).padStart(2, "0")}`);
+    const entries = [{ id: 1, kind: "assistant" as const, text: `\`\`\`text\n${rows.join("\n")}\n\`\`\`` }];
+    const frame = (offset: number) => renderFrame(
+      createElement(Box, { flexDirection: "column", maxHeight: 7 },
+        createElement(TranscriptViewport, { entries, active: [], spinner: "⠋", width: 80, offset }),
+        createElement(Box, { flexShrink: 0 }, createElement(Text, null, "input stays visible")),
+      ),
     );
-    expect(tail).toContain("alt-msg-5");
-    expect(tail).toContain("alt-msg-4");
-    expect(tail).not.toContain("alt-msg-0");
 
-    const scrolled = await renderFrame(
-      createElement(Transcript, {
-        entries,
-        active: [],
-        spinner: "⠋",
-        width: 80,
-        height: 12,
-        alternateScreen: true,
-        chromeLines: 8,
-        scrollTopLine: 4,
-      }),
-    );
-    expect(scrolled).toContain("alt-msg-2");
-    expect(scrolled).toContain("alt-msg-3");
-    expect(scrolled).not.toContain("alt-msg-5");
-
-    // Overscroll clamps to the top instead of blanking the viewport.
-    const entries2 = [0, 1, 2, 3, 4, 5].map((i) => ({
-      id: i + 1,
-      kind: "user" as const,
-      text: `alt-msg-${i}`,
-    }));
-    const win = computeViewportWindow(entries2, 80, false, 4, 9999);
-    expect(win.startLine).toBe(win.maxStart);
-    expect(win.visible.map((e) => e.id)).toEqual([5, 6]);
+    const top = await frame(0);
+    const middle = await frame(10);
+    expect(top).toContain("reply-row-01");
+    expect(top).not.toContain("reply-row-12");
+    expect(middle).toContain("reply-row-12");
+    expect(middle).not.toContain("reply-row-01");
+    for (const output of [top, middle]) {
+      expect(output.trimEnd().split("\n")).toHaveLength(7);
+      expect(output).toContain("input stays visible");
+    }
   });
 
   it("estimates markdown heights including block margins", () => {
@@ -351,6 +326,18 @@ describe("transcript height budget", () => {
       false,
     );
     expect(lines).toBe(7);
+  });
+});
+
+describe("fullscreen mouse wheel", () => {
+  it("reads split and repeated wheel reports and ignores clicks, releases, and pasted reports", () => {
+    const directions: number[] = [];
+    const read = createMouseWheelReader((direction) => directions.push(direction));
+    read("\x1b[<6");
+    read("4;10;5M\x1b[<65;10;5M\x1b[<81;10;5M");
+    read("\x1b[<0;10;5M\x1b[<64;10;5m\x1b[20");
+    read("0~\x1b[<64;10;5M\x1b[201~\x1b[<64;10;5M");
+    expect(directions).toEqual([-1, 1, 1, -1]);
   });
 });
 

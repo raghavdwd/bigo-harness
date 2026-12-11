@@ -21,6 +21,8 @@ import { ZodError } from "zod";
 import { resolveWithin } from "../tools/paths.js";
 import type { ToolContext } from "../tools/registry.js";
 import type { SessionStore } from "../session.js";
+import type { DraftImage } from "../images.js";
+import { prepareImageMessages } from "./imageMessages.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
 
@@ -85,6 +87,7 @@ export interface RunAgentOptions {
   model: string;
   cwd: string;
   task: string;
+  images?: readonly DraftImage[];
   systemPrompt: string;
   history?: Message[];
   maxSteps?: number;
@@ -95,6 +98,7 @@ export interface RunAgentOptions {
   askQuestion?: AskQuestionFn;
   signal?: AbortSignal;
   session?: SessionStore;
+  recordSession?: boolean;
   /** Restrict this run to these tools (subagents). */
   allowedTools?: ReadonlySet<string>;
   /** 0 = main agent, 1 = subagent (cannot delegate further). */
@@ -107,6 +111,7 @@ export interface RunAgentOptions {
   /** Absolute paths read/written this session (enforces read-before-edit). */
   readFiles?: Set<string>;
   onText?: (delta: string) => void;
+  onImageWarning?: (message: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onToolResult?: (name: string, result: string, isError: boolean) => void;
 }
@@ -133,13 +138,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     allowedTools: opts.allowedTools,
     agentDepth: opts.agentDepth ?? 0,
   });
-  const userMessage: Message = { role: "user", content: opts.task };
+  const session = opts.recordSession === false ? undefined : opts.session;
+  if (opts.images?.length && !session) throw new Error("A saved session is required to send images.");
+  const userMessage: Message = session?.appendUserMessage(opts.task, opts.images) ?? { role: "user", content: opts.task };
   const messages: Message[] = [
     { role: "system", content: opts.systemPrompt },
     ...(opts.history ?? []),
     userMessage,
   ];
-  opts.session?.appendMessage(userMessage);
 
   const usage: Usage = { promptTokens: 0, completionTokens: 0 };
   let costUsd = 0;
@@ -154,6 +160,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   });
   let lastText = "";
   const callTracker: CallTracker = { lastKey: null, count: 0 };
+  let previousImageWarning = "";
 
   for (let step = 1; step <= maxSteps; step++) {
     if (opts.signal?.aborted) {
@@ -164,13 +171,20 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       for (const note of opts.subagentManager.drainNotifications()) {
         const m: Message = { role: "user", content: note };
         messages.push(m);
-        opts.session?.appendMessage(m);
+        session?.appendMessage(m);
       }
     }
     compactMessagesForContext(messages);
+    const { outgoing, missing, omitted } = prepareImageMessages(messages, opts.session);
+    const warning = [
+      missing && `Unavailable image attachments: ${missing}.`,
+      omitted && `Older image attachments skipped to fit the request limit: ${omitted}.`,
+    ].filter(Boolean).join(" ");
+    if (warning && warning !== previousImageWarning) opts.onImageWarning?.(warning);
+    previousImageWarning = warning;
     let response;
     try {
-      response = await opts.provider.stream(opts.model, messages, tools, opts.onText ?? (() => {}), opts.signal);
+      response = await opts.provider.stream(opts.model, outgoing, tools, opts.onText ?? (() => {}), opts.signal);
     } catch (err) {
       if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
       throw err;
@@ -192,7 +206,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       ...(response.toolCalls.length ? { tool_calls: response.toolCalls } : {}),
     };
     messages.push(assistant);
-    opts.session?.appendMessage(assistant);
+    session?.appendMessage(assistant);
 
     if (opts.maxCostUsd !== undefined && costKnown && costUsd > opts.maxCostUsd) {
       return result(
@@ -217,7 +231,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           for (const note of notes) {
             const m: Message = { role: "user", content: note };
             messages.push(m);
-            opts.session?.appendMessage(m);
+            session?.appendMessage(m);
           }
           step--; // notification rounds don't consume the step budget
           continue;
@@ -243,7 +257,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           name: tc.function.name,
         };
         messages.push(toolMessage);
-        opts.session?.appendMessage(toolMessage);
+        session?.appendMessage(toolMessage);
       };
       if (spec?.parallelSafe) {
         const group = [call];

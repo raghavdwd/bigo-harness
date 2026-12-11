@@ -25,6 +25,7 @@ describe("parsePermissionMode", () => {
     expect(parsePermissionMode("Accept_Edits")).toBe("accept-edits");
     expect(parsePermissionMode("yolo")).toBe("yolo");
     expect(parsePermissionMode("bypass")).toBe("yolo");
+    expect(parsePermissionMode("auto")).toBe("yolo");
     expect(parsePermissionMode("plan")).toBe("plan");
     expect(parsePermissionMode("read-only")).toBe("plan");
     expect(parsePermissionMode("nope")).toBeUndefined();
@@ -32,7 +33,7 @@ describe("parsePermissionMode", () => {
   });
 });
 
-describe("nextPermissionMode (Tab cycling)", () => {
+describe("nextPermissionMode", () => {
   it("cycles forward ask → accept-edits → yolo → plan → ask", () => {
     expect(nextPermissionMode("ask", 1)).toBe("accept-edits");
     expect(nextPermissionMode("accept-edits", 1)).toBe("yolo");

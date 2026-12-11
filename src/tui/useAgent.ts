@@ -1,6 +1,7 @@
 import { useCallback, useRef } from "react";
 import { runAgent } from "../agent/loop.js";
 import type { AskQuestionFn, PermissionFn, Provider } from "../agent/types.js";
+import type { DraftImage } from "../images.js";
 import {
   addBashAllowRule,
   decidePermission,
@@ -84,14 +85,14 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     pending.resolve(answer);
   }, []);
 
-  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
+  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean; images?: readonly DraftImage[] }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
     if (abortRef.current) return;
     const suggestionGen = ++suggestionGenRef.current;
     const o = optsRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
-    o.dispatch({ type: "submit", text: runOpts?.displayText ?? task });
+    o.dispatch({ type: "submit", text: runOpts?.displayText ?? task, imageCount: runOpts?.images?.length });
 
     const permission: PermissionFn = ({ toolName, args, preview, subagent }) => {
       const argsSummary = summarizeArgs(toolName, args);
@@ -146,6 +147,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         model,
         cwd: o.cwd,
         task,
+        images: runOpts?.images,
         systemPrompt: o.getSystemPrompt(),
         history,
         maxSteps: o.maxSteps,
@@ -155,7 +157,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         askQuestion,
         readFiles: readFilesRef.current,
         signal: controller.signal,
-        session: runOpts?.recordSession === false ? undefined : o.session,
+        session: o.session,
+        recordSession: runOpts?.recordSession,
+        onImageWarning: (text) => o.dispatch({ type: "system", text }),
         subagentManager: manager,
         getProvider: o.getProviderById,
         providerId: o.getProviderId(),

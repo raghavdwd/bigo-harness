@@ -60,7 +60,7 @@ export function StatusBar({
         ) : (
           <>
             <Text color={c.success}>● </Text>
-            <Text color={c.muted}>ready · Tab: mode</Text>
+            <Text color={c.muted}>ready · Shift+Tab: mode</Text>
             {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn/Ctrl+↓)</Text>}
           </>
         )}

@@ -20,7 +20,6 @@ export const PERMISSION_MODES: PermissionModeInfo[] = [
   { id: "plan", label: "Plan (read-only)", description: "Deny writes and shell commands; exploration only" },
 ];
 
-/** Next mode when cycling (Tab = +1, Shift+Tab = -1), wrapping around. */
 export function nextPermissionMode(current: PermissionMode, dir: 1 | -1): PermissionMode {
   const order = PERMISSION_MODES.map((m) => m.id);
   const i = order.indexOf(current);

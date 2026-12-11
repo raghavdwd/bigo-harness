@@ -1,7 +1,8 @@
 import path from "node:path";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { Box, useApp, useInput, useStdout } from "ink";
+import { Box, useApp, useBoxMetrics, useInput, useWindowSize, type DOMElement } from "ink";
 import type { ModelInfo, Provider } from "../agent/types.js";
+import type { DraftImage } from "../images.js";
 import { saveSelection } from "../config/userConfig.js";
 import { saveCredential } from "../config/credentials.js";
 import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
@@ -24,7 +25,8 @@ import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionsPicker } from "./PermissionsPicker.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
-import { computeViewportWindow, PermissionPrompt, Transcript } from "./Transcript.js";
+import { PermissionPrompt, Transcript, TranscriptViewport } from "./Transcript.js";
+import { useMouseWheel } from "./mouse.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -69,15 +71,11 @@ export interface AppProps {
 }
 
 const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /remember <text> /memory [forget <text>|clear] /learning [on|off] /tools /session /clear /exit
-Enter: send · ↑/↓: history or menu · Tab: complete / cycle permission mode (Shift+Tab back) · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
+Enter: send · Ctrl+V: attach clipboard image · Esc: remove last draft image · ↑/↓: history or menu · Tab: complete · Shift+Tab: cycle permission mode · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
   const { exit } = useApp();
-  const { stdout } = useStdout();
-  const columns = (stdout as { columns?: number }).columns;
-  const width = columns && columns > 0 ? columns : 80;
-  const rows = (stdout as { rows?: number }).rows;
-  const height = rows && rows > 0 ? rows : 24;
+  const { columns: width, rows: height } = useWindowSize();
 
   const [model, setModel] = useState(props.initialModel);
   const modelRef = useRef(model);
@@ -110,6 +108,10 @@ export function App(props: AppProps) {
   const [showFullResults, setShowFullResults] = useState(false);
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
+  const viewportRef = useRef<DOMElement>(null);
+  const contentRef = useRef<DOMElement>(null);
+  const { height: viewportHeight } = useBoxMetrics(viewportRef);
+  const { height: contentHeight } = useBoxMetrics(contentRef);
   const [skillCommands] = useState(() =>
     loadSkills(props.cwd)
       .filter((s) => s.userInvocable)
@@ -178,7 +180,7 @@ export function App(props: AppProps) {
     if (opts?.announce === false) return;
     const text =
       mode === "yolo"
-        ? "⚠ YOLO permission mode: everything runs without prompts (session only — restart resets it)."
+        ? "⚠ YOLO permission mode: everything runs without prompts (session only)."
         : mode === "plan"
           ? "Plan mode: writes and shell commands will be denied (read-only)."
           : mode === "accept-edits"
@@ -187,9 +189,8 @@ export function App(props: AppProps) {
     dispatch({ type: "system", text });
   };
 
-  const cyclePermissionMode = (dir: 1 | -1) => {
-    const next = nextPermissionMode(permissionModeRef.current, dir);
-    // Quiet cycling (status bar shows the mode); still warn once upon entering yolo.
+  const cyclePermissionMode = () => {
+    const next = nextPermissionMode(permissionModeRef.current, -1);
     applyPermissionMode(next, { announce: next === "yolo" });
   };
 
@@ -227,12 +228,12 @@ export function App(props: AppProps) {
     dispatch,
   });
 
-  const handleSubmit = (raw: string) => {
+  const handleSubmit = (raw: string, images: readonly DraftImage[]) => {
     const text = raw.trim();
-    if (!text || state.running || state.pendingPermission) return;
+    if ((!text && !images.length) || state.running || state.pendingPermission) return;
     setScrollTopLine(null);
 
-    if (text.startsWith("/")) {
+    if (!images.length && text.startsWith("/")) {
       const [cmd, ...rest] = text.split(/\s+/);
       const arg = rest.join(" ");
       if (!SLASH_COMMANDS.some((c) => c.name === cmd)) {
@@ -508,26 +509,26 @@ export function App(props: AppProps) {
       }
     }
 
-    void runner.run(text);
+    void runner.run(text, { images });
   };
 
-  const chromeLines =
-    8 +
-    (state.pendingPermission || state.pendingQuestion ? 3 : 0) +
-    (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion
-      ? 12
-      : 0);
-  const viewport = computeViewportWindow(
-    [...state.entries, ...state.active],
-    width,
-    showFullResults,
-    Math.max(4, height - chromeLines),
-    scrollTopLine,
-  );
+  const modalOpen = pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen ||
+    skillsPickerOpen || apiKeyDef !== null || state.pendingQuestion !== null;
+  const chromeLines = 8 + (state.pendingPermission || state.pendingQuestion ? 3 : 0) + (modalOpen ? 12 : 0);
+  const maxScrollTop = Math.max(0, contentHeight - viewportHeight);
+  const scrollTop = Math.min(scrollTopLine ?? maxScrollTop, maxScrollTop);
+
+  const scrollTranscript = (delta: number) => {
+    setScrollTopLine((current) => {
+      const top = Math.min(current ?? maxScrollTop, maxScrollTop);
+      const next = Math.max(0, Math.min(top + delta, maxScrollTop));
+      return next === maxScrollTop ? null : next;
+    });
+  };
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef || state.pendingQuestion) return; // pickers/prompts own the keyboard while open
+    if (modalOpen) return;
     if (key.ctrl && input === "o") {
       setShowFullResults((v) => !v);
       return;
@@ -542,37 +543,29 @@ export function App(props: AppProps) {
       return;
     }
     if (props.alternateScreen) {
-      const pageStep = Math.max(5, height - 12);
+      const pageStep = Math.max(1, viewportHeight - 1);
       if (key.pageUp || ((key.ctrl || key.meta || key.shift) && key.upArrow)) {
-        setScrollTopLine(Math.max(0, viewport.startLine - (key.pageUp ? pageStep : 3)));
+        scrollTranscript(key.pageUp ? -pageStep : -3);
         return;
       }
       if (key.pageDown || ((key.ctrl || key.meta || key.shift) && key.downArrow)) {
-        const next = viewport.startLine + (key.pageDown ? pageStep : 3);
-        setScrollTopLine(next >= viewport.maxStart ? null : next);
+        scrollTranscript(key.pageDown ? pageStep : 3);
         return;
       }
     }
     if (state.running && key.ctrl && input === "c") runner.abort();
   });
 
+  useMouseWheel(props.alternateScreen, (direction) => {
+    if (!modalOpen && !state.pendingPermission) scrollTranscript(direction * 3);
+  });
+
   const spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const elapsedMs = state.running && state.startedAt ? Date.now() - state.startedAt : 0;
+  const transcriptProps = { entries: state.entries, active: state.active, spinner, width, showFullResults };
 
-  return (
-    <ThemeProvider theme={theme}>
-      <Box flexDirection="column" width={width}>
-      <Transcript
-        entries={state.entries}
-        active={state.active}
-        spinner={spinner}
-        width={width}
-        height={height}
-        showFullResults={showFullResults}
-        alternateScreen={props.alternateScreen}
-        scrollTopLine={scrollTopLine}
-        chromeLines={chromeLines}
-      />
+  const controls = (
+    <Box flexDirection="column" flexShrink={0}>
       {state.pendingPermission && (
         <PermissionPrompt
           toolName={state.pendingPermission.toolName}
@@ -676,11 +669,11 @@ export function App(props: AppProps) {
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || state.pendingQuestion !== null || pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef !== null}
+        disabled={state.running || state.pendingPermission !== null || modalOpen}
         placeholder={
           state.pendingQuestion
             ? "Answer the question above…"
-            : pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || skillsPickerOpen || apiKeyDef
+            : modalOpen
               ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
@@ -706,9 +699,26 @@ export function App(props: AppProps) {
         permissionMode={permissionMode}
         keyMissing={keyMissing}
         showFullResults={showFullResults}
-        scrolled={scrollTopLine !== null}
+        scrolled={scrollTop < maxScrollTop}
         width={width}
       />
+    </Box>
+  );
+
+  return (
+    <ThemeProvider theme={theme}>
+      <Box
+        flexDirection="column"
+        width={width}
+        maxHeight={props.alternateScreen ? height : undefined}
+        overflowY={props.alternateScreen ? "hidden" : undefined}
+      >
+        {props.alternateScreen ? (
+          <TranscriptViewport {...transcriptProps} offset={scrollTop} viewportRef={viewportRef} contentRef={contentRef} />
+        ) : (
+          <Transcript {...transcriptProps} height={height} chromeLines={chromeLines} />
+        )}
+        {controls}
       </Box>
     </ThemeProvider>
   );

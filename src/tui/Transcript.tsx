@@ -1,8 +1,9 @@
-import { Box, Static, Text } from "ink";
+import { Box, Static, Text, type DOMElement } from "ink";
+import { memo, type Ref } from "react";
 import { DIFF_PREVIEW_LINES } from "../config/constants.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./logo.js";
 import { Markdown } from "./markdown.js";
-import type { Entry } from "./state.js";
+import { imageAttachmentLabel, type Entry } from "./state.js";
 import { useTheme } from "./theme.js";
 import type { Theme, ThemeColors } from "./themes.js";
 
@@ -203,6 +204,9 @@ export function EntryView({
           <Text>
             <Text color={c.accent} bold>❯ </Text>
             <Text color={c.text} bold>{entry.text}</Text>
+            {entry.imageCount ? (
+              <Text color={c.muted}>{entry.text ? " " : ""}{imageAttachmentLabel(entry.imageCount)}</Text>
+            ) : null}
           </Text>
         </Box>
       );
@@ -310,7 +314,10 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
     case "logo":
       return width < 38 ? 2 : 6;
     case "user":
-      return 1 + wrappedLines(entry.text, width - 4);
+      return 1 + wrappedLines(
+        entry.imageCount ? `${entry.text}${entry.text ? " " : ""}${imageAttachmentLabel(entry.imageCount)}` : entry.text,
+        width - 4,
+      );
     case "assistant":
       return 1 + estimateMarkdownLines(entry.text, width - 5);
     case "system":
@@ -336,40 +343,45 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
   }
 }
 
-export interface ViewportWindow {
-  visible: Entry[];
-  startLine: number;
-  endLine: number;
-  totalLines: number;
-  maxStart: number;
+interface TranscriptProps {
+  entries: Entry[];
+  active: Entry[];
+  spinner: string;
+  width: number;
+  showFullResults?: boolean;
 }
 
-/**
- * Slice entries intersecting [scrollTopLine, scrollTopLine+budget).
- * scrollTopLine=null follows the tail; otherwise it's an absolute line
- * anchor (clamped), so the view doesn't drift as new output arrives.
- */
-export function computeViewportWindow(
-  all: Entry[],
-  width: number,
-  expanded: boolean,
-  budget: number,
-  scrollTopLine: number | null,
-): ViewportWindow {
-  const estimates = all.map((e) => estimateEntryLines(e, width, expanded));
-  const totalLines = estimates.reduce((a, b) => a + b, 0);
-  const effectiveBudget = Number.isFinite(budget) ? budget : totalLines;
-  const maxStart = Math.max(0, totalLines - effectiveBudget);
-  const startLine =
-    scrollTopLine === null ? maxStart : Math.min(Math.max(0, scrollTopLine), maxStart);
-  const endLine = Math.min(totalLines, startLine + effectiveBudget);
-  let acc = 0;
-  const visible = all.filter((e, i) => {
-    const start = acc;
-    acc += estimates[i];
-    return acc > startLine && start < endLine;
-  });
-  return { visible, startLine, endLine, totalLines, maxStart };
+const ViewportEntry = memo(EntryView);
+
+export function TranscriptViewport({
+  entries,
+  active,
+  spinner,
+  width,
+  showFullResults = false,
+  offset,
+  viewportRef,
+  contentRef,
+}: TranscriptProps & {
+  offset: number;
+  viewportRef?: Ref<DOMElement>;
+  contentRef?: Ref<DOMElement>;
+}) {
+  return (
+    <Box ref={viewportRef} flexDirection="column" width={width} overflowY="hidden" contentOffsetY={offset}>
+      <Box ref={contentRef} flexDirection="column" flexShrink={0}>
+        {[...entries, ...active].map((entry) => (
+          <ViewportEntry
+            key={entry.id}
+            entry={entry}
+            spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
+            width={width}
+            showFullResults={showFullResults}
+          />
+        ))}
+      </Box>
+    </Box>
+  );
 }
 
 export function Transcript({
@@ -379,41 +391,12 @@ export function Transcript({
   width,
   height,
   showFullResults = false,
-  alternateScreen = false,
-  scrollTopLine = null,
   chromeLines = 8,
-}: {
-  entries: Entry[];
-  active: Entry[];
-  spinner: string;
-  width: number;
+}: TranscriptProps & {
   height?: number;
-  showFullResults?: boolean;
-  alternateScreen?: boolean;
-  scrollTopLine?: number | null;
   chromeLines?: number;
 }) {
   const budget = height ? Math.max(4, height - chromeLines) : Number.POSITIVE_INFINITY;
-
-  if (alternateScreen) {
-    // No <Static>: render only the viewport window. The frame never exceeds
-    // the terminal height, so Ink never repaints scrolled-off lines into
-    // scrollback.
-    const { visible } = computeViewportWindow(
-      [...entries, ...active],
-      width,
-      showFullResults,
-      budget,
-      scrollTopLine,
-    );
-    return (
-      <Box flexDirection="column" width={width}>
-        {visible.map((entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} />
-        ))}
-      </Box>
-    );
-  }
 
   // Inline: completed entries go to <Static> scrollback; the live region is
   // height-budgeted (no indicator line — it was the line Ink kept repainting

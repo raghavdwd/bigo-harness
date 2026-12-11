@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import type { Message } from "./agent/types.js";
 import { resolveHarnessHome } from "./config/env.js";
+import { isImage, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage, type ImageAttachment } from "./images.js";
 
 export function sessionsDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveHarnessHome(env), "sessions");
@@ -39,6 +41,8 @@ function parseSessionFile(file: string): { cwd?: string; messageCount: number; p
           const m = ev.message as Message;
           if ((m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim()) {
             preview = m.content.replace(/\s+/g, " ").trim().slice(0, 140);
+          } else if (m.role === "user" && Array.isArray(m.images) && m.images.length) {
+            preview = "(image attachment)";
           }
         } else if (ev.type === "clear") {
           messageCount = 0;
@@ -99,10 +103,14 @@ export function findLatestSessionForProject(
 export class SessionStore {
   readonly id: string;
   readonly file: string;
+  private readonly imageDir: string;
 
   constructor(id: string = newSessionId()) {
     this.id = id;
-    this.file = path.join(sessionsDir(), `${id}.jsonl`);
+    const dir = sessionsDir();
+    this.file = path.join(dir, `${id}.jsonl`);
+    const sessionKey = createHash("sha256").update(path.relative(dir, this.file)).digest("hex");
+    this.imageDir = path.join(dir, "attachments", sessionKey);
   }
 
   exists(): boolean {
@@ -150,6 +158,65 @@ export class SessionStore {
   appendMessage(message: Message): void {
     if (message.role === "system") return;
     this.append({ type: "message", message });
+  }
+
+  appendUserMessage(text: string, draftImages: readonly DraftImage[] = []): Message {
+    const message: Message = { role: "user", content: text };
+    if (!draftImages.length) {
+      this.appendMessage(message);
+      return message;
+    }
+    if (draftImages.length > MAX_REQUEST_IMAGES ||
+        draftImages.reduce((sum, image) => sum + image.bytes.length, 0) > MAX_REQUEST_IMAGE_BYTES ||
+        !draftImages.every(isImage)) {
+      throw new Error("Cannot save invalid or oversized image attachments.");
+    }
+
+    fs.mkdirSync(this.imageDir, { recursive: true, mode: 0o700 });
+    const created: string[] = [];
+    try {
+      message.images = draftImages.map(({ bytes, mediaType }) => {
+        const id = randomUUID();
+        const file = path.join(this.imageDir, id);
+        const fd = fs.openSync(file, "wx", 0o600);
+        created.push(file);
+        try {
+          fs.writeFileSync(fd, bytes);
+        } finally {
+          fs.closeSync(fd);
+        }
+        return { id, mediaType };
+      });
+      this.appendMessage(message);
+      return message;
+    } catch (err) {
+      for (const file of created) {
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // Preserve the original error if cleanup also fails.
+        }
+      }
+      throw err;
+    }
+  }
+
+  readImage(image: ImageAttachment): Buffer | undefined {
+    if (typeof image?.id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(image.id)) return;
+    try {
+      const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+      const fd = fs.openSync(path.join(this.imageDir, image.id), flags);
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || !stat.size || stat.size > MAX_IMAGE_BYTES) return;
+        const bytes = Buffer.alloc(stat.size);
+        if (fs.readSync(fd, bytes) === bytes.length && isImage({ bytes, mediaType: image.mediaType })) return bytes;
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      // Missing or unreadable attachments are reported when building the request.
+    }
   }
 
   loadMessages(): Message[] {

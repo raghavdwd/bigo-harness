@@ -1,3 +1,5 @@
+import type { ImageAttachment } from "../images.js";
+
 export interface ToolCall {
   id: string;
   type: "function";
@@ -7,10 +9,13 @@ export interface ToolCall {
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
+  images?: ImageAttachment[];
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
 }
+
+export type ProviderMessage = Omit<Message, "images"> & { imageUrls?: string[] };
 
 export interface ToolDefinition {
   type: "function";
@@ -56,7 +61,7 @@ export interface ModelInfo {
 export interface Provider {
   stream(
     model: string,
-    messages: Message[],
+    messages: ProviderMessage[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
     signal?: AbortSignal,

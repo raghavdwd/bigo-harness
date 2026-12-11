@@ -10,7 +10,7 @@ export type ToolStatus = "running" | "done" | "error";
 
 export type Entry =
   | { id: number; kind: "logo" }
-  | { id: number; kind: "user"; text: string }
+  | { id: number; kind: "user"; text: string; imageCount?: number }
   | { id: number; kind: "assistant"; text: string }
   | {
       id: number;
@@ -86,7 +86,7 @@ export function createInitialState(): TuiState {
 }
 
 export type TuiAction =
-  | { type: "submit"; text: string }
+  | { type: "submit"; text: string; imageCount?: number }
   | { type: "stream_delta"; text: string }
   | { type: "tool_start"; name: string; argsSummary: string }
   | { type: "tool_preview"; preview: string }
@@ -130,6 +130,10 @@ function xmlUnescape(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
+export function imageAttachmentLabel(count: number): string {
+  return `[${count} ${count === 1 ? "image" : "images"} attached]`;
+}
+
 /** Replay stored session messages as transcript entries (for resume/session switching). */
 export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
   let id = startId;
@@ -138,7 +142,8 @@ export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
 
   for (const msg of messages) {
     if (msg.role === "user" && typeof msg.content === "string") {
-      if (msg.content.startsWith("<task_notification>")) {
+      const imageCount = Array.isArray(msg.images) ? msg.images.length : 0;
+      if (!imageCount && msg.content.startsWith("<task_notification>")) {
         const field = (tag: string) =>
           new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(msg.content as string)?.[1];
         const statusText = field("status") ?? "done";
@@ -155,7 +160,7 @@ export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
         });
         continue;
       }
-      out.push({ id: id++, kind: "user", text: msg.content });
+      out.push({ id: id++, kind: "user", text: msg.content, ...(imageCount ? { imageCount } : {}) });
     } else if (msg.role === "assistant") {
       if (typeof msg.content === "string" && msg.content) {
         out.push({ id: id++, kind: "assistant", text: msg.content });
@@ -234,7 +239,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       const id = nextId();
       return {
         ...state,
-        active: [...state.active, { id, kind: "user", text: action.text }],
+        active: [...state.active, { id, kind: "user", text: action.text, ...(action.imageCount ? { imageCount: action.imageCount } : {}) }],
         running: true,
         startedAt: Date.now(),
         pendingQuestion: null,
