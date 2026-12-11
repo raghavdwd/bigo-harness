@@ -2,7 +2,7 @@ import { Box, Static, Text, type DOMElement } from "ink";
 import { memo, type Ref } from "react";
 import { DIFF_PREVIEW_LINES } from "../config/constants.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./logo.js";
-import { Markdown } from "./markdown.js";
+import { Markdown, estimateMarkdownTableLines, readMarkdownTable } from "./markdown.js";
 import { imageAttachmentLabel, type Entry } from "./state.js";
 import { useTheme } from "./theme.js";
 import type { Theme, ThemeColors } from "./themes.js";
@@ -230,7 +230,7 @@ export function EntryView({
     case "assistant":
       return (
         <Box marginTop={1} borderLeft borderLeftColor={c.border} paddingLeft={1}>
-          <Markdown text={entry.text} width={Math.max(20, width - 4)} />
+          <Markdown text={entry.text} width={Math.max(1, width - 4)} />
         </Box>
       );
     case "tool":
@@ -285,8 +285,9 @@ function estimateMarkdownLines(text: string, width: number): number {
   let inFence = false;
   let inPara = false;
   let inQuote = false;
-  let inTable = false;
-  for (const raw of text.split("\n")) {
+  const source = text.split("\n");
+  for (let index = 0; index < source.length; index++) {
+    const raw = source[index];
     const line = raw.trim();
     if (inFence) {
       lines += wrappedLines(raw, width);
@@ -296,7 +297,13 @@ function estimateMarkdownLines(text: string, width: number): number {
     if (!line) {
       inPara = false;
       inQuote = false;
-      inTable = false;
+      continue;
+    }
+    const table = readMarkdownTable(source, index);
+    if (table) {
+      lines += estimateMarkdownTableLines(table, width);
+      index = table.next - 1;
+      inPara = inQuote = false;
       continue;
     }
     lines += wrappedLines(raw, width);
@@ -305,21 +312,17 @@ function estimateMarkdownLines(text: string, width: number): number {
       inFence = true;
     } else if (/^#{1,6}\s/.test(line) || /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
       blocks++;
-      inPara = inQuote = inTable = false;
+      inPara = inQuote = false;
     } else if (/^\s*>/.test(line)) {
       if (!inQuote) blocks++;
       inQuote = true;
-      inPara = inTable = false;
-    } else if (line.includes("|")) {
-      if (!inTable) blocks++;
-      inTable = true;
-      inPara = inQuote = false;
+      inPara = false;
     } else if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
-      inPara = inQuote = inTable = false; // list items have no block margin
+      inPara = inQuote = false; // list items have no block margin
     } else {
       if (!inPara) blocks++;
       inPara = true;
-      inQuote = inTable = false;
+      inQuote = false;
     }
   }
   return lines + blocks;
@@ -337,7 +340,7 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
         width - 4,
       );
     case "assistant":
-      return 1 + estimateMarkdownLines(entry.text, width - 5);
+      return 1 + estimateMarkdownLines(entry.text, Math.max(1, width - 4));
     case "system":
       return 1 + wrappedLines(entry.text, width - 3);
     case "subagent": {

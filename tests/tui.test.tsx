@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { createElement } from "react";
 import { Box, render, renderToString, Text } from "ink";
+import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
@@ -293,7 +294,7 @@ describe("transcript search", () => {
 });
 
 describe("markdown rendering", () => {
-  const md = (text: string) => renderFrame(createElement(Markdown, { text, width: 80 }));
+  const md = (text: string, width = 80) => renderFrame(createElement(Markdown, { text, width }), width);
 
   it("renders headings, inline styles, lists, quotes, fences and links", async () => {
     const frame = await md(
@@ -333,6 +334,52 @@ describe("markdown rendering", () => {
     expect(frame).toContain("Name");
     expect(frame).toContain("Ada");
     expect(frame).toContain("36");
+  });
+
+  it("wraps both cells independently and keeps the column boundary fixed", async () => {
+    const link = "https://example.com/very/long/url/for/reference/evidence-and-results";
+    const markdown = [
+      "| Topic block | How often / evidence |",
+      "| --- | --- |",
+      `| **First topic** includes a very long explanation with a second line and a left-side ending | A Chinese name 表格 and [source](${link}) support the right-side ending |`,
+      "| Second topic | Another example |",
+    ].join("\n");
+    const width = 68;
+    const frame = await md(markdown, width);
+    const lines = frame.split("\n");
+    const separated = lines.filter((line) => line.includes("│"));
+    const splitAt = stringWidth(separated[0].split("│")[0]);
+    expect(separated.length).toBeGreaterThan(3);
+    expect(separated.every((line) => stringWidth(line.split("│")[0]) === splitAt)).toBe(true);
+    const left = separated.map((line) => line.split("│")[0]).join(" ").replace(/\s+/g, " ");
+    const right = separated.map((line) => line.split("│")[1]).join("").replace(/\s+/g, "");
+    expect(left).toContain("left-side ending");
+    expect(left).toContain("Second topic");
+    expect(left).not.toContain("evidence-and-results");
+    expect(right).toContain(link);
+    expect(right).toContain("right-sideending");
+    expect(lines.every((line) => stringWidth(line) <= width)).toBe(true);
+  });
+
+  it("stacks labeled rows on narrow screens and keeps literal pipes inside cells", async () => {
+    const markdown = [
+      "| Topic details | Evidence notes |",
+      "| --- | --- |",
+      "| First `a | b` with added detail | Source one has some extra text to wrap |",
+      "| Second with a literal \\| pipe | Source two has some extra text to wrap |",
+      "## After the table",
+    ].join("\n");
+    const width = 27;
+    const frame = await md(markdown, width);
+    expect(frame.match(/Topic details/g)).toHaveLength(2);
+    expect(frame.match(/Evidence notes/g)).toHaveLength(2);
+    expect(frame).toContain("a | b");
+    expect(frame).toMatch(/\|\s+pipe/);
+    expect(frame).toContain("After the table");
+    expect(frame.split("\n").every((line) => stringWidth(line) <= width)).toBe(true);
+    const entry: Entry = { id: 1, kind: "assistant", text: markdown };
+    const rendered = await renderFrame(createElement(EntryView, { entry, spinner: "", width: width + 4 }), width + 4);
+    expect(estimateEntryLines(entry, width + 4, false)).toBe(rendered.trimEnd().split("\n").length);
   });
 
   it("tolerates streaming fragments: unclosed fence and escapes", async () => {
