@@ -4,7 +4,7 @@ import {
   RESULT_PREVIEW_CHARS,
   RESULT_PREVIEW_LINES,
 } from "../config/constants.js";
-import { addUsage, type Message, type Usage } from "../agent/types.js";
+import { addUsage, type AskQuestionRequest, type Message, type Usage } from "../agent/types.js";
 
 export type ToolStatus = "running" | "done" | "error";
 
@@ -43,8 +43,7 @@ export interface PendingPermission {
   subagentLabel?: string;
 }
 
-export interface PendingQuestion {
-  question: string;
+export interface PendingQuestion extends AskQuestionRequest {
   options: string[];
 }
 
@@ -95,7 +94,7 @@ export type TuiAction =
       subagentLabel?: string;
     }
   | { type: "permission_resolved" }
-  | { type: "question_pending"; question: string; options?: string[] }
+  | ({ type: "question_pending" } & AskQuestionRequest)
   | { type: "question_resolved" }
   | { type: "subagent_start"; taskId: string; subagentType: string; description: string }
   | { type: "subagent_done"; taskId: string; status: "done" | "error" | "cancelled"; result?: string }
@@ -318,7 +317,11 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
     case "question_pending":
       return {
         ...state,
-        pendingQuestion: { question: action.question, options: action.options ?? [] },
+        pendingQuestion: {
+          question: action.question,
+          options: action.options ?? [],
+          ...(action.optionsOnly ? { optionsOnly: true } : {}),
+        },
       };
     case "question_resolved":
       return { ...state, pendingQuestion: null };

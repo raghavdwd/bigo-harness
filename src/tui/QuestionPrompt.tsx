@@ -38,22 +38,25 @@ export function wrapText(text: string, width: number, maxLines: number): string[
 export interface QuestionPromptProps {
   question: string;
   options?: string[];
+  optionsOnly?: boolean;
+  reviewTranscript?: boolean;
   onAnswer: (answer: string) => void;
   onCancel: () => void;
   width?: number;
 }
 
-export function QuestionPrompt({ question, options = [], onAnswer, onCancel, width = 100 }: QuestionPromptProps) {
+export function QuestionPrompt({ question, options = [], optionsOnly, reviewTranscript, onAnswer, onCancel, width = 100 }: QuestionPromptProps) {
   const theme = useTheme();
   const col = theme.colors;
   const [mode, setMode] = useState<"select" | "custom">(options.length ? "select" : "custom");
   const [index, setIndex] = useState(0);
   const [custom, setCustom] = useState("");
 
-  const rows = [...options, "✎ Type a custom answer…"];
+  const rows = optionsOnly && options.length ? options : [...options, "✎ Type a custom answer…"];
   const sel = Math.min(index, rows.length - 1);
 
   useInput((input, key) => {
+    if (key.eventType === "release") return;
     if (key.ctrl && input === "c") {
       onCancel();
       return;
@@ -80,6 +83,14 @@ export function QuestionPrompt({ question, options = [], onAnswer, onCancel, wid
     }
 
     // select mode
+    if (optionsOnly) {
+      if ((key.upArrow || key.downArrow) && (key.ctrl || key.meta || key.shift)) return;
+      const choice = input.toLowerCase();
+      if (!key.ctrl && !key.meta && (choice === "y" || choice === "n")) {
+        onAnswer(choice === "y" ? "Yes" : "No");
+        return;
+      }
+    }
     if (key.upArrow || input === "k") {
       setIndex((sel - 1 + rows.length) % rows.length);
       return;
@@ -94,15 +105,15 @@ export function QuestionPrompt({ question, options = [], onAnswer, onCancel, wid
     }
   });
 
-  const panelWidth = Math.max(36, Math.min(width - 4, 80));
+  const panelWidth = Math.max(optionsOnly ? 12 : 36, Math.min(width - 4, 80));
   const textWidth = panelWidth - 6;
   const questionLines = wrapText(question, panelWidth - 4, 4);
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={col.accent} paddingX={1} width={panelWidth} marginTop={1} marginLeft={1}>
       <Text>
-        <Text bold color={col.accent}>❯ Question</Text>
-        <Text color={col.muted}> — pick one</Text>
+        <Text bold color={col.accent}>{optionsOnly ? "❯ Step limit" : "❯ Question"}</Text>
+        {!optionsOnly && <Text color={col.muted}> — pick one</Text>}
       </Text>
       <Box flexDirection="column">
         {questionLines.map((l, i) => (
@@ -140,8 +151,10 @@ export function QuestionPrompt({ question, options = [], onAnswer, onCancel, wid
         </Text>
       )}
       <Text color={col.muted}>
-        {mode === "select" ? "↑↓ navigate · Enter select · Esc dismiss" : "Enter submit · Esc back"}
+        {optionsOnly ? "Y/N choose · ↑↓ navigate · Enter select · Esc stop"
+          : mode === "select" ? "↑↓ navigate · Enter select · Esc dismiss" : "Enter submit · Esc back"}
       </Text>
+      {reviewTranscript && <Text color={col.muted}>PgUp/PgDn transcript · Ctrl+O tool output</Text>}
     </Box>
   );
 }

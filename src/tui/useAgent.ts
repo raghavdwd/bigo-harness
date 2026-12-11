@@ -30,6 +30,7 @@ export interface AgentRunnerOptions {
   suggestionsEnabled?: boolean;
   learningEnabled?: boolean;
   getModel: () => string;
+  onStepLimitStop: () => void;
   dispatch: (action: TuiAction) => void;
 }
 
@@ -125,12 +126,16 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       });
     };
 
-    const askQuestion: AskQuestionFn = ({ question, options }) => {
+    const askQuestion: AskQuestionFn = (request) => {
       if (controller.signal.aborted) return Promise.resolve(null);
-      o.dispatch({ type: "question_pending", question, options });
+      o.dispatch({ type: "question_pending", ...request });
       return new Promise<string | null>((resolve) => {
-        questionResolverRef.current = { resolve };
-        controller.signal.addEventListener("abort", () => resolveQuestion(null), { once: true });
+        const onAbort = () => resolveQuestion(null);
+        questionResolverRef.current = { resolve: (answer) => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve(answer);
+        } };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
       });
     };
 
@@ -161,6 +166,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         pricing,
         permission,
         askQuestion,
+        confirmContinuation: askQuestion,
         readFiles: readFilesRef.current,
         signal: controller.signal,
         session: o.session,
@@ -200,6 +206,10 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         },
       });
       if (runOpts?.recordSession === false) o.session.appendUsage(result.usage);
+      if (result.stoppedAtStepLimit) {
+        o.dispatch({ type: "system", text: `Stopped after ${result.steps} steps.` });
+        o.onStepLimitStop();
+      }
       o.dispatch({ type: "turn_done", usage: result.usage, interrupted: result.interrupted });
       // Self-learning: record the episode and (detached, serialized) reflect
       // durable lessons into project memory for future sessions.
@@ -228,7 +238,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           },
           o.cwd,
         );
-        if (!result.interrupted && result.text.trim()) {
+        if (!result.interrupted && !result.stoppedAtStepLimit && result.text.trim()) {
           const summary = buildToolSummary(turnMessages);
           reflectionChainRef.current = reflectionChainRef.current
             .then(() =>
@@ -250,6 +260,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       if (
         o.suggestionsEnabled &&
         !result.interrupted &&
+        !result.stoppedAtStepLimit &&
         result.text.trim() &&
         runOpts?.recordSession !== false
       ) {

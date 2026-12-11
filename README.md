@@ -184,7 +184,7 @@ you ──► CLI (REPL / one-shot)
 
 1. **Stream** the model (`src/agent/provider.ts`). SSE deltas arrive as text fragments and tool-call fragments; `StreamAssembler` stitches tool-call arguments back together across chunks.
 2. **Execute** any tool calls (`src/agent/loop.ts`). Invalid JSON, unknown tools, permission denials, and tool errors are all returned to the model as observations — the loop never crashes on a bad call, so the model can recover.
-3. **Feed back** tool results and repeat, up to `--max-steps` (default 25). Plain-text answer = done.
+3. **Feed back** tool results and repeat until the model finishes. If the task is still running after 25 steps, BigO pauses in the interactive terminal so you can review its progress. **Yes** grants another batch of steps, and **No** stops the current task. Set the batch size with `--max-steps`. Unattended runs stop at that limit.
 4. **Persist** every message/tool event to a JSONL session (`~/.bigo/sessions/<id>.jsonl`), so `--resume` can replay context and you can inspect a session with `tail`/`jq`.
 
 ### Safety model
@@ -227,7 +227,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --yes                         auto-allow write/bash tools (same as --yolo)
   --yolo                        bypass all permission prompts (session only)
   --permission-mode <mode>      ask | accept-edits | auto (yolo) | plan
-  --max-steps <n>               step cap per task (default 25)
+  --max-steps <n>               steps before a checkpoint or unattended stop (default 25)
   --max-cost <usd>              stop when estimated spend exceeds budget
   --fallback-model <id>         fallback if the primary model fails
   --timeout <sec> / --retries <n>  per-request deadline / retry count

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compactMessagesForContext, runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
 
@@ -25,6 +25,69 @@ const base = () => ({
   model: "fake",
   cwd: dir,
   systemPrompt: "test system prompt",
+});
+
+describe("step limit checkpoints", () => {
+  const unfinished = (step: number): ProviderResponse => ({
+    content: "",
+    toolCalls: [{
+      id: `read-${step}`,
+      type: "function",
+      function: { name: "read_file", arguments: JSON.stringify({ path: `missing-${step}.txt` }) },
+    }],
+  });
+
+  it("pauses after 25 tool rounds and grants another batch on Yes", async () => {
+    const provider = new FakeProvider([
+      ...Array.from({ length: 25 }, (_, index) => unfinished(index + 1)),
+      { content: "Finished", toolCalls: [] },
+    ]);
+    const onToolResult = vi.fn();
+    const confirmContinuation = vi.fn(async () => {
+      expect(onToolResult).toHaveBeenCalledTimes(25);
+      return "Yes";
+    });
+    const result = await runAgent({
+      ...base(), provider, task: "keep working", permission: async () => true, confirmContinuation, onToolResult,
+    });
+    expect(confirmContinuation).toHaveBeenCalledTimes(1);
+    expect(confirmContinuation).toHaveBeenCalledWith(expect.objectContaining({
+      question: expect.stringContaining("25 steps"), options: ["No", "Yes"], optionsOnly: true,
+    }));
+    expect(result).toMatchObject({ steps: 26, text: "Finished" });
+  });
+
+  it("checks again at the next limit and stops the current loop on No", async () => {
+    const provider = new FakeProvider([unfinished(1), unfinished(2), unfinished(3), unfinished(4)]);
+    const confirmContinuation = vi.fn<() => Promise<string>>()
+      .mockResolvedValueOnce("Yes")
+      .mockResolvedValueOnce("No");
+    const result = await runAgent({
+      ...base(), provider, task: "keep working", permission: async () => true, maxSteps: 2, confirmContinuation,
+    });
+    expect(confirmContinuation).toHaveBeenCalledTimes(2);
+    expect(confirmContinuation).toHaveBeenNthCalledWith(2, expect.objectContaining({ question: expect.stringContaining("4 steps") }));
+    expect(result).toMatchObject({ steps: 4, stoppedAtStepLimit: true });
+    expect(result.messages.filter((message) => message.role === "tool")).toHaveLength(4);
+  });
+
+  it("doesn't prompt when the model gives a final answer at the limit", async () => {
+    const confirmContinuation = vi.fn(async () => "Yes");
+    const result = await runAgent({
+      ...base(), provider: new FakeProvider([{ content: "Done", toolCalls: [] }]),
+      task: "finish", permission: async () => true, maxSteps: 1, confirmContinuation,
+    });
+    expect(confirmContinuation).not.toHaveBeenCalled();
+    expect(result.text).toBe("Done");
+  });
+
+  it("stops at the limit when there is no interactive handler", async () => {
+    const result = await runAgent({
+      ...base(), provider: new FakeProvider([unfinished(1)]),
+      task: "finish", permission: async () => true, maxSteps: 1,
+    });
+    expect(result).toMatchObject({ steps: 1, stoppedAtStepLimit: true });
+  });
 });
 
 describe("context compaction", () => {

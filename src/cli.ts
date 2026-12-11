@@ -77,7 +77,7 @@ Options:
   --yes               auto-allow write/bash tools (use carefully; same as --yolo)
   --yolo              bypass all permission prompts, session only (use carefully)
   --permission-mode <mode>  ask | accept-edits | auto (yolo) | plan
-  --max-steps <n>     max tool steps per task (default 25)
+  --max-steps <n>     model steps before a checkpoint or unattended stop (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
   --fallback-model <id>  model to fall back to if the primary fails ($BIGO_FALLBACK_MODEL)
   --timeout <sec>     per-request timeout (default 120)
@@ -183,30 +183,34 @@ function parseArgs(argv: string[]): Args {
 
 /** Readline ask_question: numbered options to stderr, answer by number or free text. */
 function createReadlineAskQuestion(): AskQuestionFn {
-  return async ({ question, options }) => {
+  return async ({ question, options, optionsOnly }) => {
     process.stderr.write(`\n❯ ${question}\n`);
     options?.forEach((o, i) => process.stderr.write(`  ${i + 1}. ${o}\n`));
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    const answer = await new Promise<string | null>((resolve) => {
-      let settled = false;
-      const done = (v: string | null) => {
-        if (!settled) {
-          settled = true;
-          resolve(v);
+    try {
+      for (;;) {
+        const prompt = optionsOnly ? "Answer (number or Yes/No, default No): " : "Answer (number or custom text): ";
+        const answer = await new Promise<string | null>((resolve) => {
+          const onClose = () => resolve(null);
+          rl.once("close", onClose);
+          rl.question(prompt, (text) => {
+            rl.off("close", onClose);
+            resolve(text);
+          });
+        });
+        const trimmed = answer?.trim();
+        if (!trimmed) return null;
+        if (/^\d+$/.test(trimmed) && options) {
+          const option = options[Number(trimmed) - 1];
+          if (option !== undefined) return option;
         }
-      };
-      rl.question("Answer (number or custom text): ", (a) => done(a));
-      rl.on("close", () => done(null));
-    });
-    rl.close();
-    if (answer === null) return null;
-    const trimmed = answer.trim();
-    if (!trimmed) return null;
-    if (/^\d+$/.test(trimmed) && options) {
-      const idx = Number(trimmed) - 1;
-      if (idx >= 0 && idx < options.length) return options[idx];
+        if (!optionsOnly) return trimmed;
+        if (/^y(es)?$/i.test(trimmed)) return "Yes";
+        if (/^no?$/i.test(trimmed)) return "No";
+      }
+    } finally {
+      rl.close();
     }
-    return trimmed;
   };
 }
 
@@ -411,6 +415,8 @@ async function main(): Promise<void> {
     const history = taskSession.loadContextMessages();
     process.stderr.write(`\n[session ${taskSession.id} · ${currentProviderId} · ${model}]\n`);
     const pricing = await provider.getPricing?.(model).catch(() => undefined);
+    const askQuestion = createReadlineAskQuestion();
+    const confirmContinuation = !args.print && process.stdin.isTTY && process.stdout.isTTY ? askQuestion : undefined;
     let result;
     try {
       result = await runAgent({
@@ -430,7 +436,8 @@ async function main(): Promise<void> {
       maxCostUsd: args.maxCostUsd,
       pricing,
       permission,
-      askQuestion: createReadlineAskQuestion(),
+      askQuestion,
+      confirmContinuation,
       readFiles: sessionReadFiles,
       session: taskSession,
       onImageWarning: (message) => process.stderr.write(`${message}\n`),
@@ -495,7 +502,7 @@ async function main(): Promise<void> {
         },
         cwd,
       );
-      if (!result.interrupted && result.text.trim()) {
+      if (!result.interrupted && !result.stoppedAtStepLimit && result.text.trim()) {
         const p = provider;
         const m = model;
         const summary = buildToolSummary(turnMessages);
@@ -511,6 +518,7 @@ async function main(): Promise<void> {
     }
     if (!args.print) {
       process.stdout.write("\n");
+      if (result.stoppedAtStepLimit) process.stderr.write(`Stopped after ${result.steps} steps.\n`);
       const cost = result.costUsd !== undefined
         ? `, ${result.usage.estimatedCostUsd !== undefined ? "estimated " : ""}$${result.costUsd.toFixed(6)}` : "";
       const cachePct = cachedPercent(result.usage.cacheAccountedPromptTokens ?? result.usage.promptTokens, result.usage.cachedTokens);

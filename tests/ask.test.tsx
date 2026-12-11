@@ -130,4 +130,20 @@ describe("question reducer + prompt", () => {
     expect(out).toContain("sqlite");
     expect(out).toContain("Type a custom answer");
   });
+
+  it("renders a step checkpoint with only Yes and No and shows how to review the transcript", () => {
+    const out = renderToString(createElement(QuestionPrompt, {
+      question: "BigO has reached 25 steps. Continue?",
+      options: ["No", "Yes"],
+      optionsOnly: true,
+      reviewTranscript: true,
+      onAnswer: () => {},
+      onCancel: () => {},
+    }), { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+    expect(out).toContain("Step limit");
+    expect(out).toContain("❯ No");
+    expect(out).toContain("Yes");
+    expect(out).toContain("PgUp/PgDn transcript");
+    expect(out).not.toContain("Type a custom answer");
+  });
 });

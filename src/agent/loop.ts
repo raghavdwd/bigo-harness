@@ -100,6 +100,7 @@ export interface RunAgentOptions {
   pricing?: Pricing;
   permission: PermissionFn;
   askQuestion?: AskQuestionFn;
+  confirmContinuation?: AskQuestionFn;
   signal?: AbortSignal;
   session?: SessionStore;
   recordSession?: boolean;
@@ -127,6 +128,7 @@ export interface RunAgentResult {
   /** Total estimated/reported spend in USD, if known. */
   costUsd?: number;
   interrupted?: boolean;
+  stoppedAtStepLimit?: boolean;
   /** Full message list for this run (used to resume subagents later). */
   messages: Message[];
 }
@@ -164,8 +166,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let lastText = "";
   const callTracker: CallTracker = { lastKey: null, count: 0 };
   let previousImageWarning = "";
+  let stepLimit = maxSteps;
 
-  for (let step = 1; step <= maxSteps; step++) {
+  for (let step = 1; step <= stepLimit; step++) {
     if (opts.signal?.aborted) {
       return result(`${lastText}\n[interrupted]`.trim(), step - 1, true);
     }
@@ -285,9 +288,25 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         callIndex++;
       }
     }
+
+    if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
+    if (step + 1 <= stepLimit || !opts.confirmContinuation) continue;
+
+    const answer = await opts.confirmContinuation({
+      question: `BigO has reached ${step} steps and is still working. Check its progress. Continue?`,
+      options: ["No", "Yes"],
+      optionsOnly: true,
+    });
+    if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
+    if (answer !== "Yes") break;
+    stepLimit += maxSteps;
   }
 
-  return result(`${lastText}\n[stopped: max steps (${maxSteps}) reached]`, maxSteps);
+  if ((opts.agentDepth ?? 0) === 0) opts.subagentManager?.cancelAll();
+  return {
+    ...result(`${lastText}\n[stopped: max steps (${stepLimit}) reached]`, stepLimit),
+    stoppedAtStepLimit: true,
+  };
 }
 
 /** Human-readable, actionable schema error (instead of a raw Zod JSON dump). */

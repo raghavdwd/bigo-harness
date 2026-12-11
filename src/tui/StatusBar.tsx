@@ -13,6 +13,7 @@ export function formatElapsed(ms: number): string {
 
 export function StatusBar({
   running,
+  reviewingSteps,
   elapsedMs,
   tick,
   model,
@@ -25,6 +26,7 @@ export function StatusBar({
   width,
 }: {
   running: boolean;
+  reviewingSteps?: boolean;
   elapsedMs: number;
   tick: number;
   model: string;
@@ -56,7 +58,7 @@ export function StatusBar({
     >
       <Box flexShrink={0} maxWidth={Math.max(0, width - 2)} flexDirection="column">
         <Text wrap="truncate-end" color={c.text}>
-          {running ? (
+          {reviewingSteps ? <Text color={c.warning}>Paused for review</Text> : running ? (
             <>
               <Text color={c.accent} bold>{frame}</Text> Thinking… {formatElapsed(elapsedMs)}
             </>
@@ -70,7 +72,7 @@ export function StatusBar({
             {permissionMode === "yolo" ? "⚠ yolo" : permissionMode}
           </Text>
           {scrolled && <Text color={c.muted}> · ↑ scrolled{width >= 100 ? " (PgDn/Ctrl+↓)" : ""}</Text>}
-          {running && width >= 100 && <Text color={c.muted}> · Ctrl+C to interrupt</Text>}
+          {running && !reviewingSteps && width >= 100 && <Text color={c.muted}> · Ctrl+C to interrupt</Text>}
         </Text>
       </Box>
       <Box flexShrink={1} minWidth={0} flexDirection="column">

@@ -252,6 +252,7 @@ export function App(props: AppProps) {
     maxSteps: props.maxSteps,
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
+    onStepLimitStop: () => setScrollTopLine(null),
     dispatch,
   });
 
@@ -572,6 +573,8 @@ export function App(props: AppProps) {
     skillsPickerOpen || apiKeyDef !== null || state.pendingQuestion !== null;
   const searchBlocked = modalOpen || state.pendingPermission !== null;
   const searchVisible = searchOpen && !searchBlocked;
+  const reviewingSteps = state.pendingQuestion?.optionsOnly === true;
+  const canScrollTranscript = !searchVisible && !state.pendingPermission && (!modalOpen || reviewingSteps);
   const chromeLines = 8 + (state.pendingPermission || state.pendingQuestion ? 3 : 0) + (modalOpen ? 12 : 0);
   const maxScrollTop = Math.max(0, contentHeight - viewportHeight);
   const scrollTop = Math.min(scrollTopLine ?? maxScrollTop, maxScrollTop);
@@ -612,13 +615,13 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (modalOpen || searchVisible || key.eventType === "release") return;
+    if (searchVisible || key.eventType === "release" || (modalOpen && !reviewingSteps)) return;
     if (key.ctrl && input === "o") {
       if (openedMatch?.entry.kind === "tool" || openedMatch?.entry.kind === "subagent") setOpenedMatch(null);
       else setShowFullResults((v) => !v);
       return;
     }
-    if (key.ctrl && input === "f") {
+    if (!modalOpen && key.ctrl && input === "f") {
       if (!props.alternateScreen) setOpenedMatch(null);
       setSearchOpen(true);
       return;
@@ -632,7 +635,7 @@ export function App(props: AppProps) {
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;
     }
-    if (props.alternateScreen) {
+    if (props.alternateScreen && canScrollTranscript) {
       const pageStep = Math.max(1, viewportHeight - 1);
       if (key.pageUp || ((key.ctrl || key.meta || key.shift) && key.upArrow)) {
         scrollTranscript(key.pageUp ? -pageStep : -3);
@@ -643,11 +646,11 @@ export function App(props: AppProps) {
         return;
       }
     }
-    if (state.running && key.ctrl && input === "c") runner.abort();
+    if (!modalOpen && state.running && key.ctrl && input === "c") runner.abort();
   });
 
   useMouseWheel(props.alternateScreen, (direction) => {
-    if (!searchBlocked && !searchVisible) scrollTranscript(direction * 3);
+    if (canScrollTranscript) scrollTranscript(direction * 3);
   });
 
   const spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
@@ -720,6 +723,8 @@ export function App(props: AppProps) {
         <QuestionPrompt
           question={state.pendingQuestion.question}
           options={state.pendingQuestion.options}
+          optionsOnly={state.pendingQuestion.optionsOnly}
+          reviewTranscript={reviewingSteps && props.alternateScreen}
           onAnswer={(a) => runner.resolveQuestion(a)}
           onCancel={() => runner.resolveQuestion(null)}
           width={width}
@@ -793,6 +798,7 @@ export function App(props: AppProps) {
       )}
       <StatusBar
         running={state.running}
+        reviewingSteps={reviewingSteps}
         elapsedMs={elapsedMs}
         tick={tick}
         model={model}
