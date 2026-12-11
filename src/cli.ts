@@ -101,7 +101,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -594,40 +594,46 @@ async function main(): Promise<void> {
       (args.altScreen ||
         env.altScreen === undefined ||
         ["1", "true", "yes"].includes(env.altScreen.toLowerCase()));
-    const app = render(
-      createElement(App, {
-        getProvider,
-        refreshProvider,
-        providerStatuses,
-        initialProviderId,
-        initialTheme,
-        cwd,
-        buildPrompt: (custom?: string, permissionMode?: PermissionMode) =>
-          buildSystemPrompt(cwd, {
-            customInstructions: custom,
-            permissionMode,
-            promptAddendum: loadActivePromptAddendum(cwd),
-          }),
-        initialCustomInstructions: effectiveCustom(),
-        session,
-        initialEntries: entriesFromMessages(startupHistory),
-        initialModel: model,
-        suggestionsEnabled:
-          !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
-        learningEnabled,
-        initialPermissionMode: preferredPermissionMode ?? "yolo",
-        alternateScreen: useAltScreen,
-        maxSteps: args.maxSteps,
-        maxCostUsd: args.maxCostUsd,
-        resumed: startupHistory.length > 0,
-      }),
-      {
+    const screen = createElement(App, {
+      getProvider,
+      refreshProvider,
+      providerStatuses,
+      initialProviderId,
+      initialTheme,
+      cwd,
+      buildPrompt: (custom?: string, permissionMode?: PermissionMode) =>
+        buildSystemPrompt(cwd, {
+          customInstructions: custom,
+          permissionMode,
+          promptAddendum: loadActivePromptAddendum(cwd),
+        }),
+      initialCustomInstructions: effectiveCustom(),
+      session,
+      initialEntries: entriesFromMessages(startupHistory),
+      initialModel: model,
+      suggestionsEnabled:
+        !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
+      learningEnabled,
+      initialPermissionMode: preferredPermissionMode ?? "yolo",
+      alternateScreen: useAltScreen,
+      maxSteps: args.maxSteps,
+      maxCostUsd: args.maxCostUsd,
+      resumed: startupHistory.length > 0,
+    });
+    const stdin = process.stdin;
+    const wasRaw = stdin.isRaw;
+    // Ink probes the keyboard protocol before mounting its input handlers.
+    if (!wasRaw) stdin.setRawMode(true);
+    try {
+      const app = render(screen, {
         exitOnCtrlC: false,
         alternateScreen: useAltScreen,
         kittyKeyboard: { mode: "auto" },
-      },
-    );
-    await app.waitUntilExit();
+      });
+      await app.waitUntilExit();
+    } finally {
+      if (!wasRaw && stdin.isRaw) stdin.setRawMode(false);
+    }
     if (!useAltScreen) {
       // Inline default: clear the visible screen on exit so relaunching feels
       // clean, while the transcript remains in terminal scrollback.
@@ -937,10 +943,16 @@ async function main(): Promise<void> {
         }
         continue;
       }
+      if (line === "/new") {
+        session = new SessionStore();
+        sessionReadFiles.clear();
+        console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
+        continue;
+      }
       if (line === "/clear") {
         // Start a fresh in-memory context for subsequent turns.
         session.append({ type: "clear" });
-        console.log("context cleared for next task (session file kept; use a new --session to start fresh)");
+        console.log("context cleared for next task (session file kept; /new starts a fresh session)");
         continue;
       }
       if (line.startsWith("/")) {

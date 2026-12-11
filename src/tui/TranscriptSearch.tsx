@@ -16,14 +16,14 @@ export interface TranscriptMatch {
 
 function searchableText(entry: Entry): [label: string, text: string] {
   switch (entry.kind) {
-    case "logo":
+    case "welcome":
       return ["", ""];
     case "user":
       return ["You", [entry.text, entry.imageCount ? imageAttachmentLabel(entry.imageCount) : ""].join(" ")];
     case "assistant":
       return ["Assistant", entry.text];
     case "system":
-      return ["System", entry.text.startsWith("BigO · ") ? "" : entry.text];
+      return ["System", entry.text];
     case "tool":
       return [entry.name, [`${entry.name} ${entry.argsSummary}`, entry.preview, entry.result ?? entry.resultPreview].join("\n")];
     case "subagent":

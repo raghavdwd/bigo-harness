@@ -9,7 +9,7 @@ import type { Message } from "../agent/types.js";
 export type ToolStatus = "running" | "done" | "error";
 
 export type Entry =
-  | { id: number; kind: "logo" }
+  | { id: number; kind: "welcome"; project: string; resumed: boolean }
   | { id: number; kind: "user"; text: string; imageCount?: number }
   | { id: number; kind: "assistant"; text: string }
   | {
@@ -515,6 +515,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },
+  { name: "/new", description: "start a new session" },
   { name: "/tasks", description: "list/cancel subagents" },
   { name: "/skills", description: "list available skills" },
   { name: "/instructions", description: "view/set persistent custom instructions" },

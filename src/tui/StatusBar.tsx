@@ -41,82 +41,59 @@ export function StatusBar({
   const frame = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const tokens = usage.promptTokens + usage.completionTokens;
   const cachePct = cachedPercent(usage.promptTokens, usage.cachedTokens);
-  const costColor =
-    usage.costUsd === undefined ? c.muted : usage.costUsd === 0 ? c.success : c.warning;
+  const cacheWrites = usage.cacheCreationTokens ?? 0;
+  const modeColor = permissionMode === "yolo" ? c.warning
+    : permissionMode === "accept-edits" ? c.info
+    : permissionMode === "plan" ? c.success
+    : c.text;
   return (
     <Box
       justifyContent="space-between"
       width={width}
       marginTop={1}
       paddingX={1}
+      columnGap={2}
     >
-      <Text>
-        {running ? (
-          <>
-            <Text color={c.accent} bold>{frame}</Text>{" "}
-            <Text color={c.text}>Thinking… {formatElapsed(elapsedMs)}</Text>{" "}
-            <Text color={c.muted}>· Ctrl-C to interrupt</Text>
-            {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn/Ctrl+↓)</Text>}
-          </>
-        ) : (
-          <>
-            <Text color={c.success}>● </Text>
-            <Text color={c.muted}>ready · Shift+Tab: mode</Text>
-            {scrolled && <Text color={c.muted}> · ↑ scrolled (PgDn/Ctrl+↓)</Text>}
-          </>
-        )}
-      </Text>
-      <Text>
-        {providerId && (
-          <>
-            <Text color={keyMissing ? c.warning : c.accent} bold>{providerId}</Text>
-            <Text color={c.muted}> · </Text>
-          </>
-        )}
-        <Text color={c.text}>{model}</Text>
-        <Text color={c.muted}> · {formatTokens(tokens)} tok</Text>
-        {cachePct !== undefined && (
-          <>
-            <Text color={c.muted}> · cache </Text>
-            <Text color={cachePct > 0 ? c.success : c.muted}>{cachePct}%</Text>
-            {width >= 140 && (
-              <Text color={c.muted}> ({formatTokens(usage.cachedTokens ?? 0)})</Text>
-            )}
-          </>
-        )}
-        {width >= 140 && usage.cacheCreationTokens !== undefined && usage.cacheCreationTokens > 0 && (
-          <Text color={c.muted}> · +{formatTokens(usage.cacheCreationTokens)} write</Text>
-        )}
-        <Text color={c.muted}> · </Text>
-        <Text color={costColor}>{formatCost(usage.costUsd)}</Text>
-        <Text color={c.muted}> · </Text>
-        <Text
-          color={
-            permissionMode === "yolo"
-              ? c.warning
-              : permissionMode === "accept-edits"
-                ? c.info
-                : permissionMode === "plan"
-                  ? c.success
-                  : c.muted
-          }
-          bold={permissionMode === "yolo"}
-        >
-          {permissionMode === "yolo" ? "⚠ yolo" : permissionMode}
+      <Box flexShrink={0} maxWidth={Math.max(0, width - 2)} flexDirection="column">
+        <Text wrap="truncate-end" color={c.text}>
+          {running ? (
+            <>
+              <Text color={c.accent} bold>{frame}</Text> Thinking… {formatElapsed(elapsedMs)}
+            </>
+          ) : keyMissing ? (
+            <Text color={c.warning}>no key · /providers</Text>
+          ) : (
+            <><Text color={c.success}>●</Text> ready</>
+          )}
+          <Text color={c.muted}> · </Text>
+          <Text color={modeColor} bold={permissionMode === "yolo"}>
+            {permissionMode === "yolo" ? "⚠ yolo" : permissionMode}
+          </Text>
+          {scrolled && <Text color={c.muted}> · ↑ scrolled{width >= 100 ? " (PgDn/Ctrl+↓)" : ""}</Text>}
+          {running && width >= 100 && <Text color={c.muted}> · Ctrl+C to interrupt</Text>}
         </Text>
-        {keyMissing && (
-          <>
-            <Text color={c.muted}> · </Text>
-            <Text color={c.warning}>no key — /providers to set</Text>
-          </>
-        )}
-        {showFullResults && (
-          <>
-            <Text color={c.muted}> · </Text>
-            <Text color={c.accent}>ctrl+o full</Text>
-          </>
-        )}
-      </Text>
+      </Box>
+      <Box flexShrink={1} minWidth={0} flexDirection="column">
+        <Text wrap="truncate-middle" color={c.muted}>
+          {providerId && width >= 68 && <Text>{providerId} · </Text>}
+          <Text color={c.text}>{model}</Text>
+          {tokens > 0 && width >= 60 && <Text> · {formatTokens(tokens)} tok</Text>}
+          {cachePct !== undefined && width >= 80 && (
+            <>
+              <Text> · cache </Text>
+              <Text color={cachePct > 0 ? c.success : c.muted}>{cachePct}%</Text>
+              {width >= 140 && <Text> ({formatTokens(usage.cachedTokens ?? 0)})</Text>}
+            </>
+          )}
+          {width >= 140 && cacheWrites > 0 && (
+            <Text> · +{formatTokens(cacheWrites)} write</Text>
+          )}
+          {usage.costUsd !== undefined && width >= 72 && (
+            <Text> · <Text color={usage.costUsd === 0 ? c.success : c.warning}>{formatCost(usage.costUsd)}</Text></Text>
+          )}
+          {showFullResults && <Text color={c.accent}> · Ctrl+O full</Text>}
+        </Text>
+      </Box>
     </Box>
   );
 }

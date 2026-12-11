@@ -7,6 +7,9 @@ import { imageAttachmentLabel, type Entry } from "./state.js";
 import { useTheme } from "./theme.js";
 import type { Theme, ThemeColors } from "./themes.js";
 
+const WORDMARK_MIN_WIDTH = 48;
+const WORDMARK_SIDE_BY_SIDE_WIDTH = 72;
+
 export function diffLineStyle(line: string, colors: ThemeColors): { fg: string; bg?: string } {
   if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("@@")) {
     return { fg: colors.diffHeader, bg: colors.diffHeaderBg };
@@ -170,20 +173,34 @@ export function EntryView({
   const theme: Theme = useTheme();
   const c = theme.colors;
   switch (entry.kind) {
-    case "logo": {
-      if (width < 38) {
-        return (
-          <Box marginTop={1} paddingLeft={1}>
-            <Text bold color={c.accent}>{BIGO_LOGO_SHORT}</Text>
-          </Box>
-        );
-      }
-      const rowColors = [c.accent, c.accent, c.heading, c.link, c.info];
+    case "welcome": {
+      const showWordmark = width >= WORDMARK_MIN_WIDTH;
+      const stacked = showWordmark && width < WORDMARK_SIDE_BY_SIDE_WIDTH;
       return (
-        <Box flexDirection="column" marginTop={1} paddingLeft={1}>
-          {BIGO_LOGO_LINES.map((line, i) => (
-            <Text key={i} color={rowColors[i] ?? c.accent}>{line}</Text>
-          ))}
+        <Box
+          marginTop={1}
+          paddingX={1}
+          width={width}
+          flexDirection={stacked ? "column" : "row"}
+          alignItems={stacked ? "stretch" : "center"}
+          columnGap={showWordmark ? 4 : 2}
+          rowGap={stacked ? 1 : 0}
+        >
+          <Box flexShrink={0} flexDirection="column">
+            {showWordmark ? BIGO_LOGO_LINES.map((line, index) => (
+              <Text key={index} color={index === BIGO_LOGO_LINES.length - 1 ? c.info : c.accent}>{line}</Text>
+            )) : <Text bold color={c.accent}>{BIGO_LOGO_SHORT}</Text>}
+          </Box>
+          <Box flexShrink={1} minWidth={0} columnGap={2}>
+            <Box flexShrink={1} minWidth={0} flexDirection="column">
+              <Text wrap="truncate-middle" color={c.text}>{entry.project}</Text>
+            </Box>
+            {entry.resumed && (
+              <Box flexShrink={0}>
+                <Text color={c.muted}>Resumed</Text>
+              </Box>
+            )}
+          </Box>
         </Box>
       );
     }
@@ -311,8 +328,9 @@ function estimateMarkdownLines(text: string, width: number): number {
 /** Rough rendered height of an entry, used to keep the dynamic region within the terminal. */
 export function estimateEntryLines(entry: Entry, width: number, expanded: boolean): number {
   switch (entry.kind) {
-    case "logo":
-      return width < 38 ? 2 : 6;
+    case "welcome":
+      if (width < WORDMARK_MIN_WIDTH) return 2;
+      return 1 + BIGO_LOGO_LINES.length + (width < WORDMARK_SIDE_BY_SIDE_WIDTH ? 2 : 0);
     case "user":
       return 1 + wrappedLines(
         entry.imageCount ? `${entry.text}${entry.text ? " " : ""}${imageAttachmentLabel(entry.imageCount)}` : entry.text,

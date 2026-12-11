@@ -34,6 +34,7 @@ export function InputBox({
   onAcceptSuggestion,
   onDismissSuggestion,
   extraSlashCommands,
+  showStartupHints,
 }: {
   disabled: boolean;
   placeholder: string;
@@ -46,6 +47,7 @@ export function InputBox({
   onDismissSuggestion?: () => void;
   /** Dynamic slash commands (e.g. user-invocable skills) merged into the menu. */
   extraSlashCommands?: SlashCommand[];
+  showStartupHints?: boolean;
 }) {
   const theme = useTheme();
   const col = theme.colors;
@@ -358,6 +360,14 @@ export function InputBox({
             </Text>
           )}
       </Box>
+      {showStartupHints && !disabled && !value && !images.length && !clipboardStatus && !suggestionVisible && (
+        <Box paddingX={1}>
+          <Text color={col.muted} wrap="truncate-end">
+            <Text color={col.text}>/</Text> commands{"   "}
+            <Text color={col.text}>/help</Text> shortcuts
+          </Text>
+        </Box>
+      )}
     </Box>
   );
 }

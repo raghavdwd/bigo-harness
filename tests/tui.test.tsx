@@ -7,11 +7,14 @@ import type { Provider } from "../src/agent/types.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
+import { App } from "../src/tui/App.js";
+import { SessionStore } from "../src/session.js";
 import { EntryView, estimateEntryLines, Transcript, TranscriptViewport } from "../src/tui/Transcript.js";
 import { findTranscriptMatches, locateTranscriptMatch } from "../src/tui/TranscriptSearch.js";
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
 import { createMouseWheelReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
+import { getTheme } from "../src/tui/themes.js";
 import {
   addToHistory,
   cachedPercent,
@@ -130,7 +133,8 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model", "/memory"]);
     expect(filterSlashCommands("/model x")).toEqual([]);
     expect(filterSlashCommands("hello")).toEqual([]);
-    expect(filterSlashCommands("/")).toHaveLength(18);
+    expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
+    expect(filterSlashCommands("/")).toHaveLength(19);
   });
 
   it("hides skill commands on bare '/', shows them once a prefix is typed", () => {
@@ -228,8 +232,8 @@ describe("abort plumbing", () => {
 
 // -- component smoke renders -------------------------------------------------
 
-async function renderFrame(element: ReturnType<typeof createElement>): Promise<string> {
-  return renderToString(element, { columns: 100 }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+async function renderFrame(element: ReturnType<typeof createElement>, columns = 100): Promise<string> {
+  return renderToString(element, { columns }).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
 
 describe("multiline input", () => {
@@ -266,7 +270,7 @@ describe("multiline input", () => {
 
 describe("transcript search", () => {
   const entries: Entry[] = [
-    { id: 1, kind: "system", text: "BigO · started\nFind an error[1]" },
+    { id: 1, kind: "welcome", project: "error[1]", resumed: false },
     { id: 2, kind: "assistant", text: "Discussed ERROR[1] and error1." },
     { id: 3, kind: "tool", name: "read_file", argsSummary: "file.ts", status: "done", result: "start\nError[1] hidden output\nother" },
   ];
@@ -337,23 +341,55 @@ describe("markdown rendering", () => {
   });
 });
 
-describe("startup logo", () => {
-  it("logo art is 5 uniform rows of block characters", () => {
+describe("startup screen", () => {
+  it("keeps the REPL logo art at five uniform rows", () => {
     expect(BIGO_LOGO_LINES).toHaveLength(5);
     expect(new Set(BIGO_LOGO_LINES.map((l) => l.length)).size).toBe(1);
     expect(BIGO_LOGO_LINES.join("")).toContain("█");
   });
 
-  it("renders block art wide and the short mark on narrow terminals", async () => {
-    const wide = await renderFrame(
-      createElement(EntryView, { spinner: "⠋", width: 100, entry: { id: 1, kind: "logo" } }),
-    );
-    expect(wide).toContain("█");
-    const narrow = await renderFrame(
-      createElement(EntryView, { spinner: "⠋", width: 30, entry: { id: 1, kind: "logo" } }),
-    );
-    expect(narrow).toContain("◆ BIGO");
-    expect(narrow).not.toContain("██");
+  it("shows the wordmark and leaves the command list behind /help", async () => {
+    const frame = await renderFrame(createElement(App, {
+      getProvider: () => { throw new Error("startup should not need a provider"); },
+      providerStatuses: [],
+      initialProviderId: "custom",
+      initialTheme: getTheme("midnight", "/tmp/startup-project")!,
+      cwd: "/tmp/startup-project",
+      buildPrompt: () => "",
+      session: new SessionStore("startup-session-id"),
+      initialModel: "design-model",
+      initialPermissionMode: "plan",
+      alternateScreen: true,
+      maxSteps: 1,
+      resumed: false,
+    }));
+    expect(frame.split("\n").filter((line) => line.includes("█"))).toHaveLength(5);
+    expect(frame).toContain("startup-project");
+    expect(frame).toContain("Type a message");
+    expect(frame).toContain("/help shortcuts");
+    expect(frame).toContain("ready · plan");
+    expect(frame.match(/design-model/g)).toHaveLength(1);
+    for (const hidden of ["startup-session-id", "/permissions", "0 tok", "$-"]) {
+      expect(frame).not.toContain(hidden);
+    }
+  });
+
+  it("keeps the compact header on one line after resuming on a narrow terminal", async () => {
+    const entry: Entry = { id: 1, kind: "welcome", project: "a-long-project-directory-with-a-suffix", resumed: true };
+    const frame = await renderFrame(createElement(EntryView, { spinner: "", width: 36, entry }), 36);
+    const visible = frame.split("\n").filter((line) => line.trim());
+    expect(visible).toHaveLength(1);
+    expect(visible[0]).toContain("◆ BIGO");
+    expect(visible[0]).toContain("Resumed");
+  });
+
+  it("stacks the project below the wordmark when the header cannot fit side by side", async () => {
+    const entry: Entry = { id: 1, kind: "welcome", project: "startup-project", resumed: false };
+    const frame = await renderFrame(createElement(EntryView, { spinner: "", width: 56, entry }), 56);
+    const visible = frame.split("\n").filter((line) => line.trim());
+    expect(visible).toHaveLength(6);
+    expect(visible[4]).toContain("█");
+    expect(visible[5]).toContain("startup-project");
   });
 });
 

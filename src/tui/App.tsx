@@ -71,12 +71,28 @@ export interface AppProps {
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /remember <text> /memory [forget <text>|clear] /learning [on|off] /tools /session /clear /exit
-Enter: send · Shift+Enter or Ctrl+J: newline · Ctrl+F: find in transcript · Ctrl+V: attach clipboard image · Esc: remove last draft image · ↑/↓: move caret, history, or menu · Tab: complete · Shift+Tab: cycle permission mode · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
+const HELP = `BigO help
+
+Keyboard shortcuts
+  Enter · Send                  Shift+Enter or Ctrl+J · New line
+  ↑/↓ · Move or browse history  Tab · Complete or accept a suggestion
+  Ctrl+F · Find in transcript   Ctrl+O · Expand or collapse tool output
+  Ctrl+V · Attach image         Esc · Close or remove draft image
+  Shift+Tab · Permissions       Ctrl+C · Interrupt or exit
+  Ctrl+D · Exit an empty prompt
+
+Commands
+  Session                   /new · /sessions · /session · /clear · /exit
+  Model and settings        /providers · /provider · /model · /permissions · /theme
+  Project                   /init · /instructions · /tools · /tasks · /skills
+  Memory and skills         /remember · /memory · /learning · /learn
+
+Type / to browse commands and their descriptions.`;
 
 export function App(props: AppProps) {
   const { exit } = useApp();
   const { columns: width, rows: height } = useWindowSize();
+  const project = path.basename(props.cwd) || props.cwd;
 
   const [model, setModel] = useState(props.initialModel);
   const modelRef = useRef(model);
@@ -123,7 +139,7 @@ export function App(props: AppProps) {
   );
 
   const [state, dispatch] = useReducer(tuiReducer, undefined, () =>
-    createInitialStateWithWelcome(props),
+    createInitialStateWithWelcome(project, props.resumed, props.initialEntries ?? []),
   );
   const [tick, setTick] = useState(0);
 
@@ -215,6 +231,7 @@ export function App(props: AppProps) {
 
   const currentStatus = providerStatuses.find((s) => s.def.id === providerId);
   const keyMissing = Boolean(currentStatus?.def.requiresKey && !currentStatus?.configured);
+  const showStartupHints = state.entries.length === 1 && state.active.length === 0 && !keyMissing;
 
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
@@ -500,6 +517,22 @@ export function App(props: AppProps) {
         case "/session":
           dispatch({ type: "system", text: `${activeSession.id}\n${activeSession.file}` });
           return;
+        case "/new": {
+          runner.cancelAllSubagents();
+          const store = new SessionStore();
+          setActiveSession(store);
+          setScrollTopLine(null);
+          dispatch({
+            type: "load_transcript",
+            entries: [{ id: 1, kind: "welcome", project, resumed: false }],
+            nextId: 2,
+          });
+          dispatch({
+            type: "system",
+            text: `New session ${store.id} started (previous session kept — resume it with /sessions).`,
+          });
+          return;
+        }
         case "/clear":
           activeSession.append({ type: "clear" });
           dispatch({ type: "clear_context" });
@@ -653,11 +686,10 @@ export function App(props: AppProps) {
             store.touch(props.cwd);
             setActiveSession(store);
             setScrollTopLine(null);
-            const welcome = `BigO · resumed session ${store.id} · ${providerId} · ${model}`;
             const replay = entriesFromMessages(store.loadMessages(), 2);
             dispatch({
               type: "load_transcript",
-              entries: [{ id: 1, kind: "system", text: `${welcome}\n${HELP}` }, ...replay],
+              entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
               nextId: 2 + replay.length,
             });
           }}
@@ -720,8 +752,9 @@ export function App(props: AppProps) {
                   ? "Waiting for permission…"
                   : state.running
                     ? "Agent is running… (Ctrl-C to interrupt)"
-                    : "Type a message, / for commands"
+                    : showStartupHints ? "Type a message" : "Type a message, / for commands"
           }
+          showStartupHints={showStartupHints}
           onSubmit={handleSubmit}
           onExit={() => exit()}
           onCyclePermissionMode={cyclePermissionMode}
@@ -799,23 +832,13 @@ export function App(props: AppProps) {
   );
 }
 
-function createInitialStateWithWelcome(props: AppProps) {
-  const welcome = props.resumed
-    ? `BigO · resumed session ${props.session.id} · ${props.initialProviderId} · ${props.initialModel}`
-    : `BigO · ${props.initialProviderId} · ${props.initialModel} · session ${props.session.id}`;
-  const initialStatus = props.providerStatuses.find((s) => s.def.id === props.initialProviderId);
-  const keyWarning =
-    initialStatus?.def.requiresKey && !initialStatus.configured
-      ? `\n⚠ No API key for ${props.initialProviderId} yet — run /providers, select it, and press Enter to set one.`
-      : "";
-  const replay = (props.initialEntries ?? []).map((e, i) => ({ ...e, id: i + 3 }));
+function createInitialStateWithWelcome(project: string, resumed: boolean, replay: Entry[]) {
   return {
     ...createInitialState(),
     entries: [
-      { id: 1, kind: "logo" as const },
-      { id: 2, kind: "system" as const, text: `${welcome}${keyWarning}\n${HELP}` },
-      ...replay,
+      { id: 1, kind: "welcome" as const, project, resumed },
+      ...replay.map((entry, index) => ({ ...entry, id: index + 2 })),
     ],
-    nextId: 3 + replay.length,
+    nextId: 2 + replay.length,
   };
 }
