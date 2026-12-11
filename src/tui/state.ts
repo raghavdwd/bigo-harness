@@ -502,6 +502,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/remember", description: "save a lesson to project memory" },
   { name: "/memory", description: "view/forget learned memories" },
   { name: "/learning", description: "toggle self-learning for this session" },
+  { name: "/learn", description: "distill/refine skills from episodes" },
   { name: "/tools", description: "list tools" },
   { name: "/session", description: "show session id and file" },
   { name: "/clear", description: "clear context for next task" },

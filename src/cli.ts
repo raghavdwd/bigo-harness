@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import path from "node:path";
 import { createElement } from "react";
 import readline from "node:readline";
 import { render } from "ink";
@@ -34,7 +35,8 @@ import {
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
 import { SubagentManager } from "./subagents/manager.js";
-import { appendEpisode } from "./learning/episodes.js";
+import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
+import { appendEpisode, loadEpisodes } from "./learning/episodes.js";
 import {
   clearMemory,
   forgetMemory,
@@ -80,12 +82,13 @@ Options:
   --no-subagents      disable the delegate tool (no subagents)
   --no-suggestions    disable ghost follow-up suggestions in the input box
   --no-learning       disable self-learning (episode log + learned memory)
+  --learn-skill       distill a reusable skill from recent episodes, then exit
   -h, --help          show this help
 
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -110,6 +113,7 @@ interface Args {
   noSubagents: boolean;
   noSuggestions: boolean;
   noLearning: boolean;
+  learnSkill: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -118,7 +122,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, noLearning: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, noLearning: false, learnSkill: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -135,6 +139,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--no-subagents") args.noSubagents = true;
     else if (a === "--no-suggestions") args.noSuggestions = true;
     else if (a === "--no-learning") args.noLearning = true;
+    else if (a === "--learn-skill") args.learnSkill = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -252,7 +257,7 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const missingKey = initialDef.requiresKey && !getEffectiveApiKey(initialDef);
-  if (missingKey && (args.task || args.init)) {
+  if (missingKey && (args.task || args.init || args.learnSkill)) {
     console.error(
       `Missing ${initialDef.envKey} for provider ${initialDef.id}. Set ${initialDef.envKey} in your environment, ` +
         `pick another provider with --provider (configured: ${
@@ -443,7 +448,7 @@ async function main(): Promise<void> {
         `[done: ${result.steps} step(s), ${result.usage.promptTokens}+${result.usage.completionTokens} tokens${cost}]\n`,
       );
     }
-    if (args.task || args.init) await reflectionChain.catch(() => 0);
+    if (args.task || args.init || args.learnSkill) await reflectionChain.catch(() => 0);
     return result;
   };
 
@@ -453,6 +458,11 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     await runTask(buildInitTask(), startupHistory);
+    return;
+  }
+
+  if (args.learnSkill) {
+    await runTask(buildLearnSkillTask(loadEpisodes(cwd)), startupHistory);
     return;
   }
 
@@ -744,6 +754,36 @@ async function main(): Promise<void> {
           console.log(`Self-learning ${arg} for this session.`);
         } else {
           console.log(`Self-learning is ${learningEnabled ? "on" : "off"} for this session (toggle: /learning on|off).`);
+        }
+        continue;
+      }
+      if (line === "/learn" || line.startsWith("/learn ")) {
+        const arg = line.slice("/learn".length).trim();
+        const [sub, ...rest] = arg.split(/\s+/).filter(Boolean);
+        if (sub === "skill") {
+          rl.pause();
+          try {
+            await runTask(buildLearnSkillTask(loadEpisodes(cwd)), session.loadMessages());
+          } finally {
+            rl.resume();
+          }
+        } else if (sub === "refine") {
+          const name = rest.join(" ").trim();
+          const def = loadSkills(cwd).find((s) => s.name === name);
+          if (!def) {
+            console.log(`unknown skill: ${name || "(none given)"}. Available: ${loadSkills(cwd).map((s) => s.name).join(", ") || "none"}`);
+          } else if (path.relative(cwd, def.dir).startsWith("..")) {
+            console.log(`only project skills inside the working directory can be refined in place (${def.dir} is outside it)`);
+          } else {
+            rl.pause();
+            try {
+              await runTask(buildRefineSkillTask(def, loadEpisodes(cwd)), session.loadMessages());
+            } finally {
+              rl.resume();
+            }
+          }
+        } else {
+          console.log("Usage: /learn skill | /learn refine <skill-name>");
         }
         continue;
       }

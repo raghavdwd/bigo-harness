@@ -125,7 +125,7 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model", "/memory"]);
     expect(filterSlashCommands("/model x")).toEqual([]);
     expect(filterSlashCommands("hello")).toEqual([]);
-    expect(filterSlashCommands("/")).toHaveLength(17);
+    expect(filterSlashCommands("/")).toHaveLength(18);
   });
 
   it("hides skill commands on bare '/', shows them once a prefix is typed", () => {

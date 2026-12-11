@@ -1,3 +1,4 @@
+import path from "node:path";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Box, useApp, useInput, useStdout } from "ink";
 import type { ModelInfo, Provider } from "../agent/types.js";
@@ -28,6 +29,8 @@ import { SessionPicker } from "./SessionPicker.js";
 import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
 import { buildSkillInvocationTask, loadSkills, type SkillDef } from "../skills/registry.js";
+import { loadEpisodes } from "../learning/episodes.js";
+import { buildLearnSkillTask, buildRefineSkillTask } from "../learning/distill.js";
 import {
   clearMemory,
   forgetMemory,
@@ -360,6 +363,40 @@ export function App(props: AppProps) {
             dispatch({
               type: "system",
               text: `Self-learning is ${learningEnabled ? "on" : "off"} for this session (toggle: /learning on|off; disable permanently with BIGO_LEARNING=0 or --no-learning).`,
+            });
+          }
+          return;
+        }
+        case "/learn": {
+          const [sub, ...rest] = arg.split(/\s+/).filter(Boolean);
+          if (sub === "skill") {
+            void runner.run(buildLearnSkillTask(loadEpisodes(props.cwd)), {
+              displayText: "/learn skill — distilling a reusable skill from recent episodes…",
+              recordSession: false,
+            });
+          } else if (sub === "refine") {
+            const name = rest.join(" ").trim();
+            const def = loadSkills(props.cwd).find((s) => s.name === name);
+            if (!def) {
+              dispatch({
+                type: "system",
+                text: `Unknown skill: ${name || "(none given)"}. Available: ${loadSkills(props.cwd).map((s) => s.name).join(", ") || "none"}`,
+              });
+            } else if (path.relative(props.cwd, def.dir).startsWith("..")) {
+              dispatch({
+                type: "system",
+                text: `Only project skills inside the working directory can be refined in place (${def.dir} is outside it).`,
+              });
+            } else {
+              void runner.run(buildRefineSkillTask(def, loadEpisodes(props.cwd)), {
+                displayText: `/learn refine ${def.name} — reviewing skill against recent episodes…`,
+                recordSession: false,
+              });
+            }
+          } else {
+            dispatch({
+              type: "system",
+              text: "Usage: /learn skill | /learn refine <skill-name>",
             });
           }
           return;

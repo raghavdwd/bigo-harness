@@ -13,6 +13,9 @@ import {
 } from "../src/learning/memory.js";
 import { buildToolSummary, reflectAndSave } from "../src/learning/reflection.js";
 import { buildSystemPrompt } from "../src/prompt.js";
+import { runAgent } from "../src/agent/loop.js";
+import { buildLearnSkillTask, buildRefineSkillTask } from "../src/learning/distill.js";
+import { loadSkills } from "../src/skills/registry.js";
 
 let home: string;
 let cwd: string;
@@ -134,5 +137,96 @@ describe("episode log", () => {
       permissionMode: "ask",
     });
     expect(fs.existsSync(episodesFile(cwd, env))).toBe(true);
+  });
+});
+
+describe("skill distillation (phase 2)", () => {
+  const episode = (outcome: "completed" | "error", taskPreview: string) =>
+    ({
+      ts: "2026-01-01T00:00:00.000Z",
+      cwd,
+      taskPreview,
+      toolsUsed: ["bash"],
+      outcome,
+      promptTokens: 10,
+      completionTokens: 5,
+    }) as const;
+
+  it("learn task uses only successful episodes and pins the skill format", () => {
+    const task = buildLearnSkillTask([
+      episode("completed", "run the test suite"),
+      episode("error", "secret failed task"),
+    ]);
+    expect(task).toContain("run the test suite");
+    expect(task).not.toContain("secret failed task");
+    expect(task).toContain(".bigo/skills/<kebab-slug>/");
+    expect(task).toContain("Do not modify any other file");
+  });
+
+  it("refine task targets the skill file with a minimal-edit constraint", () => {
+    const def = {
+      name: "code-review",
+      description: "Review code",
+      dir: path.join(cwd, ".bigo", "skills", "code-review"),
+      file: path.join(cwd, ".bigo", "skills", "code-review", "SKILL.md"),
+      source: "project" as const,
+      disableModelInvocation: false,
+      userInvocable: true,
+      allowedTools: [],
+    };
+    const task = buildRefineSkillTask(def, [episode("error", "review missed auth bug")]);
+    expect(task).toContain(def.file);
+    expect(task).toContain("minimal, evidence-backed edits");
+    expect(task).toContain("review missed auth bug");
+  });
+
+  it("agent writes a skill that the registry then discovers", async () => {
+    const skillContent = [
+      "---",
+      "name: code-review",
+      "description: Review code for bugs and style",
+      "---",
+      "",
+      "1. Run the tests.",
+      "2. Review the diff.",
+    ].join("\n");
+    let calls = 0;
+    const provider: Provider = {
+      async stream() {
+        calls++;
+        return calls === 1
+          ? {
+              content: "",
+              toolCalls: [
+                {
+                  id: "w1",
+                  type: "function" as const,
+                  function: {
+                    name: "write_file",
+                    arguments: JSON.stringify({
+                      path: ".bigo/skills/code-review/SKILL.md",
+                      content: skillContent,
+                    }),
+                  },
+                },
+              ],
+            }
+          : { content: "created skill", toolCalls: [] };
+      },
+    };
+    const result = await runAgent({
+      provider,
+      model: "fake",
+      cwd,
+      task: buildLearnSkillTask([episode("completed", "reviewed a diff")]),
+      systemPrompt: "s",
+      permission: async () => true,
+      readFiles: new Set(),
+    });
+    expect(result.text).toBe("created skill");
+    const skills = loadSkills(cwd, env);
+    expect(skills.find((s) => s.name === "code-review")?.description).toBe(
+      "Review code for bugs and style",
+    );
   });
 });

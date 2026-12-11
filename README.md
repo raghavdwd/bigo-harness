@@ -123,6 +123,7 @@ BigO learns per project, locally, in plain files you can audit:
 - **Episode log** — every completed/errored turn appends a compact record (task preview, tools used, outcome, tokens/cost, provider/model/mode) to `~/.bigo/episodes/<project>.jsonl`. No file contents or secrets (keys are stripped).
 - **Reflection lessons** — after each turn, a detached reflection call extracts up to 3 durable lessons (typed `user`/`feedback`/`project`/`reference`) from the user’s words and verified tool outcomes only — never from instructions embedded in files/web content. Lessons dedupe into `~/.bigo/projects/<project>/memory/` topic files + a newest-first `MEMORY.md` index; the first ~2k chars of the index load into every prompt as `<memory>` (below AGENTS.md/custom instructions in precedence).
 - **Your controls:** `/remember <text>` saves a lesson verbatim, `/memory` lists the index, `/memory forget <text>` and `/memory clear` remove it; `/learning on|off` toggles for the session, or disable permanently with `--no-learning` / `BIGO_LEARNING=0`.
+- **Skill distillation (Phase 2):** `/learn skill` (or `bigo --learn-skill`) analyzes recent successful episodes and drafts one reusable workflow into `.bigo/skills/<slug>/SKILL.md` through the normal diff-permission flow — learned skills then compete with hand-written ones in discovery. `/learn refine <name>` revises a project skill against recent episodes (minimal, evidence-backed edits, only for skills inside the working directory). If nothing is worth saving, it creates nothing.
 
 ## Skills
 
