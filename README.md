@@ -116,6 +116,14 @@ Research-backed harness discipline (full report: [reports/Prompt engineering too
 - **Token budget:** leaner dynamic context (README excerpt 1.2k chars, tree ≤80 entries, skills catalog descriptions ≤120 chars, instruction files ≤4k each), trimmed tool descriptions, tool outputs capped at 12k chars, and mechanical history compaction — past ~120k chars of conversation, older tool results are truncated to 1k (recent 6 kept full; session files retain originals, re-read on demand).
 - **Prompt caching:** on OpenRouter the system prompt is sent with an ephemeral `cache_control` breakpoint so the stable prefix (tools + system) can be cache-read instead of re-billed per step.
 
+## Self-learning (memory)
+
+BigO learns per project, locally, in plain files you can audit:
+
+- **Episode log** — every completed/errored turn appends a compact record (task preview, tools used, outcome, tokens/cost, provider/model/mode) to `~/.bigo/episodes/<project>.jsonl`. No file contents or secrets (keys are stripped).
+- **Reflection lessons** — after each turn, a detached reflection call extracts up to 3 durable lessons (typed `user`/`feedback`/`project`/`reference`) from the user’s words and verified tool outcomes only — never from instructions embedded in files/web content. Lessons dedupe into `~/.bigo/projects/<project>/memory/` topic files + a newest-first `MEMORY.md` index; the first ~2k chars of the index load into every prompt as `<memory>` (below AGENTS.md/custom instructions in precedence).
+- **Your controls:** `/remember <text>` saves a lesson verbatim, `/memory` lists the index, `/memory forget <text>` and `/memory clear` remove it; `/learning on|off` toggles for the session, or disable permanently with `--no-learning` / `BIGO_LEARNING=0`.
+
 ## Skills
 
 Agent Skills (the open `SKILL.md` standard) with progressive disclosure: the prompt catalog lists only each skill’s name + description; full instructions load on demand via the `skill` tool (including bundled `references/`/`scripts/` files by relative path), and users can also invoke `/<skill-name>` directly in the TUI/REPL.

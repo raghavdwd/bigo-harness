@@ -34,6 +34,14 @@ import {
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
 import { SubagentManager } from "./subagents/manager.js";
+import { appendEpisode } from "./learning/episodes.js";
+import {
+  clearMemory,
+  forgetMemory,
+  loadMemoryIndex,
+  saveLessons,
+} from "./learning/memory.js";
+import { buildToolSummary, reflectAndSave } from "./learning/reflection.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
 import { entriesFromMessages } from "./tui/state.js";
@@ -71,12 +79,13 @@ Options:
   --alt-screen        force alternate-screen rendering (default; PgUp/PgDn scrolls the chat)
   --no-subagents      disable the delegate tool (no subagents)
   --no-suggestions    disable ghost follow-up suggestions in the input box
+  --no-learning       disable self-learning (episode log + learned memory)
   -h, --help          show this help
 
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /skills /tasks [cancel <id>] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -100,6 +109,7 @@ interface Args {
   altScreen: boolean;
   noSubagents: boolean;
   noSuggestions: boolean;
+  noLearning: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -108,7 +118,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, noLearning: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -124,6 +134,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--alt-screen") args.altScreen = true;
     else if (a === "--no-subagents") args.noSubagents = true;
     else if (a === "--no-suggestions") args.noSuggestions = true;
+    else if (a === "--no-learning") args.noLearning = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -330,10 +341,17 @@ async function main(): Promise<void> {
   const effectiveCustom = () =>
     joinInstructions(env.instructions, savedInstructions, args.instructions);
 
+  let learningEnabled =
+    !args.noLearning && !["0", "false", "no"].includes((env.learning ?? "").toLowerCase());
+  let reflectionChain: Promise<unknown> = Promise.resolve();
+
   const runTask = async (task: string, history: ReturnType<SessionStore["loadMessages"]>) => {
+    await reflectionChain.catch(() => 0);
     process.stderr.write(`\n[session ${session.id} · ${currentProviderId} · ${model}]\n`);
     const pricing = await provider.getPricing?.(model).catch(() => undefined);
-    const result = await runAgent({
+    let result;
+    try {
+      result = await runAgent({
       provider,
       model,
       cwd,
@@ -364,7 +382,60 @@ async function main(): Promise<void> {
         process.stderr.write(`\n→ ${name} ${JSON.stringify(a).slice(0, TOOL_CALL_LOG_CHARS)}\n`),
       onToolResult: (name, content, isError) =>
         process.stderr.write(`← ${name} ${isError ? "(error) " : ""}${content.split("\n")[0].slice(0, TOOL_RESULT_LOG_CHARS)}\n`),
-    });
+      });
+    } catch (err) {
+      if (learningEnabled) {
+        appendEpisode(
+          {
+            sessionId: session.id,
+            taskPreview: task,
+            toolsUsed: [],
+            outcome: "error",
+            error: (err as Error).message,
+            promptTokens: 0,
+            completionTokens: 0,
+            provider: currentProviderId,
+            model,
+            permissionMode: currentPermissionMode,
+          },
+          cwd,
+        );
+      }
+      throw err;
+    }
+    if (learningEnabled) {
+      appendEpisode(
+        {
+          sessionId: session.id,
+          taskPreview: task,
+          toolsUsed: [
+            ...new Set(result.messages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool")),
+          ],
+          outcome: result.interrupted
+            ? "cancelled"
+            : result.text.includes("[stopped:")
+              ? "stopped"
+              : "completed",
+          promptTokens: result.usage.promptTokens,
+          completionTokens: result.usage.completionTokens,
+          costUsd: result.costUsd,
+          provider: currentProviderId,
+          model,
+          permissionMode: currentPermissionMode,
+        },
+        cwd,
+      );
+      if (!result.interrupted && result.text.trim()) {
+        const p = provider;
+        const m = model;
+        const summary = buildToolSummary(result.messages);
+        reflectionChain = reflectionChain
+          .then(() =>
+            reflectAndSave({ provider: p, model: m, cwd, task, resultText: result.text, toolSummary: summary }),
+          )
+          .catch(() => 0);
+      }
+    }
     if (!args.print) {
       process.stdout.write("\n");
       const cost = result.costUsd !== undefined ? `, $${result.costUsd.toFixed(6)}` : "";
@@ -372,6 +443,7 @@ async function main(): Promise<void> {
         `[done: ${result.steps} step(s), ${result.usage.promptTokens}+${result.usage.completionTokens} tokens${cost}]\n`,
       );
     }
+    if (args.task || args.init) await reflectionChain.catch(() => 0);
     return result;
   };
 
@@ -415,6 +487,7 @@ async function main(): Promise<void> {
         initialModel: model,
         suggestionsEnabled:
           !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
+        learningEnabled,
         initialPermissionMode: currentPermissionMode,
         alternateScreen: useAltScreen,
         maxSteps: args.maxSteps,
@@ -635,6 +708,42 @@ async function main(): Promise<void> {
           console.log(
             `  ${s.name} — ${s.description} (${s.source}${s.disableModelInvocation ? ", user-only" : ""}${s.userInvocable ? "" : ", model-only"})`,
           );
+        }
+        continue;
+      }
+      if (line.startsWith("/remember")) {
+        const text = line.slice("/remember".length).trim();
+        if (!text) console.log("Usage: /remember <lesson to save>");
+        else if (!learningEnabled) console.log("Self-learning is off — enable with /learning on (or drop --no-learning/BIGO_LEARNING=0).");
+        else {
+          const n = saveLessons([{ type: "feedback", title: text.slice(0, 60), lesson: text }], cwd);
+          console.log(n ? `Remembered: ${text}` : "Already remembered (duplicate).");
+        }
+        continue;
+      }
+      if (line.startsWith("/memory")) {
+        const arg = line.slice("/memory".length).trim();
+        if (arg.startsWith("forget ")) {
+          const q = arg.slice("forget ".length).trim();
+          const n = q ? forgetMemory(q, cwd) : 0;
+          console.log(n ? `Forgot ${n} memor${n === 1 ? "y" : "ies"} matching “${q}”.` : `No memories matching: ${q}`);
+        } else if (arg === "clear") {
+          console.log(`Cleared ${clearMemory(cwd)} memory file(s) for this project.`);
+        } else if (arg) {
+          console.log("Usage: /memory | /memory forget <text> | /memory clear");
+        } else {
+          const index = loadMemoryIndex(cwd).trim();
+          console.log(index || "(no memories yet — corrections and /remember items are stored per project)");
+        }
+        continue;
+      }
+      if (line.startsWith("/learning")) {
+        const arg = line.slice("/learning".length).trim();
+        if (arg === "on" || arg === "off") {
+          learningEnabled = arg === "on";
+          console.log(`Self-learning ${arg} for this session.`);
+        } else {
+          console.log(`Self-learning is ${learningEnabled ? "on" : "off"} for this session (toggle: /learning on|off).`);
         }
         continue;
       }

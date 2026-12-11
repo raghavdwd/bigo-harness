@@ -8,6 +8,8 @@ import {
   permissionCategory,
   type PermissionMode,
 } from "../permissions.js";
+import { appendEpisode } from "../learning/episodes.js";
+import { buildToolSummary, reflectAndSave } from "../learning/reflection.js";
 import { SubagentManager } from "../subagents/manager.js";
 import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
 import type { SessionStore } from "../session.js";
@@ -24,6 +26,7 @@ export interface AgentRunnerOptions {
   maxSteps: number;
   maxCostUsd?: number;
   suggestionsEnabled?: boolean;
+  learningEnabled?: boolean;
   getModel: () => string;
   dispatch: (action: TuiAction) => void;
 }
@@ -40,6 +43,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   const readFilesRef = useRef(new Set<string>());
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
+  const reflectionChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const managerRef = useRef<SubagentManager | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -185,6 +189,49 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         },
       });
       o.dispatch({ type: "turn_done", usage: result.usage, interrupted: result.interrupted });
+      // Self-learning: record the episode and (detached, serialized) reflect
+      // durable lessons into project memory for future sessions.
+      if (o.learningEnabled && runOpts?.recordSession !== false) {
+        appendEpisode(
+          {
+            sessionId: o.session.id,
+            taskPreview: task,
+            toolsUsed: [
+              ...new Set(
+                result.messages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool"),
+              ),
+            ],
+            outcome: result.interrupted
+              ? "cancelled"
+              : result.text.includes("[stopped:")
+                ? "stopped"
+                : "completed",
+            promptTokens: result.usage.promptTokens,
+            completionTokens: result.usage.completionTokens,
+            costUsd: result.costUsd,
+            provider: o.getProviderId(),
+            model,
+            permissionMode: o.getPermissionMode(),
+          },
+          o.cwd,
+        );
+        if (!result.interrupted && result.text.trim()) {
+          const summary = buildToolSummary(result.messages);
+          reflectionChainRef.current = reflectionChainRef.current
+            .then(() =>
+              reflectAndSave({
+                provider,
+                model,
+                cwd: o.cwd,
+                task,
+                resultText: result.text,
+                toolSummary: summary,
+                signal: controller.signal,
+              }),
+            )
+            .catch(() => 0);
+        }
+      }
       // Ghost follow-up suggestion for the input box (detached, never blocks).
       if (
         o.suggestionsEnabled &&
@@ -220,6 +267,23 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         })();
       }
     } catch (err) {
+      if (o.learningEnabled && runOpts?.recordSession !== false) {
+        appendEpisode(
+          {
+            sessionId: o.session.id,
+            taskPreview: task,
+            toolsUsed: [],
+            outcome: "error",
+            error: (err as Error).message,
+            promptTokens: 0,
+            completionTokens: 0,
+            provider: o.getProviderId(),
+            model: o.getModel(),
+            permissionMode: o.getPermissionMode(),
+          },
+          o.cwd,
+        );
+      }
       o.dispatch({ type: "turn_error", message: (err as Error).message });
     } finally {
       abortRef.current = null;

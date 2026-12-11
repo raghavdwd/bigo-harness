@@ -8,6 +8,7 @@ import {
   MAX_INSTRUCTIONS_CHARS,
 } from "./config/constants.js";
 import { readEnv, resolveHarnessHome } from "./config/env.js";
+import { memoryIndexForPrompt } from "./learning/memory.js";
 import type { PermissionMode } from "./permissions.js";
 import { loadSkills } from "./skills/registry.js";
 import { getSubagentDefs } from "./subagents/registry.js";
@@ -102,6 +103,8 @@ export interface BuildPromptOptions {
   includeSubagents?: boolean;
   /** List available skills. Default true. */
   includeSkills?: boolean;
+  /** Include the learned-memory index. Default true. */
+  includeMemory?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -192,6 +195,18 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     );
     for (const f of instructions) {
       parts.push("", `<instructions scope="${f.scope}" path="${f.path}">`, f.content, "</instructions>");
+    }
+  }
+
+  if (opts.includeMemory !== false) {
+    const memory = memoryIndexForPrompt(cwd, env);
+    if (memory) {
+      parts.push(
+        "",
+        '<memory hint="Lessons learned in earlier sessions. AGENTS.md and the user\'s own instructions outrank these if they conflict.">',
+        memory,
+        "</memory>",
+      );
     }
   }
 

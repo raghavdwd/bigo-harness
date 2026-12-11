@@ -29,6 +29,12 @@ import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
 import { buildSkillInvocationTask, loadSkills, type SkillDef } from "../skills/registry.js";
 import {
+  clearMemory,
+  forgetMemory,
+  loadMemoryIndex,
+  saveLessons,
+} from "../learning/memory.js";
+import {
   createInitialState,
   entriesFromMessages,
   SLASH_COMMANDS,
@@ -54,10 +60,11 @@ export interface AppProps {
   maxSteps: number;
   maxCostUsd?: number;
   suggestionsEnabled?: boolean;
+  learningEnabled?: boolean;
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /tools /session /clear /exit
+const HELP = `Commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /sessions /instructions [text|clear] /remember <text> /memory [forget <text>|clear] /learning [on|off] /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete / cycle permission mode (Shift+Tab back) · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -96,6 +103,7 @@ export function App(props: AppProps) {
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
+  const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
   const [skillCommands] = useState(() =>
     loadSkills(props.cwd)
@@ -201,6 +209,7 @@ export function App(props: AppProps) {
     session: activeSession,
     getPermissionMode: () => permissionModeRef.current,
     suggestionsEnabled: props.suggestionsEnabled,
+    learningEnabled,
     maxSteps: props.maxSteps,
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
@@ -309,6 +318,49 @@ export function App(props: AppProps) {
             } else {
               applyPermissionMode(parsed);
             }
+          }
+          return;
+        }
+        case "/remember": {
+          if (!arg) {
+            dispatch({ type: "system", text: "Usage: /remember <lesson to save>" });
+          } else {
+            const n = saveLessons(
+              [{ type: "feedback", title: arg.slice(0, 60), lesson: arg }],
+              props.cwd,
+            );
+            dispatch({ type: "system", text: n ? `Remembered: ${arg}` : "Already remembered (duplicate)." });
+          }
+          return;
+        }
+        case "/memory": {
+          if (arg.startsWith("forget ")) {
+            const q = arg.slice("forget ".length).trim();
+            const n = q ? forgetMemory(q, props.cwd) : 0;
+            dispatch({ type: "system", text: n ? `Forgot ${n} memor${n === 1 ? "y" : "ies"} matching “${q}”.` : `No memories matching: ${q}` });
+          } else if (arg === "clear") {
+            const n = clearMemory(props.cwd);
+            dispatch({ type: "system", text: `Cleared ${n} memory file${n === 1 ? "" : "s"} for this project.` });
+          } else if (arg) {
+            dispatch({ type: "system", text: "Usage: /memory | /memory forget <text> | /memory clear" });
+          } else {
+            const index = loadMemoryIndex(props.cwd).trim();
+            dispatch({
+              type: "system",
+              text: index || "(no memories yet — corrections, /remember items and verified outcomes are stored per project)",
+            });
+          }
+          return;
+        }
+        case "/learning": {
+          if (arg === "on" || arg === "off") {
+            setLearningEnabled(arg === "on");
+            dispatch({ type: "system", text: `Self-learning ${arg} for this session.` });
+          } else {
+            dispatch({
+              type: "system",
+              text: `Self-learning is ${learningEnabled ? "on" : "off"} for this session (toggle: /learning on|off; disable permanently with BIGO_LEARNING=0 or --no-learning).`,
+            });
           }
           return;
         }
