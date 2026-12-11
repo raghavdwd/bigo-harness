@@ -277,6 +277,7 @@ async function main(): Promise<void> {
   };
   let provider = getProvider(initialProviderId);
   const subagentManager = args.noSubagents ? undefined : new SubagentManager({ cwd });
+  const sessionReadFiles = new Set<string>();
   const refreshProvider = (id: string) => {
 
     providerCache.delete(id);
@@ -347,6 +348,7 @@ async function main(): Promise<void> {
       pricing,
       permission,
       askQuestion: createReadlineAskQuestion(),
+      readFiles: sessionReadFiles,
       session,
       subagentManager,
       getProvider: (id: string) => getProvider(id),

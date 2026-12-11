@@ -11,7 +11,7 @@ const delegateSchema = z.object({
 export const delegate: ToolSpec = {
   name: "delegate",
   description:
-    "Delegate a bounded, independent subtask to a specialized subagent running in its own isolated context. Use for parallel exploration/research or side tasks that would flood the main context with logs/search results; the subagent returns only a distilled summary. Give it a complete, self-contained prompt (objective, output format, boundaries) — it does not see this conversation. Set background:true (default for explore) to keep working while it runs; its result arrives later as a <task_notification>. Set background:false when you need the result before proceeding. You may call delegate multiple times in one turn for independent facets. Background subagents are restricted to read-only tools.",
+    "Delegate a bounded, independent subtask to a subagent in its own isolated context; it returns only a distilled summary. Give a complete, self-contained prompt (objective, output format, boundaries) — it cannot see this conversation. background:true (default for explore) returns immediately and delivers the result later as a <task_notification>; background:false waits for the result. Call multiple times in one turn for independent facets. Background runs are read-only.",
   parameters: {
     type: "object",
     properties: {

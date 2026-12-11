@@ -13,6 +13,8 @@ export interface ToolContext {
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
   askQuestion?: AskQuestionFn;
+  /** Absolute paths read/written this session; enforces read-before-edit when present. */
+  readFiles?: Set<string>;
   /** Present in the main agent (depth 0): lets `delegate` spawn children. */
   subagents?: { manager: SubagentManager; parent: SpawnContext };
 }

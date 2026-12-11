@@ -7,11 +7,78 @@ import {
   type Usage,
 } from "./types.js";
 import type { Message } from "./types.js";
-import { DEFAULT_MAX_STEPS, DENIED_ARGS_PREVIEW_CHARS } from "../config/constants.js";
+import {
+  COMPACT_KEEP_RECENT_TOOL_RESULTS,
+  COMPACT_OLD_TOOL_RESULT_CHARS,
+  CONTEXT_BUDGET_CHARS,
+  DEFAULT_MAX_STEPS,
+  DENIED_ARGS_PREVIEW_CHARS,
+} from "../config/constants.js";
 import type { PermissionMode } from "../permissions.js";
 import type { SubagentEvent, SubagentManager } from "../subagents/manager.js";
 import { getTool, getToolDefinitions } from "../tools/registry.js";
+import { ZodError } from "zod";
+import { resolveWithin } from "../tools/paths.js";
+import type { ToolContext } from "../tools/registry.js";
 import type { SessionStore } from "../session.js";
+
+const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
+
+function messageChars(m: Message): number {
+  let n = typeof m.content === "string" ? m.content.length : 0;
+  for (const tc of m.tool_calls ?? []) n += tc.function.arguments.length;
+  return n;
+}
+
+/**
+ * Mechanically shrink old tool results (and long old assistant turns) when
+ * the conversation exceeds the char budget. Session files keep full text;
+ * only the in-memory provider-bound copy is compacted. Returns count compacted.
+ */
+export function compactMessagesForContext(
+  messages: Message[],
+  budget = CONTEXT_BUDGET_CHARS,
+): number {
+  let total = messages.reduce((n, m) => n + messageChars(m), 0);
+  if (total <= budget) return 0;
+  let compacted = 0;
+
+  const toolIdxs = messages.flatMap((m, i) => (m.role === "tool" ? [i] : []));
+  const keep = new Set(toolIdxs.slice(-COMPACT_KEEP_RECENT_TOOL_RESULTS));
+  for (const idx of toolIdxs) {
+    if (total <= budget) break;
+    if (keep.has(idx)) continue;
+    const m = messages[idx];
+    if (typeof m.content !== "string" || m.content.length <= COMPACT_OLD_TOOL_RESULT_CHARS) continue;
+    if (m.content.includes(COMPACT_MARKER)) continue;
+    const trimmed = `${m.content.slice(0, COMPACT_OLD_TOOL_RESULT_CHARS)}\n${COMPACT_MARKER}`;
+    total -= m.content.length - trimmed.length;
+    messages[idx] = { ...m, content: trimmed };
+    compacted++;
+  }
+
+  if (total > budget) {
+    const assistantIdxs = messages.flatMap((m, i) => (m.role === "assistant" ? [i] : []));
+    const keepA = new Set(assistantIdxs.slice(-2));
+    for (const idx of assistantIdxs) {
+      if (total <= budget) break;
+      if (keepA.has(idx)) continue;
+      const m = messages[idx];
+      if (typeof m.content !== "string" || m.content.length <= 2000) continue;
+      if (m.content.includes(COMPACT_MARKER)) continue;
+      const trimmed = `${m.content.slice(0, 2000)}\n${COMPACT_MARKER}`;
+      total -= m.content.length - trimmed.length;
+      messages[idx] = { ...m, content: trimmed };
+      compacted++;
+    }
+  }
+  return compacted;
+}
+
+interface CallTracker {
+  lastKey: string | null;
+  count: number;
+}
 
 export interface RunAgentOptions {
   provider: Provider;
@@ -37,6 +104,8 @@ export interface RunAgentOptions {
   providerId?: string;
   permissionMode?: PermissionMode;
   onSubagentEvent?: (event: SubagentEvent) => void;
+  /** Absolute paths read/written this session (enforces read-before-edit). */
+  readFiles?: Set<string>;
   onText?: (delta: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onToolResult?: (name: string, result: string, isError: boolean) => void;
@@ -84,6 +153,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     messages: [...messages],
   });
   let lastText = "";
+  const callTracker: CallTracker = { lastKey: null, count: 0 };
 
   for (let step = 1; step <= maxSteps; step++) {
     if (opts.signal?.aborted) {
@@ -97,6 +167,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         opts.session?.appendMessage(m);
       }
     }
+    compactMessagesForContext(messages);
     let response;
     try {
       response = await opts.provider.stream(opts.model, messages, tools, opts.onText ?? (() => {}), opts.signal);
@@ -188,12 +259,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           j++;
         }
         const results = await Promise.all(
-          group.map((c) => executeToolCall(c.function.arguments, c.function.name, opts)),
+          group.map((c) => executeToolCall(c.function.arguments, c.function.name, opts, callTracker)),
         );
         results.forEach((r, k) => pushResult(group[k], r.content));
         callIndex = j;
       } else {
-        const r = await executeToolCall(call.function.arguments, call.function.name, opts);
+        const r = await executeToolCall(call.function.arguments, call.function.name, opts, callTracker);
         pushResult(call, r.content);
         callIndex++;
       }
@@ -203,10 +274,22 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   return result(`${lastText}\n[stopped: max steps (${maxSteps}) reached]`, maxSteps);
 }
 
+/** Human-readable, actionable schema error (instead of a raw Zod JSON dump). */
+export function formatInvalidArgs(name: string, err: unknown): string {
+  if (err instanceof ZodError) {
+    const detail = err.issues
+      .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+      .join("; ");
+    return `Invalid arguments for ${name}: ${detail}. Retry with corrected arguments matching the tool schema; do not guess missing values — ask the user if needed.`;
+  }
+  return `Error in ${name}: ${(err as Error).message}`;
+}
+
 async function executeToolCall(
   rawArgs: string,
   name: string,
   opts: RunAgentOptions,
+  tracker?: CallTracker,
 ): Promise<{ content: string; isError: boolean }> {
   const done = (content: string, isError: boolean) => {
     opts.onToolResult?.(name, content, isError);
@@ -231,18 +314,75 @@ async function executeToolCall(
     );
   }
 
+  if (tracker) {
+    const key = `${name}:${rawArgs}`;
+    if (key === tracker.lastKey) tracker.count++;
+    else {
+      tracker.lastKey = key;
+      tracker.count = 1;
+    }
+    if (tracker.count >= 3) {
+      return done(
+        `Doom loop detected: identical ${name} call repeated 3 times. Change approach — read the previous error, or use a different tool or arguments.`,
+        true,
+      );
+    }
+  }
+
   opts.onToolCall?.(name, args);
 
   let validated: unknown;
   try {
     validated = tool.schema.parse(args);
   } catch (err) {
-    return done(`Error in ${name}: ${(err as Error).message}`, true);
+    return done(formatInvalidArgs(name, err), true);
   }
+
+  if (name === "edit_file" && opts.readFiles) {
+    const p = (validated as { path?: unknown }).path;
+    if (typeof p === "string") {
+      let target = "";
+      try {
+        target = resolveWithin(opts.cwd, p);
+      } catch {
+        target = "";
+      }
+      if (target && !opts.readFiles.has(target)) {
+        return done(
+          `edit_file requires reading ${p} first in this session; call read_file on it, then retry.`,
+          true,
+        );
+      }
+    }
+  }
+
+  const toolCtx: ToolContext = {
+    cwd: opts.cwd,
+    signal: opts.signal,
+    askQuestion: opts.askQuestion,
+    readFiles: opts.readFiles,
+    subagents:
+      opts.subagentManager && (opts.agentDepth ?? 0) === 0
+        ? {
+            manager: opts.subagentManager,
+            parent: {
+              cwd: opts.cwd,
+              provider: opts.provider,
+              providerId: opts.providerId ?? "",
+              model: opts.model,
+              getProvider: opts.getProvider ?? (() => opts.provider),
+              permission: opts.permission,
+              permissionMode: opts.permissionMode ?? "ask",
+              signal: opts.signal,
+              onSubagentEvent: opts.onSubagentEvent,
+            },
+          }
+        : undefined,
+  };
 
   let preview: string | undefined;
   try {
-    preview = tool.preview?.(validated as never, { cwd: opts.cwd, signal: opts.signal });
+    preview = tool.preview?.(validated as never, toolCtx);
   } catch {
     preview = undefined; // preview is best-effort; execute() surfaces the real error
   }
@@ -252,28 +392,7 @@ async function executeToolCall(
   }
 
   try {
-    const output = await tool.execute(validated, {
-      cwd: opts.cwd,
-      signal: opts.signal,
-      askQuestion: opts.askQuestion,
-      subagents:
-        opts.subagentManager && (opts.agentDepth ?? 0) === 0
-          ? {
-              manager: opts.subagentManager,
-              parent: {
-                cwd: opts.cwd,
-                provider: opts.provider,
-                providerId: opts.providerId ?? "",
-                model: opts.model,
-                getProvider: opts.getProvider ?? (() => opts.provider),
-                permission: opts.permission,
-                permissionMode: opts.permissionMode ?? "ask",
-                signal: opts.signal,
-                onSubagentEvent: opts.onSubagentEvent,
-              },
-            }
-          : undefined,
-    });
+    const output = await tool.execute(validated, toolCtx);
     return done(output, false);
   } catch (err) {
     return done(`Error in ${name}: ${(err as Error).message}`, true);

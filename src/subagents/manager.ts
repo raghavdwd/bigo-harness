@@ -254,6 +254,7 @@ export class SubagentManager {
         maxSteps: def.maxSteps,
         pricing,
         permission,
+        readFiles: new Set<string>(),
         signal: controller.signal,
         onToolCall: (name, args) => {
           info.activity = activityFor(name, args);

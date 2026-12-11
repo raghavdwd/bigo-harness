@@ -83,6 +83,8 @@ export interface OpenRouterOptions {
   name?: string;
   /** Send the X-Title header (OpenRouter attribution). */
   title?: boolean;
+  /** Mark the system prompt with an ephemeral cache breakpoint (OpenRouter prompt caching). */
+  cachePrompt?: boolean;
   /** Per-attempt deadline for the whole streamed response. */
   timeoutMs?: number;
   /** Extra attempts after the first failure (default 2). */
@@ -108,6 +110,7 @@ export class OpenAICompatibleProvider implements Provider {
   private retryBaseMs: number;
   private name: string;
   private title: boolean;
+  private cachePrompt: boolean;
   private pricingCache = new Map<string, Pricing | undefined>();
   private modelsCache?: Promise<ModelInfo[]>;
 
@@ -122,11 +125,21 @@ export class OpenAICompatibleProvider implements Provider {
     this.baseUrl = baseUrl ?? opts.baseUrl ?? OPENROUTER_BASE_URL;
     this.name = opts.name ?? "Provider";
     this.title = opts.title ?? false;
+    this.cachePrompt = opts.cachePrompt ?? false;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
     this.fallbackModel = opts.fallbackModel;
     this.retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  private withCacheMarkers(messages: Message[]): unknown[] {
+    if (!this.cachePrompt) return messages;
+    return messages.map((m, i) =>
+      i === 0 && m.role === "system" && typeof m.content === "string" && m.content
+        ? { ...m, content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }] }
+        : m,
+    );
   }
 
   private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -258,7 +271,7 @@ export class OpenAICompatibleProvider implements Provider {
       const res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
         method: "POST",
         headers: this.authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ model, messages, tools, stream: true }),
+        body: JSON.stringify({ model, messages: this.withCacheMarkers(messages), tools, stream: true }),
         signal: controller.signal,
       });
 

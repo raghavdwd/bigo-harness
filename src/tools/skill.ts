@@ -15,7 +15,7 @@ const skillSchema = z.object({
 export const skill: ToolSpec = {
   name: "skill",
   description:
-    "Load an agent skill by name: returns the skill's full SKILL.md instructions plus a listing of its bundled resources. Load a skill when the task matches its description in the available-skills catalog. To read a bundled file (references/, scripts/, assets/), call skill again with `path` set to its skill-relative path.",
+    "Load an agent skill by name (full SKILL.md instructions + bundled resource listing) when a task matches its catalog description. Load a bundled file with `path` set to its skill-relative path.",
   parameters: {
     type: "object",
     properties: {

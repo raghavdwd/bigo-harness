@@ -16,7 +16,8 @@ const readSchema = z.object({
 
 export const readFile: ToolSpec = {
   name: "read_file",
-  description: "Read a text file inside the working directory. Use offset/limit (1-based lines) for large files.",
+  description:
+    "Read a text file inside the working directory, returning line-numbered text. Use offset/limit (1-based lines) for large files. Required before edit_file on that file.",
   parameters: {
     type: "object",
     properties: {
@@ -35,6 +36,7 @@ export const readFile: ToolSpec = {
     if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
       throw new Error(`Not a file: ${args.path}`);
     }
+    ctx.readFiles?.add(target);
     const lines = fs.readFileSync(target, "utf8").split("\n");
     const start = (args.offset ?? 1) - 1;
     const slice = lines.slice(start, args.limit ? start + args.limit : undefined);
@@ -44,7 +46,8 @@ export const readFile: ToolSpec = {
 
 export const listFiles: ToolSpec = {
   name: "list_files",
-  description: "List files in the working directory (depth-limited, skips node_modules/.git/dist).",
+  description:
+    "List files in the working directory (depth-limited, skips node_modules/.git/dist). Use to discover structure before reading specific files.",
   parameters: {
     type: "object",
     properties: { path: { type: "string", description: "subdirectory, default '.'" } },
@@ -100,7 +103,7 @@ function tryRipgrep(pattern: string, root: string, cwd: string): Promise<string 
 
 export const grep: ToolSpec = {
   name: "grep",
-  description: `Search file contents with a regular expression. Returns up to ${GREP_MAX_MATCHES} matches as path:line:text.`,
+  description: `Search file contents with a regular expression, returning up to ${GREP_MAX_MATCHES} matches as path:line:text. Use to find symbols/strings instead of reading files blindly.`,
   parameters: {
     type: "object",
     properties: {
@@ -169,6 +172,7 @@ export const writeFile: ToolSpec = {
     const target = resolveWithin(ctx.cwd, args.path);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, args.content, "utf8");
+    ctx.readFiles?.add(target);
     return `Wrote ${args.content.length} chars to ${args.path}`;
   },
 };
@@ -203,6 +207,11 @@ export const editFile: ToolSpec = {
     const args = editSchema.parse(raw);
     if (args.oldString === args.newString) throw new Error("oldString and newString are identical");
     const target = resolveWithin(ctx.cwd, args.path);
+    if (ctx.readFiles && !ctx.readFiles.has(target)) {
+      throw new Error(
+        `edit_file requires reading ${args.path} first in this session; call read_file on it, then retry.`,
+      );
+    }
     const text = fs.readFileSync(target, "utf8");
     const n = countOccurrences(text, args.oldString);
     if (n !== 1) {

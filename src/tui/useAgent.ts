@@ -37,6 +37,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     args: Record<string, unknown>;
   } | null>(null);
   const sessionAllowRef = useRef(new Set<string>());
+  const readFilesRef = useRef(new Set<string>());
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
   const managerRef = useRef<SubagentManager | null>(null);
@@ -148,6 +149,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         pricing,
         permission,
         askQuestion,
+        readFiles: readFilesRef.current,
         signal: controller.signal,
         session: runOpts?.recordSession === false ? undefined : o.session,
         subagentManager: manager,

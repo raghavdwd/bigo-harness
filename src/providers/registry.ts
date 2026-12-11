@@ -159,6 +159,7 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
     baseUrl: def.baseUrl,
     name: def.label,
     title: def.title,
+    cachePrompt: def.id === "openrouter",
     fallbackModel: opts.fallbackModel,
     timeoutMs: opts.timeoutMs,
     maxRetries: opts.maxRetries,

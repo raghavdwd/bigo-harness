@@ -202,7 +202,7 @@ async function searchViaMcpFree(
 export const webSearch: ToolSpec = {
   name: "web_search",
   description:
-    "Search the web via Exa for current or external information (docs, news, facts you are unsure of). Returns ranked results with titles, URLs and highlighted excerpts. Optional EXA_API_KEY uses the REST API; without a key it uses Exa's keyless free MCP tier. Cite URLs from the results in your answer.",
+    "Search the web via Exa for current/external facts (docs, news). Returns ranked titles, URLs and excerpts — cite the URLs. Don't use for codebase questions; use grep/read_file for those. Uses EXA_API_KEY if set, else Exa's keyless free tier.",
   parameters: {
     type: "object",
     properties: {

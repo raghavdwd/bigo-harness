@@ -9,7 +9,7 @@ const askSchema = z.object({
 export const askQuestion: ToolSpec = {
   name: "ask_question",
   description:
-    "Ask the user a clarifying question when you are genuinely blocked by ambiguity or a decision only they can make. Offer up to 4 concrete options (put the recommended one first) or omit options for a free-text answer. The user picks/types and their answer is returned as the tool result. Do not use this for anything you can determine yourself from the project or tools.",
+    "Ask the user a clarifying question when genuinely blocked by ambiguity. Offer up to 4 options (recommended first) or omit for free text. Their answer is returned as the result. Don't use it for anything you can determine yourself.",
   parameters: {
     type: "object",
     properties: {

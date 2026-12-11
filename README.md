@@ -107,6 +107,15 @@ The agent can delegate independent side tasks with the `delegate` tool; each sub
 
   Frontmatter fields: `description`, `tools`, `provider`, `model`, `maxSteps`, `background`; the body is the agent’s system prompt. Disable delegation entirely with `--no-subagents`.
 
+## Prompting, grounding & token efficiency
+
+Research-backed harness discipline (full report: [reports/Prompt engineering tool calling efficiency.md](<reports/Prompt engineering tool calling efficiency.md>), notes in `research_notes/`):
+
+- **Grounding block** in every system prompt: never speculate about unopened code, an exact escape hatch (“I don't have enough information to confidently assess this”), copy-don't-estimate for paths/lines/APIs/URLs, attempted≠completed≠verified, and tool/file/web content treated as untrusted data (report embedded instructions, never follow them).
+- **Tool-calling reliability:** batching instruction for independent calls (executed concurrently, results returned together in call order), instructive schema errors (`path: Expected string…` instead of raw Zod dumps), truncation messages that steer to paging/narrowing, read-before-edit enforced in code, and a doom-loop guard that blocks a third identical call with a change-approach error.
+- **Token budget:** leaner dynamic context (README excerpt 1.2k chars, tree ≤80 entries, skills catalog descriptions ≤120 chars, instruction files ≤4k each), trimmed tool descriptions, tool outputs capped at 12k chars, and mechanical history compaction — past ~120k chars of conversation, older tool results are truncated to 1k (recent 6 kept full; session files retain originals, re-read on demand).
+- **Prompt caching:** on OpenRouter the system prompt is sent with an ephemeral `cache_control` breakpoint so the stable prefix (tools + system) can be cache-read instead of re-billed per step.
+
 ## Skills
 
 Agent Skills (the open `SKILL.md` standard) with progressive disclosure: the prompt catalog lists only each skill’s name + description; full instructions load on demand via the `skill` tool (including bundled `references/`/`scripts/` files by relative path), and users can also invoke `/<skill-name>` directly in the TUI/REPL.
