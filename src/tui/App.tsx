@@ -30,6 +30,7 @@ import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
 import { buildSkillInvocationTask, loadSkills, type SkillDef } from "../skills/registry.js";
 import { loadEpisodes } from "../learning/episodes.js";
+import { suggestModelForProvider } from "../learning/routing.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "../learning/distill.js";
 import {
   clearMemory,
@@ -91,6 +92,7 @@ export function App(props: AppProps) {
   customInstructionsRef.current = customInstructions;
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [routingHint, setRoutingHint] = useState<{ providerId: string; model: string } | null>(null);
   const [theme, setTheme] = useState(props.initialTheme);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [themeList, setThemeList] = useState<Theme[]>([]);
@@ -140,6 +142,12 @@ export function App(props: AppProps) {
     },
     [props],
   );
+
+  const openModelPicker = () => {
+    const suggested = suggestModelForProvider(loadEpisodes(props.cwd), providerRef.current);
+    setRoutingHint(suggested ? { providerId: providerRef.current, model: suggested } : null);
+    setPickerOpen(true);
+  };
 
   const applySelection = (nextProviderId: string, nextModel: string) => {
     setProviderId(nextProviderId);
@@ -253,11 +261,11 @@ export function App(props: AppProps) {
             saveSelection({ providerId: providerRef.current, model: arg });
             dispatch({ type: "system", text: `Model set to ${providerRef.current} · ${arg}` });
           } else {
-            setPickerOpen(true);
+            openModelPicker();
           }
           return;
         case "/providers":
-          setPickerOpen(true);
+          openModelPicker();
           return;
         case "/provider":
           if (arg) setProviderOnly(arg);
@@ -660,6 +668,8 @@ export function App(props: AppProps) {
           loadModels={loadModels}
           onSelect={applySelection}
           onRequestApiKey={(def) => setApiKeyDef(def)}
+          suggestedModel={routingHint?.model}
+          suggestedForProvider={routingHint?.providerId}
           onClose={() => setPickerOpen(false)}
           spinner={spinner}
           width={width}

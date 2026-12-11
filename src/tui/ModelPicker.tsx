@@ -54,6 +54,9 @@ export interface ModelPickerProps {
   onSelect: (providerId: string, model: string) => void;
   /** Called when the user tries to use a provider that has no API key yet. */
   onRequestApiKey?: (def: ProviderDef) => void;
+  /** Episode-history suggestion for the provider in `suggestedForProvider`. */
+  suggestedModel?: string;
+  suggestedForProvider?: string;
   onClose: () => void;
   spinner?: string;
   width?: number;
@@ -66,6 +69,8 @@ export function ModelPicker({
   loadModels,
   onSelect,
   onRequestApiKey,
+  suggestedModel,
+  suggestedForProvider,
   onClose,
   spinner = "⠋",
   width = 100,
@@ -266,6 +271,9 @@ export function ModelPicker({
                   <Text bold={i === mIdx}>{m.id}</Text>{" "}
                   {selectedStatus?.def.id === currentProviderId && m.id === currentModel && (
                     <Text color={col.success}>✓ </Text>
+                  )}
+                  {selectedStatus?.def.id === suggestedForProvider && m.id === suggestedModel && (
+                    <Text color={col.accent}>★ suggested </Text>
                   )}
                   <Text color={col.muted}>{meta}</Text>
                 </Text>

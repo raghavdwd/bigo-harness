@@ -105,6 +105,8 @@ export interface BuildPromptOptions {
   includeSkills?: boolean;
   /** Include the learned-memory index. Default true. */
   includeMemory?: boolean;
+  /** Winning optimized prompt addendum (from `bigo learn --optimize`). */
+  promptAddendum?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -208,6 +210,15 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
         "</memory>",
       );
     }
+  }
+
+  if (opts.promptAddendum?.trim()) {
+    parts.push(
+      "",
+      '<optimized_prompt hint="Learned prompt addendum that scored best on this project\'s eval set. Follow it unless the user\'s own instructions conflict.">',
+      opts.promptAddendum.trim(),
+      "</optimized_prompt>",
+    );
   }
 
   const custom = joinInstructions(opts.customInstructions);

@@ -1,6 +1,7 @@
 import { runAgent } from "../agent/loop.js";
 import type { Message, PermissionFn, Provider } from "../agent/types.js";
 import { buildSystemPrompt } from "../prompt.js";
+import { loadActivePromptAddendum } from "../learning/prompts.js";
 import type { PermissionMode } from "../permissions.js";
 import { truncate } from "../util.js";
 import { getSubagentDefs, READONLY_TOOL_NAMES, type SubagentDef } from "./registry.js";
@@ -202,6 +203,7 @@ export class SubagentManager {
       permissionMode: parent.permissionMode,
       includeSubagents: false,
       includeSkills: def.tools.includes("skill"),
+      promptAddendum: loadActivePromptAddendum(parent.cwd, this.opts.env),
     });
     const parts = [
       base,

@@ -44,6 +44,15 @@ import {
   saveLessons,
 } from "./learning/memory.js";
 import { buildToolSummary, reflectAndSave } from "./learning/reflection.js";
+import { curateEvalTasks, evalsFile, loadEvalTasks } from "./learning/evals.js";
+import { optimizePrompts } from "./learning/optimize.js";
+import {
+  getActivePromptVersion,
+  loadActivePromptAddendum,
+  rollbackPrompt,
+  savePromptVersion,
+} from "./learning/prompts.js";
+import { formatStatsTable } from "./learning/routing.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
 import { entriesFromMessages } from "./tui/state.js";
@@ -83,6 +92,10 @@ Options:
   --no-suggestions    disable ghost follow-up suggestions in the input box
   --no-learning       disable self-learning (episode log + learned memory)
   --learn-skill       distill a reusable skill from recent episodes, then exit
+  --learn-curate      curate eval tasks from successful episodes
+  --learn-optimize    score prompt variants on the eval set; apply only on a win (--yes to skip confirm)
+  --learn-stats       print per-model success/cost stats from episodes
+  --learn-rollback    roll back the active optimized prompt to the previous version
   -h, --help          show this help
 
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
@@ -114,6 +127,10 @@ interface Args {
   noSuggestions: boolean;
   noLearning: boolean;
   learnSkill: boolean;
+  learnCurate: boolean;
+  learnOptimize: boolean;
+  learnStats: boolean;
+  learnRollback: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -122,7 +139,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, noLearning: false, learnSkill: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noSuggestions: false, noLearning: false, learnSkill: false, learnCurate: false, learnOptimize: false, learnStats: false, learnRollback: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -140,6 +157,10 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--no-suggestions") args.noSuggestions = true;
     else if (a === "--no-learning") args.noLearning = true;
     else if (a === "--learn-skill") args.learnSkill = true;
+    else if (a === "--learn-curate" || a === "--curate") args.learnCurate = true;
+    else if (a === "--learn-optimize" || a === "--optimize") args.learnOptimize = true;
+    else if (a === "--learn-stats" || a === "--stats") args.learnStats = true;
+    else if (a === "--learn-rollback" || a === "--rollback") args.learnRollback = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -239,11 +260,18 @@ async function promptMaskedKey(prompt: string): Promise<string> {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (
+    args.task === "learn" &&
+    (args.learnCurate || args.learnOptimize || args.learnStats || args.learnRollback)
+  ) {
+    args.task = undefined;
+  }
   if (args.help) {
     console.log(HELP);
     return;
   }
 
+  const cwd = process.cwd();
   const env = readEnv();
   const saved = loadSelection();
   const providerStatuses = listProviderStatuses();
@@ -256,8 +284,34 @@ async function main(): Promise<void> {
     );
     process.exit(2);
   }
+  if (args.learnStats) {
+    console.log(formatStatsTable(loadEpisodes(cwd)));
+    return;
+  }
+  if (args.learnCurate) {
+    const n = curateEvalTasks(cwd);
+    console.log(
+      n
+        ? `Curated ${n} eval task(s) into ${evalsFile(cwd)} — add a "check" command to any line to score by exit code.`
+        : "No new eval tasks (no successful episodes, or all already curated).",
+    );
+    return;
+  }
+  if (args.learnRollback) {
+    if (!getActivePromptVersion(cwd)) {
+      console.log("No active optimized prompt to roll back.");
+      return;
+    }
+    const v = rollbackPrompt(cwd);
+    console.log(
+      v
+        ? `Active optimized prompt rolled back to v${v}.`
+        : "Active optimized prompt rolled back (none active now).",
+    );
+    return;
+  }
   const missingKey = initialDef.requiresKey && !getEffectiveApiKey(initialDef);
-  if (missingKey && (args.task || args.init || args.learnSkill)) {
+  if (missingKey && (args.task || args.init || args.learnSkill || args.learnOptimize)) {
     console.error(
       `Missing ${initialDef.envKey} for provider ${initialDef.id}. Set ${initialDef.envKey} in your environment, ` +
         `pick another provider with --provider (configured: ${
@@ -276,7 +330,6 @@ async function main(): Promise<void> {
     initialDef.defaultModel ??
     initialDef.staticModels[0] ??
     "";
-  const cwd = process.cwd();
 
   const providerCache = new Map<string, Provider>();
   const getProvider = (id: string): Provider => {
@@ -364,6 +417,7 @@ async function main(): Promise<void> {
       systemPrompt: buildSystemPrompt(cwd, {
         customInstructions: effectiveCustom(),
         permissionMode: currentPermissionMode,
+        promptAddendum: loadActivePromptAddendum(cwd),
       }),
       history,
       maxSteps: args.maxSteps,
@@ -452,6 +506,62 @@ async function main(): Promise<void> {
     return result;
   };
 
+  if (args.learnOptimize) {
+    let tasks = loadEvalTasks(cwd);
+    if (!tasks.length) {
+      const n = curateEvalTasks(cwd);
+      console.log(`Curated ${n} eval task(s) from successful episodes.`);
+      tasks = loadEvalTasks(cwd);
+    }
+    if (!tasks.length) {
+      console.error(
+        "No eval tasks available — complete some tasks first, then run: bigo learn --curate",
+      );
+      process.exit(2);
+    }
+    console.log(
+      `Scoring baseline + prompt variants on ${tasks.length} eval task(s) with ${currentProviderId} · ${model} (sandboxed project copies)…`,
+    );
+    const result = await optimizePrompts({
+      tasks,
+      provider,
+      model,
+      makeSystemPrompt: (snapshotCwd, addendum) =>
+        buildSystemPrompt(snapshotCwd, {
+          customInstructions: effectiveCustom(),
+          permissionMode: currentPermissionMode,
+          promptAddendum: addendum ?? loadActivePromptAddendum(cwd),
+        }),
+    });
+    const fmt = (label: string, s: { passed: number; total: number; totalTokens: number; totalCostUsd?: number }) =>
+      `${label}: ${s.passed}/${s.total} passed, ${s.totalTokens} tok${s.totalCostUsd !== undefined ? `, $${s.totalCostUsd.toFixed(4)}` : ""}`;
+    console.log(fmt("baseline", result.baseline));
+    result.candidates.forEach((c, i) => console.log(fmt(`candidate ${i + 1}`, c.score)));
+    if (!result.winner) {
+      console.log("No variant beat the baseline — nothing applied.");
+      return;
+    }
+    console.log(`\nWinning addendum:\n${result.winner.text}`);
+    let apply = args.yes;
+    if (!apply && process.stdin.isTTY) {
+      const rlConfirm = readline.createInterface({ input: process.stdin, output: process.stdout });
+      const answer: string = await new Promise((resolve) =>
+        rlConfirm.question("Apply as this project's optimized prompt? [y/N] ", resolve),
+      );
+      rlConfirm.close();
+      apply = /^y(es)?$/i.test(answer.trim());
+    }
+    if (!apply) {
+      console.log("Not applied (re-run with --yes to apply non-interactively).");
+      return;
+    }
+    const version = savePromptVersion(result.winner.text, cwd);
+    console.log(
+      `Saved as prompt v${version} and activated for this project. Roll back with: bigo learn --rollback`,
+    );
+    return;
+  }
+
   if (args.init) {
     if (hasInitFile(cwd)) {
       console.error(`AGENTS.md already exists at ${getInitFilePath(cwd)} — delete or edit it directly.`);
@@ -490,7 +600,11 @@ async function main(): Promise<void> {
         initialTheme,
         cwd,
         buildPrompt: (custom?: string, permissionMode?: PermissionMode) =>
-          buildSystemPrompt(cwd, { customInstructions: custom, permissionMode }),
+          buildSystemPrompt(cwd, {
+            customInstructions: custom,
+            permissionMode,
+            promptAddendum: loadActivePromptAddendum(cwd),
+          }),
         initialCustomInstructions: effectiveCustom(),
         session,
         initialEntries: entriesFromMessages(startupHistory),
