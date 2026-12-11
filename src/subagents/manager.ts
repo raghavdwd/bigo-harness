@@ -1,0 +1,289 @@
+import { runAgent } from "../agent/loop.js";
+import type { Message, PermissionFn, Provider } from "../agent/types.js";
+import { buildSystemPrompt } from "../prompt.js";
+import type { PermissionMode } from "../permissions.js";
+import { truncate } from "../util.js";
+import { getSubagentDefs, READONLY_TOOL_NAMES, type SubagentDef } from "./registry.js";
+
+export type SubagentStatus = "running" | "done" | "error" | "cancelled";
+
+export interface SubagentTaskInfo {
+  id: string;
+  type: string;
+  description: string;
+  prompt: string;
+  status: SubagentStatus;
+  background: boolean;
+  withheldTools: string[];
+  startedAt: number;
+  endedAt?: number;
+  result?: string;
+  error?: string;
+  usage?: { promptTokens: number; completionTokens: number; costUsd?: number };
+}
+
+export type SubagentEvent =
+  | { type: "start"; task: SubagentTaskInfo }
+  | { type: "done"; task: SubagentTaskInfo };
+
+/** Everything a child run needs from its parent run. */
+export interface SpawnContext {
+  cwd: string;
+  provider: Provider;
+  providerId: string;
+  model: string;
+  getProvider: (providerId: string) => Provider;
+  permission: PermissionFn;
+  permissionMode: PermissionMode;
+  signal?: AbortSignal;
+  onSubagentEvent?: (event: SubagentEvent) => void;
+}
+
+interface TaskRecord {
+  info: SubagentTaskInfo;
+  controller: AbortController;
+  promise: Promise<SubagentTaskInfo>;
+  messages?: Message[];
+}
+
+const DEFAULT_TASK_TIMEOUT_MS = 300_000;
+const NOTIFICATION_RESULT_CHARS = 8_000;
+
+function xmlEscape(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export class SubagentManager {
+  private tasks = new Map<string, TaskRecord>();
+  private notifications: string[] = [];
+  private notificationWaiters: Array<() => void> = [];
+  private counter = 0;
+  readonly maxConcurrentBackground: number;
+
+  constructor(
+    private opts: { cwd: string; env?: NodeJS.ProcessEnv; maxConcurrentBackground?: number },
+  ) {
+    this.maxConcurrentBackground = opts.maxConcurrentBackground ?? 3;
+  }
+
+  getDefs(): SubagentDef[] {
+    return getSubagentDefs(this.opts.cwd, this.opts.env);
+  }
+
+  listTasks(): SubagentTaskInfo[] {
+    return [...this.tasks.values()]
+      .map((r) => ({ ...r.info }))
+      .sort((a, b) => b.startedAt - a.startedAt);
+  }
+
+  private activeBackgroundCount(): number {
+    return [...this.tasks.values()].filter((r) => r.info.background && r.info.status === "running").length;
+  }
+
+  async waitForTask(id: string): Promise<SubagentTaskInfo> {
+    const record = this.tasks.get(id);
+    if (!record) throw new Error(`Unknown subagent task: ${id}`);
+    return record.promise;
+  }
+
+  cancel(id: string): boolean {
+    const record = this.tasks.get(id);
+    if (!record || record.info.status !== "running") return false;
+    record.controller.abort();
+    return true;
+  }
+
+  cancelAll(): void {
+    for (const r of this.tasks.values()) {
+      if (r.info.status === "running") r.controller.abort();
+    }
+  }
+
+  drainNotifications(): string[] {
+    const out = this.notifications;
+    this.notifications = [];
+    return out;
+  }
+
+  hasRunningBackground(): boolean {
+    return this.activeBackgroundCount() > 0;
+  }
+
+  /** Resolves with the next batch of completion notifications (or [] on abort). */
+  waitForNextNotification(signal?: AbortSignal): Promise<string[]> {
+    if (this.notifications.length) return Promise.resolve(this.drainNotifications());
+    return new Promise((resolve) => {
+      const done = () => {
+        signal?.removeEventListener("abort", done);
+        resolve(this.drainNotifications());
+      };
+      this.notificationWaiters.push(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  private startTask(
+    def: SubagentDef,
+    prompt: string,
+    description: string,
+    parent: SpawnContext,
+    background: boolean,
+  ): TaskRecord {
+    if (background && this.activeBackgroundCount() >= this.maxConcurrentBackground) {
+      throw new Error(
+        `Too many background subagents running (max ${this.maxConcurrentBackground}). Wait for one to finish or run in the foreground.`,
+      );
+    }
+    const readonly = new Set<string>(READONLY_TOOL_NAMES);
+    const withoutDelegate = def.tools.filter((t) => t !== "delegate");
+    const withheld = background ? withoutDelegate.filter((t) => !readonly.has(t)) : [];
+    const effectiveTools = withoutDelegate.filter((t) => !withheld.includes(t));
+
+    const id = `${def.id}-${++this.counter}`;
+    const controller = new AbortController();
+    const info: SubagentTaskInfo = {
+      id,
+      type: def.id,
+      description,
+      prompt,
+      status: "running",
+      background,
+      withheldTools: withheld,
+      startedAt: Date.now(),
+    };
+    const record: TaskRecord = {
+      info,
+      controller,
+      promise: Promise.resolve(info),
+    };
+    this.tasks.set(id, record);
+    record.promise = this.execute(record, def, prompt, effectiveTools, withheld.length > 0, parent);
+    return record;
+  }
+
+  async runForeground(
+    def: SubagentDef,
+    prompt: string,
+    description: string,
+    parent: SpawnContext,
+  ): Promise<SubagentTaskInfo> {
+    return this.startTask(def, prompt, description, parent, false).promise;
+  }
+
+  spawnBackground(
+    def: SubagentDef,
+    prompt: string,
+    description: string,
+    parent: SpawnContext,
+  ): SubagentTaskInfo {
+    const record = this.startTask(def, prompt, description, parent, true);
+    return { ...record.info };
+  }
+
+  private buildChildPrompt(
+    def: SubagentDef,
+    parent: SpawnContext,
+    withheldNote: boolean,
+  ): string {
+    const base = buildSystemPrompt(parent.cwd, {
+      env: this.opts.env,
+      permissionMode: parent.permissionMode,
+      includeSubagents: false,
+    });
+    const parts = [
+      base,
+      "",
+      `You are a BigO subagent of type \`${def.id}\`, working autonomously on the task below.`,
+      def.systemPrompt,
+    ];
+    if (withheldNote) {
+      parts.push(
+        "",
+        "Note: this is a background run, so mutating tools are withheld — work read-only and report what should be changed instead of changing it.",
+      );
+    }
+    parts.push(
+      "",
+      "Return only your final summary for the main agent: findings/results, files touched (if any), verification performed, and anything uncertain. Be concise; the main agent has not seen your intermediate tool calls.",
+    );
+    return parts.join("\n");
+  }
+
+  private async execute(
+    record: TaskRecord,
+    def: SubagentDef,
+    prompt: string,
+    effectiveTools: string[],
+    withheldNote: boolean,
+    parent: SpawnContext,
+  ): Promise<SubagentTaskInfo> {
+    const { info, controller } = record;
+    parent.onSubagentEvent?.({ type: "start", task: { ...info } });
+
+    const onParentAbort = () => controller.abort();
+    if (parent.signal?.aborted) controller.abort();
+    parent.signal?.addEventListener("abort", onParentAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TASK_TIMEOUT_MS);
+
+    try {
+      const provider = def.providerId ? parent.getProvider(def.providerId) : parent.provider;
+      const model = def.model ?? parent.model;
+      const pricing = await provider.getPricing?.(model).catch(() => undefined);
+      const permission: PermissionFn = (req) =>
+        parent.permission({ ...req, subagent: { id: info.id, type: def.id } });
+
+      const result = await runAgent({
+        provider,
+        model,
+        cwd: parent.cwd,
+        task: prompt,
+        systemPrompt: this.buildChildPrompt(def, parent, withheldNote),
+        maxSteps: def.maxSteps,
+        pricing,
+        permission,
+        signal: controller.signal,
+        allowedTools: new Set(effectiveTools),
+        agentDepth: 1,
+        subagentManager: this,
+        getProvider: parent.getProvider,
+        providerId: def.providerId ?? parent.providerId,
+        permissionMode: parent.permissionMode,
+      });
+      record.messages = result.messages;
+      info.usage = result.usage;
+      info.status = result.interrupted ? "cancelled" : "done";
+      info.result = truncate(result.text || "(no output)", 20_000);
+    } catch (err) {
+      info.status = controller.signal.aborted ? "cancelled" : "error";
+      info.error = (err as Error).message;
+      info.result = info.error;
+    } finally {
+      clearTimeout(timer);
+      parent.signal?.removeEventListener("abort", onParentAbort);
+      info.endedAt = Date.now();
+      if (info.status === "running") info.status = "done";
+    }
+
+    const snapshot = { ...info };
+    parent.onSubagentEvent?.({ type: "done", task: snapshot });
+    if (info.background) {
+      this.notifications.push(
+        [
+          "<task_notification>",
+          `<task_id>${xmlEscape(info.id)}</task_id>`,
+          `<subagent_type>${xmlEscape(info.type)}</subagent_type>`,
+          `<status>${info.status}</status>`,
+          `<description>${xmlEscape(truncate(info.description, 200))}</description>`,
+          "<summary>",
+          xmlEscape(truncate(info.result ?? info.error ?? "", NOTIFICATION_RESULT_CHARS)),
+          "</summary>",
+          "</task_notification>",
+        ].join("\n"),
+      );
+      const waiters = this.notificationWaiters;
+      this.notificationWaiters = [];
+      for (const w of waiters) w();
+    }
+    return snapshot;
+  }
+}

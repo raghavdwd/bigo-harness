@@ -72,6 +72,8 @@ export type PermissionRequest = {
   args: Record<string, unknown>;
   /** Human-readable preview (e.g. a diff) shown before the prompt. */
   preview?: string;
+  /** Set when a subagent (not the main agent) is asking. */
+  subagent?: { id: string; type: string };
 };
 
 export type PermissionFn = (req: PermissionRequest) => Promise<boolean>;

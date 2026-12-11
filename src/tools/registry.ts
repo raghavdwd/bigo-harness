@@ -1,6 +1,8 @@
 import type { ZodType } from "zod";
 import type { ToolDefinition } from "../agent/types.js";
+import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
 import { bash } from "./bash.js";
+import { delegate } from "./delegate.js";
 import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
 import { webSearch } from "./web.js";
 
@@ -8,6 +10,8 @@ export interface ToolContext {
   cwd: string;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
+  /** Present in the main agent (depth 0): lets `delegate` spawn children. */
+  subagents?: { manager: SubagentManager; parent: SpawnContext };
 }
 
 export interface ToolSpec {
@@ -16,19 +20,32 @@ export interface ToolSpec {
   parameters: Record<string, unknown>;
   schema: ZodType;
   requiresPermission: boolean;
+  /** Safe to run concurrently with other parallel-safe calls in the same turn. */
+  parallelSafe?: boolean;
   execute: (rawArgs: unknown, ctx: ToolContext) => Promise<string>;
   /** Optional human-readable preview (diff/command) shown at the permission prompt. Receives validated args. */
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate];
 
-export function getTool(name: string): ToolSpec | undefined {
+export interface ToolFilter {
+  allowedTools?: ReadonlySet<string>;
+  agentDepth?: number;
+}
+
+export function getTool(name: string, filter?: ToolFilter): ToolSpec | undefined {
+  if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && name === "delegate") return undefined;
+  if (filter?.allowedTools && !filter.allowedTools.has(name)) return undefined;
   return TOOLS.find((t) => t.name === name);
 }
 
-export function getToolDefinitions(): ToolDefinition[] {
-  return TOOLS.map((t) => ({
+export function getToolDefinitions(filter?: ToolFilter): ToolDefinition[] {
+  return TOOLS.filter((t) => {
+    if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && t.name === "delegate") return false;
+    if (filter?.allowedTools && !filter.allowedTools.has(t.name)) return false;
+    return true;
+  }).map((t) => ({
     type: "function",
     function: { name: t.name, description: t.description, parameters: t.parameters },
   }));

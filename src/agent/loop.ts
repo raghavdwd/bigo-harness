@@ -1,6 +1,8 @@
 import { estimateCost, type PermissionFn, type Pricing, type Provider, type Usage } from "./types.js";
 import type { Message } from "./types.js";
 import { DEFAULT_MAX_STEPS, DENIED_ARGS_PREVIEW_CHARS } from "../config/constants.js";
+import type { PermissionMode } from "../permissions.js";
+import type { SubagentEvent, SubagentManager } from "../subagents/manager.js";
 import { getTool, getToolDefinitions } from "../tools/registry.js";
 import type { SessionStore } from "../session.js";
 
@@ -18,6 +20,15 @@ export interface RunAgentOptions {
   permission: PermissionFn;
   signal?: AbortSignal;
   session?: SessionStore;
+  /** Restrict this run to these tools (subagents). */
+  allowedTools?: ReadonlySet<string>;
+  /** 0 = main agent, 1 = subagent (cannot delegate further). */
+  agentDepth?: number;
+  subagentManager?: SubagentManager;
+  getProvider?: (providerId: string) => Provider;
+  providerId?: string;
+  permissionMode?: PermissionMode;
+  onSubagentEvent?: (event: SubagentEvent) => void;
   onText?: (delta: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>) => void;
   onToolResult?: (name: string, result: string, isError: boolean) => void;
@@ -30,6 +41,8 @@ export interface RunAgentResult {
   /** Total estimated/reported spend in USD, if known. */
   costUsd?: number;
   interrupted?: boolean;
+  /** Full message list for this run (used to resume subagents later). */
+  messages: Message[];
 }
 
 /**
@@ -39,7 +52,10 @@ export interface RunAgentResult {
  */
 export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
-  const tools = getToolDefinitions();
+  const tools = getToolDefinitions({
+    allowedTools: opts.allowedTools,
+    agentDepth: opts.agentDepth ?? 0,
+  });
   const userMessage: Message = { role: "user", content: opts.task };
   const messages: Message[] = [
     { role: "system", content: opts.systemPrompt },
@@ -57,12 +73,21 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     usage: { ...usage, costUsd: costKnown ? costUsd : undefined },
     costUsd: costKnown ? costUsd : undefined,
     ...(interrupted ? { interrupted: true } : {}),
+    messages: [...messages],
   });
   let lastText = "";
 
   for (let step = 1; step <= maxSteps; step++) {
     if (opts.signal?.aborted) {
       return result(`${lastText}\n[interrupted]`.trim(), step - 1, true);
+    }
+    // Deliver finished background-subagent results into the parent context.
+    if ((opts.agentDepth ?? 0) === 0 && opts.subagentManager) {
+      for (const note of opts.subagentManager.drainNotifications()) {
+        const m: Message = { role: "user", content: note };
+        messages.push(m);
+        opts.session?.appendMessage(m);
+      }
     }
     let response;
     try {
@@ -98,20 +123,72 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     }
 
     if (response.toolCalls.length === 0) {
+      // Background results still in flight (or landed during the final model
+      // call): collect them, inject, and let the model synthesize instead of
+      // ending the turn early.
+      if ((opts.agentDepth ?? 0) === 0 && opts.subagentManager) {
+        let notes = opts.subagentManager.drainNotifications();
+        if (!notes.length && opts.subagentManager.hasRunningBackground()) {
+          notes = await opts.subagentManager.waitForNextNotification(opts.signal);
+        }
+        if (opts.signal?.aborted) {
+          return result(`${lastText}\n[interrupted]`.trim(), step, true);
+        }
+        if (notes.length) {
+          for (const note of notes) {
+            const m: Message = { role: "user", content: note };
+            messages.push(m);
+            opts.session?.appendMessage(m);
+          }
+          step--; // notification rounds don't consume the step budget
+          continue;
+        }
+      }
       return result(lastText, step);
     }
 
-    for (const call of response.toolCalls) {
-      const name = call.function.name;
-      const result = await executeToolCall(call.function.arguments, name, opts);
-      const toolMessage: Message = {
-        role: "tool",
-        content: result.content,
-        tool_call_id: call.id,
-        name,
+    // Parallel-safe calls (reads, web, delegate) run concurrently in batches;
+    // mutating tools stay sequential and in order.
+    let callIndex = 0;
+    while (callIndex < response.toolCalls.length) {
+      const call = response.toolCalls[callIndex];
+      const spec = getTool(call.function.name, {
+        allowedTools: opts.allowedTools,
+        agentDepth: opts.agentDepth ?? 0,
+      });
+      const pushResult = (tc: (typeof response.toolCalls)[number], content: string) => {
+        const toolMessage: Message = {
+          role: "tool",
+          content,
+          tool_call_id: tc.id,
+          name: tc.function.name,
+        };
+        messages.push(toolMessage);
+        opts.session?.appendMessage(toolMessage);
       };
-      messages.push(toolMessage);
-      opts.session?.appendMessage(toolMessage);
+      if (spec?.parallelSafe) {
+        const group = [call];
+        let j = callIndex + 1;
+        while (
+          j < response.toolCalls.length &&
+          getTool(response.toolCalls[j].function.name, {
+            allowedTools: opts.allowedTools,
+            agentDepth: opts.agentDepth ?? 0,
+          })?.parallelSafe
+        ) {
+          group.push(response.toolCalls[j]);
+          j++;
+        }
+        const results = await Promise.all(
+          group.map((c) => executeToolCall(c.function.arguments, c.function.name, opts)),
+        );
+        results.forEach((r, k) => pushResult(group[k], r.content));
+        callIndex = j;
+      } else {
+        const r = await executeToolCall(call.function.arguments, call.function.name, opts);
+        pushResult(call, r.content);
+        callIndex++;
+      }
     }
   }
 
@@ -135,9 +212,15 @@ async function executeToolCall(
     return done(`Invalid JSON arguments for ${name}: ${(err as Error).message}`, true);
   }
 
-  const tool = getTool(name);
+  const tool = getTool(name, {
+    allowedTools: opts.allowedTools,
+    agentDepth: opts.agentDepth ?? 0,
+  });
   if (!tool) {
-    return done(`Unknown tool: ${name}. Available: ${getToolDefinitions().map((t) => t.function.name).join(", ")}`, true);
+    return done(
+      `Unknown tool: ${name}. Available: ${getToolDefinitions({ allowedTools: opts.allowedTools, agentDepth: opts.agentDepth ?? 0 }).map((t) => t.function.name).join(", ")}`,
+      true,
+    );
   }
 
   opts.onToolCall?.(name, args);
@@ -151,7 +234,7 @@ async function executeToolCall(
 
   let preview: string | undefined;
   try {
-    preview = tool.preview?.(validated as never, { cwd: opts.cwd });
+    preview = tool.preview?.(validated as never, { cwd: opts.cwd, signal: opts.signal });
   } catch {
     preview = undefined; // preview is best-effort; execute() surfaces the real error
   }
@@ -161,7 +244,27 @@ async function executeToolCall(
   }
 
   try {
-    const output = await tool.execute(validated, { cwd: opts.cwd, signal: opts.signal });
+    const output = await tool.execute(validated, {
+      cwd: opts.cwd,
+      signal: opts.signal,
+      subagents:
+        opts.subagentManager && (opts.agentDepth ?? 0) === 0
+          ? {
+              manager: opts.subagentManager,
+              parent: {
+                cwd: opts.cwd,
+                provider: opts.provider,
+                providerId: opts.providerId ?? "",
+                model: opts.model,
+                getProvider: opts.getProvider ?? (() => opts.provider),
+                permission: opts.permission,
+                permissionMode: opts.permissionMode ?? "ask",
+                signal: opts.signal,
+                onSubagentEvent: opts.onSubagentEvent,
+              },
+            }
+          : undefined,
+    });
     return done(output, false);
   } catch (err) {
     return done(`Error in ${name}: ${(err as Error).message}`, true);

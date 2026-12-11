@@ -23,12 +23,23 @@ export type Entry =
       result?: string;
       preview?: string;
     }
+  | {
+      id: number;
+      kind: "subagent";
+      taskId: string;
+      subagentType: string;
+      description: string;
+      status: ToolStatus | "cancelled";
+      result?: string;
+      resultPreview?: string;
+    }
   | { id: number; kind: "system"; text: string };
 
 export interface PendingPermission {
   toolName: string;
   argsSummary: string;
   preview?: string;
+  subagentLabel?: string;
 }
 
 export interface UsageTotals {
@@ -67,8 +78,16 @@ export type TuiAction =
   | { type: "tool_start"; name: string; argsSummary: string }
   | { type: "tool_preview"; preview: string }
   | { type: "tool_result"; name: string; result: string; isError: boolean }
-  | { type: "permission_pending"; toolName: string; argsSummary: string; preview?: string }
+  | {
+      type: "permission_pending";
+      toolName: string;
+      argsSummary: string;
+      preview?: string;
+      subagentLabel?: string;
+    }
   | { type: "permission_resolved" }
+  | { type: "subagent_start"; taskId: string; subagentType: string; description: string }
+  | { type: "subagent_done"; taskId: string; status: "done" | "error" | "cancelled"; result?: string }
   | { type: "system"; text: string }
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
   | { type: "turn_error"; message: string }
@@ -83,6 +102,15 @@ function previewResult(result: string): string {
 
 const TOOL_ERROR_RE = /^(Error in|Permission denied|Invalid JSON|Unknown tool)\b/;
 
+function xmlUnescape(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 /** Replay stored session messages as transcript entries (for resume/session switching). */
 export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
   let id = startId;
@@ -91,6 +119,23 @@ export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
 
   for (const msg of messages) {
     if (msg.role === "user" && typeof msg.content === "string") {
+      if (msg.content.startsWith("<task_notification>")) {
+        const field = (tag: string) =>
+          new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(msg.content as string)?.[1];
+        const statusText = field("status") ?? "done";
+        const summary = xmlUnescape(field("summary") ?? "");
+        out.push({
+          id: id++,
+          kind: "subagent",
+          taskId: xmlUnescape(field("task_id") ?? `task-${id}`),
+          subagentType: xmlUnescape(field("subagent_type") ?? "subagent"),
+          description: xmlUnescape(field("description") ?? ""),
+          status: statusText === "error" || statusText === "cancelled" ? statusText : "done",
+          result: summary,
+          resultPreview: previewResult(summary),
+        });
+        continue;
+      }
       out.push({ id: id++, kind: "user", text: msg.content });
     } else if (msg.role === "assistant") {
       if (typeof msg.content === "string" && msg.content) {
@@ -104,21 +149,36 @@ export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
           args = {};
         }
         toolIndexByCall.set(tc.id, out.length);
-        out.push({
-          id: id++,
-          kind: "tool",
-          name: tc.function.name,
-          argsSummary: summarizeArgs(tc.function.name, args),
-          status: "running",
-        });
+        if (tc.function.name === "delegate") {
+          out.push({
+            id: id++,
+            kind: "subagent",
+            taskId: tc.id,
+            subagentType: typeof args.subagent_type === "string" ? args.subagent_type : "subagent",
+            description: typeof args.description === "string" ? args.description : "",
+            status: "running",
+          });
+        } else {
+          out.push({
+            id: id++,
+            kind: "tool",
+            name: tc.function.name,
+            argsSummary: summarizeArgs(tc.function.name, args),
+            status: "running",
+          });
+        }
       }
     } else if (msg.role === "tool") {
       const content = typeof msg.content === "string" ? msg.content : "";
       const status = TOOL_ERROR_RE.test(content) ? ("error" as const) : ("done" as const);
       const idx = msg.tool_call_id ? toolIndexByCall.get(msg.tool_call_id) : undefined;
       if (idx !== undefined) {
-        const e = out[idx] as Extract<Entry, { kind: "tool" }>;
-        out[idx] = { ...e, status, result: content, resultPreview: previewResult(content) };
+        const e = out[idx];
+        if (e.kind === "subagent") {
+          out[idx] = { ...e, status, result: content, resultPreview: previewResult(content) };
+        } else if (e.kind === "tool") {
+          out[idx] = { ...e, status, result: content, resultPreview: previewResult(content) };
+        }
       } else {
         out.push({
           id: id++,
@@ -217,11 +277,47 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
           toolName: action.toolName,
           argsSummary: action.argsSummary,
           preview: action.preview,
+          ...(action.subagentLabel ? { subagentLabel: action.subagentLabel } : {}),
         },
       };
     }
     case "permission_resolved":
       return { ...state, pendingPermission: null };
+    case "subagent_start": {
+      const id = nextId();
+      return {
+        ...state,
+        active: [
+          ...state.active,
+          {
+            id,
+            kind: "subagent" as const,
+            taskId: action.taskId,
+            subagentType: action.subagentType,
+            description: action.description,
+            status: "running" as const,
+          },
+        ],
+      };
+    }
+    case "subagent_done": {
+      const update = (list: Entry[]): Entry[] =>
+        list.map((e) =>
+          e.kind === "subagent" && e.taskId === action.taskId
+            ? {
+                ...e,
+                status: action.status,
+                ...(action.result !== undefined
+                  ? { result: action.result, resultPreview: previewResult(action.result) }
+                  : {}),
+              }
+            : e,
+        );
+      const inActive = state.active.some((e) => e.kind === "subagent" && e.taskId === action.taskId);
+      return inActive
+        ? { ...state, active: update(state.active) }
+        : { ...state, entries: update(state.entries) };
+    }
     case "system": {
       const id = nextId();
       const entry: Entry = { id, kind: "system", text: action.text };
@@ -230,7 +326,11 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         : { ...state, entries: [...state.entries, entry] };
     }
     case "turn_done": {
-      let entries = [...state.entries, ...state.active];
+      // Running background subagents stay in the live region so their
+      // completion can still update the card; everything else scrolls off.
+      const stillRunning = state.active.filter((e) => e.kind === "subagent" && e.status === "running");
+      const finished = state.active.filter((e) => !(e.kind === "subagent" && e.status === "running"));
+      let entries = [...state.entries, ...finished];
       if (action.interrupted) {
         entries = [...entries, { id: nextId(), kind: "system" as const, text: "Interrupted." }];
       }
@@ -245,7 +345,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       return {
         ...state,
         entries,
-        active: [],
+        active: stillRunning,
         running: false,
         startedAt: null,
         pendingPermission: null,
@@ -254,10 +354,12 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
     }
     case "turn_error": {
       const id = nextId();
+      const stillRunning = state.active.filter((e) => e.kind === "subagent" && e.status === "running");
+      const finished = state.active.filter((e) => !(e.kind === "subagent" && e.status === "running"));
       return {
         ...state,
-        entries: [...state.entries, ...state.active, { id, kind: "system" as const, text: `Error: ${action.message}` }],
-        active: [],
+        entries: [...state.entries, ...finished, { id, kind: "system" as const, text: `Error: ${action.message}` }],
+        active: stillRunning,
         running: false,
         startedAt: null,
         pendingPermission: null,
@@ -306,6 +408,11 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
     case "list_files":
       text = str("path") ?? ".";
       break;
+    case "delegate":
+      text = str("subagent_type")
+        ? `${str("subagent_type")}: ${str("description") ?? ""}`.trim()
+        : JSON.stringify(args);
+      break;
     default:
       text = JSON.stringify(args);
   }
@@ -327,6 +434,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },
+  { name: "/tasks", description: "list/cancel subagents" },
   { name: "/instructions", description: "view/set persistent custom instructions" },
   { name: "/tools", description: "list tools" },
   { name: "/session", description: "show session id and file" },

@@ -1,0 +1,145 @@
+import fs from "node:fs";
+import path from "node:path";
+import { resolveHarnessHome } from "../config/env.js";
+
+export interface SubagentDef {
+  id: string;
+  description: string;
+  tools: string[];
+  providerId?: string;
+  model?: string;
+  maxSteps: number;
+  backgroundDefault: boolean;
+  systemPrompt: string;
+  source: "builtin" | "global" | "project";
+}
+
+export const READONLY_TOOL_NAMES = ["read_file", "list_files", "grep", "web_search"] as const;
+
+export const ALL_TOOL_NAMES = [...READONLY_TOOL_NAMES, "write_file", "edit_file", "bash"] as const;
+
+const exploreSystem = [
+  "You are the `explore` subagent: a fast, read-only codebase and web explorer.",
+  "Search and read widely (list_files, grep, read_file, web_search), but never edit files or run shell commands.",
+  "Return a concise, evidence-based summary: key files with paths (and line refs where relevant), the facts you verified, and anything you could not determine. Do not invent file contents or line numbers.",
+].join("\n");
+
+const generalSystem = [
+  "You are the `general` subagent: a capable worker for a bounded, multi-step task delegated by the main agent.",
+  "Work autonomously within the task scope, verify your work with tools where possible, and return a concise summary of what you did, what you verified, and what remains uncertain. Never claim success for actions you did not actually complete.",
+].join("\n");
+
+export const BUILTIN_SUBAGENTS: SubagentDef[] = [
+  {
+    id: "explore",
+    description:
+      "Fast read-only exploration of the codebase and web (search files, read code, web search). Use for research, mapping architecture, and gathering evidence without changing anything.",
+    tools: [...READONLY_TOOL_NAMES],
+    maxSteps: 12,
+    backgroundDefault: true,
+    systemPrompt: exploreSystem,
+    source: "builtin",
+  },
+  {
+    id: "general",
+    description:
+      "General-purpose worker for multi-step tasks including edits and shell commands. Use when a bounded piece of implementation or investigation can proceed independently.",
+    tools: [...ALL_TOOL_NAMES],
+    maxSteps: 25,
+    backgroundDefault: false,
+    systemPrompt: generalSystem,
+    source: "builtin",
+  },
+];
+
+function parseFrontmatter(content: string): { fields: Record<string, string>; body: string } {
+  const lines = content.split("\n");
+  if (lines[0]?.trim() !== "---") return { fields: {}, body: content.trim() };
+  const fields: Record<string, string> = {};
+  let i = 1;
+  let listKey: string | null = null;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === "---") {
+      i++;
+      break;
+    }
+    const listItem = /^\s*-\s+(.+)$/.exec(line);
+    if (listKey && listItem) {
+      fields[listKey] = `${fields[listKey] ?? ""},${listItem[1].trim()}`;
+      continue;
+    }
+    listKey = null;
+    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (!kv) continue;
+    const [, key, value] = kv;
+    if (value.trim() === "") {
+      listKey = key;
+      fields[key] = "";
+    } else {
+      fields[key] = value.trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  return { fields, body: lines.slice(i).join("\n").trim() };
+}
+
+function parseTools(raw: string | undefined): string[] | undefined {
+  if (!raw?.trim()) return undefined;
+  const cleaned = raw.trim().replace(/^\[/, "").replace(/\]$/, "");
+  const tools = cleaned
+    .split(",")
+    .map((t) => t.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+  return tools.length ? tools : undefined;
+}
+
+export function parseSubagentFile(
+  content: string,
+  fallbackId: string,
+  source: "global" | "project",
+): SubagentDef {
+  const { fields, body } = parseFrontmatter(content);
+  const id = fields.name?.trim() || fallbackId;
+  const maxStepsRaw = Number(fields.maxSteps ?? fields.max_steps);
+  return {
+    id,
+    description:
+      fields.description?.trim() ||
+      body.split("\n").find((l) => l.trim())?.trim().slice(0, 160) ||
+      id,
+    tools: parseTools(fields.tools) ?? [...ALL_TOOL_NAMES],
+    providerId: fields.provider?.trim() || undefined,
+    model: fields.model?.trim() || undefined,
+    maxSteps: Number.isFinite(maxStepsRaw) && maxStepsRaw > 0 ? Math.floor(maxStepsRaw) : 25,
+    backgroundDefault: /^(true|yes|1)$/i.test(fields.background?.trim() ?? ""),
+    systemPrompt: body,
+    source,
+  };
+}
+
+function loadAgentDir(dir: string, source: "global" | "project"): SubagentDef[] {
+  let files: string[];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+  } catch {
+    return [];
+  }
+  const defs: SubagentDef[] = [];
+  for (const f of files) {
+    try {
+      defs.push(parseSubagentFile(fs.readFileSync(path.join(dir, f), "utf8"), path.basename(f, ".md"), source));
+    } catch {
+      // skip malformed agent files
+    }
+  }
+  return defs;
+}
+
+/** Built-ins, overridden by global (~/.bigo/agents), then project (.bigo/agents) definitions. */
+export function getSubagentDefs(cwd: string, env: NodeJS.ProcessEnv = process.env): SubagentDef[] {
+  const byId = new Map<string, SubagentDef>();
+  for (const d of BUILTIN_SUBAGENTS) byId.set(d.id, d);
+  for (const d of loadAgentDir(path.join(resolveHarnessHome(env), "agents"), "global")) byId.set(d.id, d);
+  for (const d of loadAgentDir(path.join(cwd, ".bigo", "agents"), "project")) byId.set(d.id, d);
+  return [...byId.values()];
+}

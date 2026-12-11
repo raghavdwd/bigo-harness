@@ -9,6 +9,7 @@ import {
 } from "./config/constants.js";
 import { readEnv, resolveHarnessHome } from "./config/env.js";
 import type { PermissionMode } from "./permissions.js";
+import { getSubagentDefs } from "./subagents/registry.js";
 import { walkFiles } from "./tools/paths.js";
 
 function readSnippet(cwd: string, name: string, max = CONTEXT_SNIPPET_CHARS): string | undefined {
@@ -96,6 +97,8 @@ export interface BuildPromptOptions {
   customInstructions?: string;
   /** Current permission mode, stated in the prompt so the model never assumes approval. */
   permissionMode?: PermissionMode;
+  /** List available subagents (false for subagent runs themselves). Default true. */
+  includeSubagents?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -147,6 +150,17 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
       `Current permission mode: ${opts.permissionMode}`,
       ...PERMISSION_MODE_GUIDANCE[opts.permissionMode].map((l) => `- ${l}`),
     );
+  }
+
+  if (opts.includeSubagents !== false) {
+    const defs = getSubagentDefs(cwd, env);
+    if (defs.length) {
+      parts.push(
+        "",
+        "Available subagents (delegate tool; give each a complete, self-contained prompt):",
+        ...defs.map((d) => `- ${d.id}: ${d.description} (tools: ${d.tools.join(", ")})`),
+      );
+    }
   }
 
   const readme = readSnippet(cwd, "README.md");

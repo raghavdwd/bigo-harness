@@ -81,6 +81,50 @@ function ToolCard({
   );
 }
 
+function SubagentCard({
+  entry,
+  spinner,
+  expanded,
+}: {
+  entry: Extract<Entry, { kind: "subagent" }>;
+  spinner: string;
+  expanded: boolean;
+}) {
+  const theme = useTheme();
+  const c = theme.colors;
+  const icon =
+    entry.status === "running" ? spinner : entry.status === "done" ? "✓" : entry.status === "cancelled" ? "⊘" : "✗";
+  const color =
+    entry.status === "done" ? c.success : entry.status === "running" ? c.accent : c.error;
+  const body = entry.result ?? entry.resultPreview;
+  return (
+    <Box flexDirection="column" borderLeft borderLeftColor={color} paddingX={1}>
+      <Text>
+        <Text color={color} bold>{icon}</Text>{" "}
+        <Text bold color={c.text}>{entry.subagentType}</Text>
+        <Text color={c.muted}> subagent · {entry.taskId}</Text>
+        {entry.description ? <Text color={c.muted}> — {entry.description}</Text> : null}
+      </Text>
+      {entry.status === "running" && <Text color={c.muted}>{"  "}running…</Text>}
+      {entry.status !== "running" &&
+        body &&
+        (expanded ? (
+          <Box flexDirection="column" paddingLeft={2}>
+            {body.split("\n").map((line, i) => (
+              <Text key={i} color={c.muted}>
+                {line || " "}
+              </Text>
+            ))}
+          </Box>
+        ) : (
+          <Text color={entry.status === "error" ? c.error : c.muted}>
+            {"  "}ctrl+o to see full result
+          </Text>
+        ))}
+    </Box>
+  );
+}
+
 function SystemEntry({ text }: { text: string }) {
   const theme = useTheme();
   const c = theme.colors;
@@ -140,6 +184,12 @@ export function EntryView({
         </Box>
       );
     }
+    case "subagent":
+      return (
+        <Box marginTop={1}>
+          <SubagentCard entry={entry} spinner={spinner} expanded={showFullResults} />
+        </Box>
+      );
     case "user":
       return (
         <Box
@@ -174,15 +224,22 @@ export function EntryView({
 export function PermissionPrompt({
   toolName,
   argsSummary,
+  subagentLabel,
 }: {
   toolName: string;
   argsSummary: string;
+  subagentLabel?: string;
 }) {
   const theme = useTheme();
   const c = theme.colors;
   return (
     <Box marginTop={1} borderLeft borderLeftColor={c.warning} paddingX={1}>
       <Text>
+        {subagentLabel && (
+          <>
+            <Text color={c.warning} bold>{subagentLabel} asks: </Text>
+          </>
+        )}
         <Text color={c.warning} bold>Allow {toolName}</Text>{" "}
         <Text color={c.muted}>{argsSummary}</Text>{" "}
         <Text color={c.text}>
@@ -210,6 +267,13 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
       return 1 + wrappedLines(entry.text, width - 5);
     case "system":
       return 1 + wrappedLines(entry.text, width - 3);
+    case "subagent": {
+      let lines = 2;
+      if (entry.status !== "running" && (entry.result ?? entry.resultPreview)) {
+        lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : 1;
+      }
+      return lines;
+    }
     case "tool": {
       let lines = 2;
       if (entry.preview) {

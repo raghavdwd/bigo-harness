@@ -84,6 +84,27 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 
 Planned extensions: per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
 
+## Subagents
+
+The agent can delegate independent side tasks with the `delegate` tool; each subagent runs in its own isolated context (only the delegation prompt crosses over) and returns a distilled summary:
+
+- **Built-ins:** `explore` (read-only — read/list/grep/web_search, background by default) and `general` (all tools except `delegate`; foreground by default).
+- **Background:** returns immediately, runs concurrently (max 3 at once); completion arrives mid-turn as a `<task_notification>` — if the parent is about to finish, the turn automatically waits for the next result and synthesizes it. Results that land between turns are injected into the next one.
+- **Safety:** nesting depth is 1 (subagents cannot delegate); background runs are restricted to read-only tools (mutating tools withheld, noted in the ack); per-agent `maxSteps` (explore 12, general 25); permission prompts from foreground subagents surface in the main UI naming the subagent. Ctrl+C cancels the run and its subagents; `/tasks [cancel <id>]` lists/cancels.
+- **Custom agents:** markdown files in `~/.bigo/agents/` (global) or `.bigo/agents/` (project, overrides built-ins):
+
+  ```markdown
+  ---
+  description: Reviews changes for correctness and regressions
+  tools: [read_file, grep]
+  maxSteps: 15
+  background: true
+  ---
+  Review the current changes. List findings in severity order with file refs.
+  ```
+
+  Frontmatter fields: `description`, `tools`, `provider`, `model`, `maxSteps`, `background`; the body is the agent’s system prompt. Disable delegation entirely with `--no-subagents`.
+
 ## Instructions (`AGENTS.md` + custom)
 
 The system prompt is assembled from instruction files, broadest first (later layers take precedence):
@@ -170,6 +191,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --theme <name>                UI theme (built-in or custom JSON theme)
   --tui / --no-tui              force TUI / force readline REPL (interactive)
   --inline                      TUI inline rendering (default: alternate screen)
+  --no-subagents                disable the delegate tool
 ```
 
 REPL commands: `/help`, `/model [id]`, `/tools`, `/session`, `/clear`, `/exit`.

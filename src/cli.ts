@@ -33,6 +33,7 @@ import {
   pickDefaultProviderId,
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
+import { SubagentManager } from "./subagents/manager.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
 import { entriesFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
@@ -66,13 +67,14 @@ Options:
   --tui               force the Ink TUI (interactive mode)
   --no-tui            use the plain readline REPL instead of the TUI
   --inline            render TUI inline (keeps transcript in scrollback after exit)
+  --no-subagents      disable the delegate tool (no subagents)
                       by default the TUI uses the alternate screen and exits cleanly
   -h, --help          show this help
 
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /tools /session [id] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /sessions /instructions [text|clear] /tasks [cancel <id>] /tools /session [id] /clear /exit`;
 
 interface Args {
   task?: string;
@@ -93,6 +95,7 @@ interface Args {
   tui: boolean;
   noTui: boolean;
   inline: boolean;
+  noSubagents: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -101,7 +104,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -114,6 +117,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--tui") args.tui = true;
     else if (a === "--no-tui") args.noTui = true;
     else if (a === "--inline") args.inline = true;
+    else if (a === "--no-subagents") args.noSubagents = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -237,7 +241,9 @@ async function main(): Promise<void> {
     return p;
   };
   let provider = getProvider(initialProviderId);
+  const subagentManager = args.noSubagents ? undefined : new SubagentManager({ cwd });
   const refreshProvider = (id: string) => {
+
     providerCache.delete(id);
     if (id === currentProviderId) provider = getProvider(id);
   };
@@ -306,6 +312,13 @@ async function main(): Promise<void> {
       pricing,
       permission,
       session,
+      subagentManager,
+      getProvider: (id: string) => getProvider(id),
+      providerId: currentProviderId,
+      onSubagentEvent: (e) =>
+        process.stderr.write(
+          `[subagent ${e.task.id} (${e.task.type}) ${e.type === "start" ? "started" : e.task.status}]\n`,
+        ),
       onText: (delta) => process.stdout.write(delta),
       onToolCall: (name, a) =>
         process.stderr.write(`\n→ ${name} ${JSON.stringify(a).slice(0, TOOL_CALL_LOG_CHARS)}\n`),
@@ -536,6 +549,19 @@ async function main(): Promise<void> {
         }
         provider = getProvider(targetId);
         console.log(`API key saved for ${def.label}`);
+        continue;
+      }
+      if (line.startsWith("/tasks")) {
+        if (!subagentManager) {
+          console.log("(subagents disabled — restart without --no-subagents)");
+        } else if (line.startsWith("/tasks cancel ")) {
+          const target = line.slice("/tasks cancel ".length).trim();
+          console.log(subagentManager.cancel(target) ? `cancelling ${target}…` : `no running subagent: ${target}`);
+        } else {
+          const tasks = subagentManager.listTasks();
+          if (!tasks.length) console.log("(no subagents yet)");
+          for (const t of tasks) console.log(`  ${t.id} · ${t.type} · ${t.status} — ${t.description}`);
+        }
         continue;
       }
       if (line === "/tools") {

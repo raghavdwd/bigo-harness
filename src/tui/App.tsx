@@ -175,6 +175,8 @@ export function App(props: AppProps) {
 
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
+    getProviderById: props.getProvider,
+    getProviderId: () => providerRef.current,
     cwd: props.cwd,
     getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current),
     session: activeSession,
@@ -316,6 +318,28 @@ export function App(props: AppProps) {
           setSessionList(listSessions());
           setSessionPickerOpen(true);
           return;
+        case "/tasks": {
+          if (arg.startsWith("cancel ")) {
+            const target = arg.slice("cancel ".length).trim();
+            dispatch({
+              type: "system",
+              text: runner.cancelSubagent(target)
+                ? `Cancelling subagent ${target}…`
+                : `No running subagent: ${target}`,
+            });
+          } else {
+            const tasks = runner.listSubagents();
+            dispatch({
+              type: "system",
+              text: tasks.length
+                ? tasks
+                    .map((t) => `${t.id} · ${t.type} · ${t.status} — ${t.description}`)
+                    .join("\n")
+                : "(no subagents yet — the agent can delegate with the delegate tool)",
+            });
+          }
+          return;
+        }
         case "/session":
           dispatch({ type: "system", text: `${activeSession.id}\n${activeSession.file}` });
           return;
@@ -374,6 +398,7 @@ export function App(props: AppProps) {
         <PermissionPrompt
           toolName={state.pendingPermission.toolName}
           argsSummary={state.pendingPermission.argsSummary}
+          subagentLabel={state.pendingPermission.subagentLabel}
         />
       )}
       {themePickerOpen && (
@@ -397,6 +422,7 @@ export function App(props: AppProps) {
           onSelect={(info) => {
             setSessionPickerOpen(false);
             if (info.id === activeSession.id) return;
+            runner.cancelAllSubagents();
             const store = new SessionStore(info.id);
             store.ensureMeta(props.cwd);
             store.touch(props.cwd);

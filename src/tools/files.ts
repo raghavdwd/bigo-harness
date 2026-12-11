@@ -28,6 +28,7 @@ export const readFile: ToolSpec = {
   },
   schema: readSchema,
   requiresPermission: false,
+  parallelSafe: true,
   async execute(raw, ctx: ToolContext) {
     const args = readSchema.parse(raw);
     const target = resolveWithin(ctx.cwd, args.path);
@@ -50,6 +51,7 @@ export const listFiles: ToolSpec = {
   },
   schema: z.object({ path: z.string().optional() }),
   requiresPermission: false,
+  parallelSafe: true,
   async execute(raw, ctx: ToolContext) {
     const args = z.object({ path: z.string().optional() }).parse(raw);
     const root = resolveWithin(ctx.cwd, args.path ?? ".");
@@ -109,6 +111,7 @@ export const grep: ToolSpec = {
   },
   schema: z.object({ pattern: z.string().min(1), path: z.string().optional() }),
   requiresPermission: false,
+  parallelSafe: true,
   async execute(raw, ctx: ToolContext) {
     const args = z.object({ pattern: z.string().min(1), path: z.string().optional() }).parse(raw);
     let regex: RegExp;

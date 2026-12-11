@@ -218,6 +218,7 @@ export const webSearch: ToolSpec = {
   },
   schema: webSearchSchema,
   requiresPermission: false,
+  parallelSafe: true,
   async execute(raw, ctx) {
     const args = webSearchSchema.parse(raw);
     const numResults = args.numResults ?? DEFAULT_WEB_SEARCH_RESULTS;
