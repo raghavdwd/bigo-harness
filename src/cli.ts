@@ -14,6 +14,7 @@ import {
 } from "./config/constants.js";
 import { getApiKey, readEnv } from "./config/env.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
+import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
 import { buildSystemPrompt, joinInstructions } from "./prompt.js";
 import { createPermissionFn } from "./permissions.js";
 import {
@@ -37,6 +38,7 @@ Options:
   --model <id>        model id for the selected provider (default: $BIGO_MODEL or provider default)
   --provider <id>     provider id: openrouter, openai, groq, together, deepseek, mistral, ollama, lmstudio, custom
   --instructions <text>  extra custom instructions for this session
+  --init              generate AGENTS.md for the current project, then exit
   --yes               auto-allow write/bash tools (use carefully)
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
@@ -52,7 +54,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /model [id] /providers /provider <id> /tools /session /clear /exit`;
+REPL commands: /help /init /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit`;
 
 interface Args {
   task?: string;
@@ -60,6 +62,7 @@ interface Args {
   yes: boolean;
   model?: string;
   instructions?: string;
+  init: boolean;
   providerId?: string;
   fallbackModel?: string;
   maxSteps: number;
@@ -75,7 +78,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, help: false,
+    print: false, yes: false, init: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, resume: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -89,6 +92,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
+    else if (a === "--init") args.init = true;
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
     else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
@@ -192,6 +196,15 @@ async function main(): Promise<void> {
     return result;
   };
 
+  if (args.init) {
+    if (hasInitFile(cwd)) {
+      console.error(`AGENTS.md already exists at ${getInitFilePath(cwd)} — delete or edit it directly.`);
+      process.exit(2);
+    }
+    await runTask(buildInitTask(), args.resume || args.sessionId ? session.loadMessages() : []);
+    return;
+  }
+
   if (args.task) {
     await runTask(args.task, args.resume || args.sessionId ? session.loadMessages() : []);
     return;
@@ -280,6 +293,19 @@ async function main(): Promise<void> {
           savedInstructions = arg;
           saveSelection({ instructions: arg });
           console.log("custom instructions saved");
+        }
+        continue;
+      }
+      if (line === "/init") {
+        if (hasInitFile(cwd)) {
+          console.log(`AGENTS.md already exists at ${getInitFilePath(cwd)} — delete or edit it directly.`);
+          continue;
+        }
+        rl.pause();
+        try {
+          await runTask(buildInitTask(), session.loadMessages());
+        } finally {
+          rl.resume();
         }
         continue;
       }

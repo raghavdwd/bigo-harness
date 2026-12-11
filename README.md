@@ -58,6 +58,8 @@ bigo --instructions "Prefer small, reviewable edits" "fix the flaky test"
 
 In the TUI/REPL, `/instructions` shows your custom instructions, `/instructions <text>` saves them to `~/.bigo/config.json` (applied to later runs), and `/instructions clear` removes them. Files are capped at 8k chars each and deduplicated by real path.
 
+**No `AGENTS.md` yet? Run `/init`** (or `bigo --init`): the agent explores the project — manifests, entry points, test setup — and writes a starter `AGENTS.md` (overview, stack, exact commands, architecture, style, testing, gotchas), creating only that one file. The usual diff permission prompt applies, and `/init` refuses to overwrite an existing `AGENTS.md`.
+
 ## How it works
 
 ```
@@ -113,6 +115,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --model <id>                  model id for the selected provider
   --provider <id>               openrouter|openai|groq|together|deepseek|mistral|ollama|lmstudio|custom
   --instructions <text>         extra custom instructions for this session
+  --init                        generate AGENTS.md for the current project, then exit
   --yes                         auto-allow write/bash tools
   --max-steps <n>               step cap per task (default 25)
   --max-cost <usd>              stop when estimated spend exceeds budget

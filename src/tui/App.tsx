@@ -4,6 +4,7 @@ import type { ModelInfo, Provider } from "../agent/types.js";
 import { saveSelection } from "../config/userConfig.js";
 import type { ProviderStatus } from "../providers/registry.js";
 import type { SessionStore } from "../session.js";
+import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import { TOOLS } from "../tools/registry.js";
 import { InputBox } from "./InputBox.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -27,7 +28,7 @@ export interface AppProps {
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit
+const HELP = `Commands: /help /init /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -158,6 +159,19 @@ export function App(props: AppProps) {
             setCustomInstructions(arg);
             saveSelection({ instructions: arg });
             dispatch({ type: "system", text: "Custom instructions saved." });
+          }
+          return;
+        case "/init":
+          if (hasInitFile(props.cwd)) {
+            dispatch({
+              type: "system",
+              text: `AGENTS.md already exists at ${getInitFilePath(props.cwd)} — delete or edit it directly.`,
+            });
+          } else {
+            void runner.run(buildInitTask(), {
+              displayText: "/init — exploring the project and generating AGENTS.md…",
+              recordSession: false,
+            });
           }
           return;
         case "/tools":

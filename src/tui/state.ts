@@ -213,6 +213,7 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/help", description: "show help" },
+  { name: "/init", description: "generate AGENTS.md for this project" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/instructions", description: "view/set persistent custom instructions" },

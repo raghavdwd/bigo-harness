@@ -37,11 +37,11 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     [],
   );
 
-  const run = useCallback(async (task: string) => {
+  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
     const o = optsRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
-    o.dispatch({ type: "submit", text: task });
+    o.dispatch({ type: "submit", text: runOpts?.displayText ?? task });
 
     const permission: PermissionFn = ({ toolName, args, preview }) => {
       const argsSummary = JSON.stringify(args).slice(0, ARG_SUMMARY_CHARS);
@@ -69,7 +69,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         pricing,
         permission,
         signal: controller.signal,
-        session: o.session,
+        session: runOpts?.recordSession === false ? undefined : o.session,
         onText: (d) => o.dispatch({ type: "stream_delta", text: d }),
         onToolCall: (name, args) =>
           o.dispatch({ type: "tool_start", name, argsSummary: JSON.stringify(args).slice(0, ARG_SUMMARY_CHARS) }),
