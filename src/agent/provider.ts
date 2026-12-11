@@ -1,0 +1,256 @@
+import type { Message, Pricing, Provider, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
+
+type DeltaToolCall = {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+};
+
+type StreamChunk = {
+  choices?: { delta?: { content?: string | null; tool_calls?: DeltaToolCall[] } }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
+};
+
+/** Accumulates streamed text and fragmented tool calls from an OpenAI-compatible SSE stream. */
+export class StreamAssembler {
+  content = "";
+  usage?: Usage;
+  private calls = new Map<number, { id: string; name: string; args: string }>();
+
+  apply(chunk: StreamChunk, onText?: (delta: string) => void): void {
+    if (chunk.usage) {
+      this.usage = {
+        promptTokens: chunk.usage.prompt_tokens ?? 0,
+        completionTokens: chunk.usage.completion_tokens ?? 0,
+        ...(typeof chunk.usage.cost === "number" ? { costUsd: chunk.usage.cost } : {}),
+      };
+    }
+    const delta = chunk.choices?.[0]?.delta;
+    if (!delta) return;
+    if (delta.content) {
+      this.content += delta.content;
+      onText?.(delta.content);
+    }
+    for (const tc of delta.tool_calls ?? []) {
+      const idx = tc.index ?? this.calls.size;
+      const cur = this.calls.get(idx) ?? { id: "", name: "", args: "" };
+      if (tc.id) cur.id = tc.id;
+      if (tc.function?.name) cur.name += tc.function.name;
+      if (tc.function?.arguments) cur.args += tc.function.arguments;
+      this.calls.set(idx, cur);
+    }
+  }
+
+  build(): ProviderResponse {
+    const toolCalls: ToolCall[] = [...this.calls.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, c]) => ({
+        id: c.id || `call_${Math.random().toString(36).slice(2)}`,
+        type: "function" as const,
+        function: { name: c.name, arguments: c.args || "{}" },
+      }))
+      .filter((c) => c.function.name !== "");
+    return { content: this.content, toolCalls, usage: this.usage };
+  }
+}
+
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly retryable = false,
+    /** True once any text/tool data was streamed to the caller; retries would duplicate output. */
+    readonly emitted = false,
+  ) {
+    super(message);
+    this.name = "ProviderError";
+  }
+}
+
+export interface OpenRouterOptions {
+  fetchFn?: typeof fetch;
+  baseUrl?: string;
+  /** Per-attempt deadline for the whole streamed response. */
+  timeoutMs?: number;
+  /** Extra attempts after the first failure (default 2). */
+  maxRetries?: number;
+  /** Model tried (with its own retries) after the primary model fails. */
+  fallbackModel?: string;
+  sleepFn?: (ms: number) => Promise<void>;
+  retryBaseMs?: number;
+}
+
+const isRetryableStatus = (s: number) => s === 429 || s >= 500;
+
+export class OpenRouterProvider implements Provider {
+  private fetchFn: typeof fetch;
+  private baseUrl: string;
+  private timeoutMs: number;
+  private maxRetries: number;
+  private fallbackModel?: string;
+  private sleepFn: (ms: number) => Promise<void>;
+  private retryBaseMs: number;
+  private pricingCache = new Map<string, Pricing | undefined>();
+
+  constructor(
+    private apiKey: string,
+    fetchFnOrOptions: typeof fetch | OpenRouterOptions = fetch,
+    baseUrl?: string,
+  ) {
+    const opts: OpenRouterOptions =
+      typeof fetchFnOrOptions === "function" ? { fetchFn: fetchFnOrOptions } : fetchFnOrOptions;
+    this.fetchFn = opts.fetchFn ?? fetch;
+    this.baseUrl = baseUrl ?? opts.baseUrl ?? "https://openrouter.ai/api/v1";
+    this.timeoutMs = opts.timeoutMs ?? 120_000;
+    this.maxRetries = opts.maxRetries ?? 2;
+    this.fallbackModel = opts.fallbackModel;
+    this.retryBaseMs = opts.retryBaseMs ?? 500;
+    this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  setFallbackModel(model: string | undefined): void {
+    this.fallbackModel = model;
+  }
+
+  async getPricing(model: string): Promise<Pricing | undefined> {
+    if (this.pricingCache.has(model)) return this.pricingCache.get(model);
+    let pricing: Pricing | undefined;
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/models`, {
+        headers: { Authorization: `Bearer ${this.apiKey}` },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          data?: { id: string; pricing?: { prompt?: string; completion?: string } }[];
+        };
+        const found = json.data?.find((m) => m.id === model);
+        const prompt = Number(found?.pricing?.prompt);
+        const completion = Number(found?.pricing?.completion);
+        if (Number.isFinite(prompt) && Number.isFinite(completion)) {
+          pricing = { promptPerToken: prompt, completionPerToken: completion };
+        }
+      }
+    } catch {
+      pricing = undefined;
+    }
+    this.pricingCache.set(model, pricing);
+    return pricing;
+  }
+
+  async stream(
+    model: string,
+    messages: Message[],
+    tools: ToolDefinition[],
+    onText: (delta: string) => void,
+  ): Promise<ProviderResponse> {
+    const models = [model, ...(this.fallbackModel && this.fallbackModel !== model ? [this.fallbackModel] : [])];
+    let lastErr: unknown;
+    for (const m of models) {
+      try {
+        return await this.streamWithRetries(m, messages, tools, onText);
+      } catch (err) {
+        lastErr = err;
+        // If output already reached the user, retrying/falling back would duplicate it.
+        if (err instanceof ProviderError && err.emitted) throw err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }
+
+  private async streamWithRetries(
+    model: string,
+    messages: Message[],
+    tools: ToolDefinition[],
+    onText: (delta: string) => void,
+  ): Promise<ProviderResponse> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.streamOnce(model, messages, tools, onText);
+      } catch (err) {
+        const pErr =
+          err instanceof ProviderError
+            ? err
+            : new ProviderError((err as Error).message, undefined, true);
+        if (!pErr.retryable || pErr.emitted || attempt >= this.maxRetries) throw pErr;
+        await this.sleepFn(Math.min(this.retryBaseMs * 2 ** attempt, 8_000));
+      }
+    }
+  }
+
+  private async streamOnce(
+    model: string,
+    messages: Message[],
+    tools: ToolDefinition[],
+    onText: (delta: string) => void,
+  ): Promise<ProviderResponse> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    let emitted = false;
+    const emit = (d: string) => {
+      emitted = true;
+      onText(d);
+    };
+
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          "Content-Type": "application/json",
+          "X-Title": "ai-harness",
+        },
+        body: JSON.stringify({ model, messages, tools, stream: true }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const body = await res.text();
+        throw new ProviderError(
+          `OpenRouter request failed (${res.status}): ${body.slice(0, 500)}`,
+          res.status,
+          isRetryableStatus(res.status),
+        );
+      }
+      if (!res.body) throw new ProviderError("OpenRouter response had no body (streaming unsupported?)");
+
+      const assembler = new StreamAssembler();
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const data = trimmed.slice(5).trim();
+          if (data === "[DONE]") return assembler.build();
+          try {
+            assembler.apply(JSON.parse(data) as StreamChunk, emit);
+          } catch {
+            // Ignore malformed/keepalive lines; real errors surface as missing content.
+          }
+        }
+      }
+      return assembler.build();
+    } catch (err) {
+      if (err instanceof ProviderError) {
+        if (emitted && !err.emitted) throw new ProviderError(err.message, err.status, err.retryable, true);
+        throw err;
+      }
+      const timedOut = controller.signal.aborted;
+      throw new ProviderError(
+        timedOut ? `OpenRouter request timed out after ${this.timeoutMs}ms` : (err as Error).message,
+        undefined,
+        true,
+        emitted,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

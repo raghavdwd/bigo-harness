@@ -1,0 +1,67 @@
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface Message {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface ToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface Usage {
+  promptTokens: number;
+  completionTokens: number;
+  costUsd?: number;
+}
+
+/** Per-token prices, used to estimate cost when the API doesn't report it. */
+export interface Pricing {
+  promptPerToken: number;
+  completionPerToken: number;
+}
+
+export function estimateCost(usage: Usage, pricing?: Pricing): number | undefined {
+  if (usage.costUsd !== undefined) return usage.costUsd;
+  if (!pricing) return undefined;
+  return usage.promptTokens * pricing.promptPerToken + usage.completionTokens * pricing.completionPerToken;
+}
+
+export interface ProviderResponse {
+  content: string;
+  toolCalls: ToolCall[];
+  usage?: Usage;
+}
+
+/** A model backend. The loop only depends on this interface, so tests can fake it. */
+export interface Provider {
+  stream(
+    model: string,
+    messages: Message[],
+    tools: ToolDefinition[],
+    onText: (delta: string) => void,
+  ): Promise<ProviderResponse>;
+  /** Best-effort per-token pricing for cost estimates; undefined = unknown. */
+  getPricing?(model: string): Promise<Pricing | undefined>;
+}
+
+export type PermissionRequest = {
+  toolName: string;
+  args: Record<string, unknown>;
+  /** Human-readable preview (e.g. a diff) shown before the prompt. */
+  preview?: string;
+};
+
+export type PermissionFn = (req: PermissionRequest) => Promise<boolean>;

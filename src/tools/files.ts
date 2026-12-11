@@ -1,0 +1,210 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import { countOccurrences, truncate } from "../util.js";
+import { createUnifiedDiff } from "./diff.js";
+import { resolveWithin, walkFiles } from "./paths.js";
+import type { ToolContext, ToolSpec } from "./registry.js";
+
+const readSchema = z.object({
+  path: z.string().min(1),
+  offset: z.number().int().positive().optional(),
+  limit: z.number().int().positive().optional(),
+});
+
+export const readFile: ToolSpec = {
+  name: "read_file",
+  description: "Read a text file inside the working directory. Use offset/limit (1-based lines) for large files.",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      offset: { type: "number", description: "1-based starting line" },
+      limit: { type: "number", description: "max lines to return" },
+    },
+    required: ["path"],
+  },
+  schema: readSchema,
+  requiresPermission: false,
+  async execute(raw, ctx: ToolContext) {
+    const args = readSchema.parse(raw);
+    const target = resolveWithin(ctx.cwd, args.path);
+    if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+      throw new Error(`Not a file: ${args.path}`);
+    }
+    const lines = fs.readFileSync(target, "utf8").split("\n");
+    const start = (args.offset ?? 1) - 1;
+    const slice = lines.slice(start, args.limit ? start + args.limit : undefined);
+    return truncate(slice.map((l, i) => `${start + i + 1}: ${l}`).join("\n"));
+  },
+};
+
+export const listFiles: ToolSpec = {
+  name: "list_files",
+  description: "List files in the working directory (depth-limited, skips node_modules/.git/dist).",
+  parameters: {
+    type: "object",
+    properties: { path: { type: "string", description: "subdirectory, default '.'" } },
+  },
+  schema: z.object({ path: z.string().optional() }),
+  requiresPermission: false,
+  async execute(raw, ctx: ToolContext) {
+    const args = z.object({ path: z.string().optional() }).parse(raw);
+    const root = resolveWithin(ctx.cwd, args.path ?? ".");
+    if (!fs.statSync(root).isDirectory()) throw new Error(`Not a directory: ${args.path}`);
+    const files = walkFiles(root);
+    return truncate(files.length ? files.join("\n") : "(empty)");
+  },
+};
+
+/** `rg` prints absolute paths when given an absolute root; make them cwd-relative. */
+export function relativizeRgLine(line: string, cwd: string): string {
+  const i = line.indexOf(":");
+  if (i <= 0) return line;
+  const p = line.slice(0, i);
+  if (!path.isAbsolute(p)) return line;
+  return `${path.relative(cwd, p)}:${line.slice(i + 1)}`;
+}
+
+/** Run ripgrep if available. Returns null when rg is missing (caller falls back to the JS walker). */
+function tryRipgrep(pattern: string, root: string, cwd: string): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "rg",
+      ["--line-number", "--no-heading", "--with-filename", "-e", pattern, "--", root],
+      { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve(
+            stdout
+              .split("\n")
+              .filter(Boolean)
+              .slice(0, 100)
+              .map((l) => relativizeRgLine(l, cwd))
+              .join("\n"),
+          );
+          return;
+        }
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return resolve(null);
+        if ((err as { code?: number }).code === 1) return resolve(""); // rg: no matches
+        reject(new Error(`ripgrep failed: ${String(stderr || err.message).slice(0, 300)}`));
+      },
+    );
+  });
+}
+
+export const grep: ToolSpec = {
+  name: "grep",
+  description: "Search file contents with a regular expression. Returns up to 100 matches as path:line:text.",
+  parameters: {
+    type: "object",
+    properties: {
+      pattern: { type: "string" },
+      path: { type: "string", description: "file or subdirectory, default '.'" },
+    },
+    required: ["pattern"],
+  },
+  schema: z.object({ pattern: z.string().min(1), path: z.string().optional() }),
+  requiresPermission: false,
+  async execute(raw, ctx: ToolContext) {
+    const args = z.object({ pattern: z.string().min(1), path: z.string().optional() }).parse(raw);
+    let regex: RegExp;
+    try {
+      regex = new RegExp(args.pattern);
+    } catch {
+      throw new Error(`Invalid regular expression: ${args.pattern}`);
+    }
+    const root = resolveWithin(ctx.cwd, args.path ?? ".");
+    const rgOut = await tryRipgrep(args.pattern, root, ctx.cwd);
+    if (rgOut !== null) return truncate(rgOut || "(no matches)");
+
+    const candidates = fs.statSync(root).isFile()
+      ? [path.relative(ctx.cwd, root)]
+      : walkFiles(root);
+    const matches: string[] = [];
+    for (const rel of candidates) {
+      if (matches.length >= 100) break;
+      const full = path.join(ctx.cwd, rel);
+      let text: string;
+      try {
+        if (fs.statSync(full).size > 1_000_000) continue;
+        text = fs.readFileSync(full, "utf8");
+      } catch {
+        continue;
+      }
+      if (text.includes("\0")) continue;
+      text.split("\n").forEach((line, i) => {
+        if (regex.test(line) && matches.length < 100) matches.push(`${rel}:${i + 1}: ${line.trim()}`);
+      });
+    }
+    return truncate(matches.length ? matches.join("\n") : "(no matches)");
+  },
+};
+
+const writeSchema = z.object({ path: z.string().min(1), content: z.string() });
+export const writeFile: ToolSpec = {
+  name: "write_file",
+  description: "Create or overwrite a file inside the working directory. Requires permission.",
+  parameters: {
+    type: "object",
+    properties: { path: { type: "string" }, content: { type: "string" } },
+    required: ["path", "content"],
+  },
+  schema: writeSchema,
+  requiresPermission: true,
+  preview(raw, ctx: ToolContext) {
+    const args = writeSchema.parse(raw);
+    const target = resolveWithin(ctx.cwd, args.path);
+    const oldText = fs.existsSync(target) && fs.statSync(target).isFile() ? fs.readFileSync(target, "utf8") : "";
+    return createUnifiedDiff(oldText, args.content, args.path) || undefined;
+  },
+  async execute(raw, ctx: ToolContext) {
+    const args = writeSchema.parse(raw);
+    const target = resolveWithin(ctx.cwd, args.path);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, args.content, "utf8");
+    return `Wrote ${args.content.length} chars to ${args.path}`;
+  },
+};
+
+const editSchema = z.object({
+  path: z.string().min(1),
+  oldString: z.string().min(1),
+  newString: z.string(),
+});
+export const editFile: ToolSpec = {
+  name: "edit_file",
+  description: "Replace oldString with newString in a file. oldString must occur exactly once. Requires permission.",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      oldString: { type: "string" },
+      newString: { type: "string" },
+    },
+    required: ["path", "oldString", "newString"],
+  },
+  schema: editSchema,
+  requiresPermission: true,
+  preview(raw, ctx: ToolContext) {
+    const args = editSchema.parse(raw);
+    const target = resolveWithin(ctx.cwd, args.path);
+    const text = fs.readFileSync(target, "utf8");
+    if (countOccurrences(text, args.oldString) !== 1) return undefined;
+    return createUnifiedDiff(text, text.replace(args.oldString, args.newString), args.path) || undefined;
+  },
+  async execute(raw, ctx: ToolContext) {
+    const args = editSchema.parse(raw);
+    if (args.oldString === args.newString) throw new Error("oldString and newString are identical");
+    const target = resolveWithin(ctx.cwd, args.path);
+    const text = fs.readFileSync(target, "utf8");
+    const n = countOccurrences(text, args.oldString);
+    if (n !== 1) {
+      throw new Error(`edit_file: expected exactly 1 occurrence of oldString in ${args.path}, found ${n}`);
+    }
+    fs.writeFileSync(target, text.replace(args.oldString, args.newString), "utf8");
+    return `Edited ${args.path}`;
+  },
+};
