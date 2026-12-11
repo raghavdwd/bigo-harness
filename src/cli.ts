@@ -104,7 +104,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /clear /exit`;
 
 interface Args {
   task?: string;
@@ -986,6 +986,10 @@ async function main(): Promise<void> {
         memorySnapshot = memoryIndexForPrompt(cwd);
         sessionReadFiles.clear();
         console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
+        continue;
+      }
+      if (line === "/mouse" || line.startsWith("/mouse ")) {
+        console.log("Mouse reporting only applies to the alternate-screen TUI. In the REPL your terminal's native selection already works: drag to select, then copy with its shortcut (e.g. Ctrl+Shift+C).");
         continue;
       }
       if (line === "/scratch" || line.startsWith("/scratch ")) {

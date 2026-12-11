@@ -131,12 +131,12 @@ describe("follow-up suggestions", () => {
 
 describe("slash menu + history helpers", () => {
   it("filters slash commands only for a bare command prefix", () => {
-    expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model", "/memory"]);
+    expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model", "/mouse", "/memory"]);
     expect(filterSlashCommands("/model x")).toEqual([]);
     expect(filterSlashCommands("hello")).toEqual([]);
     expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
     expect(filterSlashCommands("/u").map((c) => c.name)).toEqual(["/usage"]);
-    expect(filterSlashCommands("/")).toHaveLength(21);
+    expect(filterSlashCommands("/")).toHaveLength(22);
   });
 
   it("hides skill commands on bare '/', shows them once a prefix is typed", () => {

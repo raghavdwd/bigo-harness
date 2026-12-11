@@ -493,6 +493,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/theme", description: "list or switch UI theme" },
   { name: "/permissions", description: "permission mode (ask/accept-edits/yolo/plan)" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
+  { name: "/mouse", description: "toggle mouse reporting (off = terminal text selection)" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },
   { name: "/new", description: "start a new session" },

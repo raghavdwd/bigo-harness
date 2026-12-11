@@ -85,7 +85,7 @@ Keyboard shortcuts
   Ctrl+D · Exit an empty prompt
 
 Commands
-  Session                   /new · /sessions · /session · /usage · /scratch · /clear · /exit
+  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /clear · /exit
   Model and settings        /providers · /provider · /model · /permissions · /theme
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
@@ -126,6 +126,7 @@ export function App(props: AppProps) {
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const [showFullResults, setShowFullResults] = useState(false);
+  const [mouseEnabled, setMouseEnabled] = useState(true);
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [memorySnapshot, setMemorySnapshot] = useState(() => memoryIndexForPrompt(props.cwd));
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
@@ -551,6 +552,26 @@ export function App(props: AppProps) {
           });
           return;
         }
+        case "/mouse": {
+          if (arg === "on" || arg === "off") {
+            setMouseEnabled(arg === "on");
+            dispatch({
+              type: "system",
+              text:
+                arg === "on"
+                  ? "Mouse reporting on (wheel scrolls the transcript)."
+                  : "Mouse reporting off — drag to select text in your terminal, then copy with its shortcut (e.g. Ctrl+Shift+C). Wheel scrolling is disabled until /mouse on.",
+            });
+          } else if (arg) {
+            dispatch({ type: "system", text: "Usage: /mouse | /mouse on | /mouse off" });
+          } else {
+            dispatch({
+              type: "system",
+              text: `Mouse reporting is ${mouseEnabled ? "on" : "off"} (${props.alternateScreen ? "alternate-screen TUI" : "inline mode — terminal selection already works"}). Toggle with /mouse on|off.`,
+            });
+          }
+          return;
+        }
         case "/scratch": {
           if (arg === "clear") {
             const n = clearScratch(activeSession.scratchDir);
@@ -668,7 +689,7 @@ export function App(props: AppProps) {
     if (!modalOpen && state.running && key.ctrl && input === "c") runner.abort();
   });
 
-  useMouseWheel(props.alternateScreen, (direction) => {
+  useMouseWheel(props.alternateScreen && mouseEnabled, (direction) => {
     if (canScrollTranscript) scrollTranscript(direction * 3);
   });
 
