@@ -1,5 +1,6 @@
 import readline from "node:readline";
 import { DENIED_ARGS_PREVIEW_CHARS, PERMISSION_PREVIEW_CHARS } from "./config/constants.js";
+import { loadSelection, saveSelection } from "./config/userConfig.js";
 import { getTool } from "./tools/registry.js";
 import { truncate } from "./util.js";
 import type { PermissionFn } from "./agent/types.js";
@@ -54,17 +55,44 @@ export function permissionCategory(toolName: string, args: Record<string, unknow
 
 export type PermissionDecision = "allow" | "deny" | "prompt";
 
+/** Exact bash commands allowlisted persistently in ~/.bigo/config.json. */
+export function loadBashAllowlist(env: NodeJS.ProcessEnv = process.env): string[] {
+  return loadSelection(env).bashAllowlist ?? [];
+}
+
+/** Persist an exact-command allow rule. Returns false if it was already present/blank. */
+export function addBashAllowRule(command: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const cmd = command.trim();
+  if (!cmd) return false;
+  const rules = loadBashAllowlist(env);
+  if (rules.includes(cmd)) return false;
+  saveSelection({ bashAllowlist: [...rules, cmd] }, env);
+  return true;
+}
+
+export function removeBashAllowRule(command: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const cmd = command.trim();
+  const rules = loadBashAllowlist(env);
+  if (!rules.includes(cmd)) return false;
+  saveSelection({ bashAllowlist: rules.filter((r) => r !== cmd) }, env);
+  return true;
+}
+
 export function decidePermission(
   mode: PermissionMode,
   toolName: string,
   args: Record<string, unknown>,
   sessionAllow: ReadonlySet<string>,
+  persistentCommands: ReadonlySet<string> = new Set(),
 ): PermissionDecision {
   const tool = getTool(toolName);
   if (!tool?.requiresPermission) return "allow";
   if (mode === "plan") return "deny";
   if (mode === "yolo") return "allow";
   if (sessionAllow.has(permissionCategory(toolName, args))) return "allow";
+  if (toolName === "bash" && typeof args.command === "string" && persistentCommands.has(args.command.trim())) {
+    return "allow";
+  }
   if (mode === "accept-edits" && permissionCategory(toolName, args) === "edits") return "allow";
   return "prompt";
 }
@@ -83,7 +111,9 @@ export function createPermissionFn(getMode: () => PermissionMode): PermissionFn 
     if (preview) {
       process.stderr.write(`\n${truncate(preview, PERMISSION_PREVIEW_CHARS)}\n`);
     }
-    const decision = decidePermission(getMode(), toolName, args, sessionAllow);
+    const persistent =
+      toolName === "bash" ? new Set(loadBashAllowlist()) : new Set<string>();
+    const decision = decidePermission(getMode(), toolName, args, sessionAllow, persistent);
     if (decision === "allow") return true;
     if (decision === "deny") {
       process.stderr.write(`Denied by plan (read-only) mode: ${toolName}\n`);
@@ -100,11 +130,22 @@ export function createPermissionFn(getMode: () => PermissionMode): PermissionFn 
           resolve(v);
         }
       };
-      rl.question(`\nAllow ${label}? [y/a/N] `, done);
+      rl.question(
+        toolName === "bash"
+          ? `\nAllow ${label}? [y]es · [a]lways this session · [A]lways allow this command · [n]o `
+          : `\nAllow ${label}? [y/a/N] `,
+        done,
+      );
       rl.on("close", () => done("n")); // EOF on stdin = deny, never hang
     });
     rl.close();
-    const trimmed = answer.trim().toLowerCase();
+    const raw = answer.trim();
+    if (raw === "A" && toolName === "bash" && typeof args.command === "string") {
+      addBashAllowRule(args.command);
+      sessionAllow.add(permissionCategory(toolName, args));
+      return true;
+    }
+    const trimmed = raw.toLowerCase();
     if (trimmed === "a" || trimmed === "always") {
       sessionAllow.add(permissionCategory(toolName, args));
       return true;

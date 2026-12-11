@@ -7,8 +7,10 @@ import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../
 import { listSessions, SessionStore, type SessionInfo } from "../session.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
+  loadBashAllowlist,
   parsePermissionMode,
   PERMISSION_MODES,
+  removeBashAllowRule,
   type PermissionMode,
 } from "../permissions.js";
 import { TOOLS } from "../tools/registry.js";
@@ -225,7 +227,30 @@ export function App(props: AppProps) {
           }
           return;
         case "/permissions": {
-          if (!arg) {
+          if (arg === "allowlist" || arg.startsWith("allowlist ")) {
+            const rules = loadBashAllowlist();
+            if (arg === "allowlist") {
+              dispatch({
+                type: "system",
+                text: rules.length
+                  ? `Persistent bash allowlist:\n${rules.map((r, i) => `${i + 1}. ${r}`).join("\n")}`
+                  : "(allowlist empty — press A at a bash prompt to allow a command always)",
+              });
+            } else if (arg.startsWith("allowlist remove ")) {
+              const target = arg.slice("allowlist remove ".length).trim();
+              const rule = /^\d+$/.test(target) ? rules[Number(target) - 1] : target;
+              if (rule && removeBashAllowRule(rule)) {
+                dispatch({ type: "system", text: `Removed from allowlist: ${rule}` });
+              } else {
+                dispatch({ type: "system", text: `No such allowlist rule: ${target || "(empty)"}` });
+              }
+            } else {
+              dispatch({
+                type: "system",
+                text: "Usage: /permissions allowlist | /permissions allowlist remove <command|index>",
+              });
+            }
+          } else if (!arg) {
             setPermissionsPickerOpen(true);
           } else {
             const parsed = parsePermissionMode(arg);
@@ -313,7 +338,9 @@ export function App(props: AppProps) {
     }
     if (state.pendingPermission) {
       if (input === "y" || input === "Y") runner.resolvePermission(true);
-      else if (input === "a" || input === "A") runner.resolvePermission(true, true);
+      else if (input === "A" && state.pendingPermission.toolName === "bash")
+        runner.resolvePermission(true, "persistent");
+      else if (input === "a") runner.resolvePermission(true, "session");
       else if (input === "n" || input === "N" || key.escape) runner.resolvePermission(false);
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;

@@ -2,7 +2,9 @@ import { useCallback, useRef } from "react";
 import { runAgent } from "../agent/loop.js";
 import type { PermissionFn, Provider } from "../agent/types.js";
 import {
+  addBashAllowRule,
   decidePermission,
+  loadBashAllowlist,
   permissionCategory,
   type PermissionMode,
 } from "../permissions.js";
@@ -35,16 +37,22 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   const abort = useCallback(() => abortRef.current?.abort(), []);
 
-  const resolvePermission = useCallback((allow: boolean, always = false) => {
-    const pending = resolverRef.current;
-    if (!pending) return;
-    resolverRef.current = null;
-    if (allow && always) {
-      sessionAllowRef.current.add(permissionCategory(pending.toolName, pending.args));
-    }
-    optsRef.current.dispatch({ type: "permission_resolved" });
-    pending.resolve(allow);
-  }, []);
+  const resolvePermission = useCallback(
+    (allow: boolean, always?: "session" | "persistent") => {
+      const pending = resolverRef.current;
+      if (!pending) return;
+      resolverRef.current = null;
+      if (allow && always) {
+        sessionAllowRef.current.add(permissionCategory(pending.toolName, pending.args));
+        if (always === "persistent" && pending.toolName === "bash" && typeof pending.args.command === "string") {
+          addBashAllowRule(pending.args.command);
+        }
+      }
+      optsRef.current.dispatch({ type: "permission_resolved" });
+      pending.resolve(allow);
+    },
+    [],
+  );
 
   const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
@@ -57,7 +65,15 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     const permission: PermissionFn = ({ toolName, args, preview }) => {
       const argsSummary = summarizeArgs(toolName, args);
       if (preview) o.dispatch({ type: "tool_preview", preview });
-      const decision = decidePermission(o.getPermissionMode(), toolName, args, sessionAllowRef.current);
+      const persistent =
+        toolName === "bash" ? new Set(loadBashAllowlist()) : new Set<string>();
+      const decision = decidePermission(
+        o.getPermissionMode(),
+        toolName,
+        args,
+        sessionAllowRef.current,
+        persistent,
+      );
       if (decision === "allow") return Promise.resolve(true);
       if (decision === "deny") return Promise.resolve(false);
       o.dispatch({ type: "permission_pending", toolName, argsSummary, preview });

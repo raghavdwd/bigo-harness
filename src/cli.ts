@@ -19,8 +19,10 @@ import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
 import { buildSystemPrompt, joinInstructions } from "./prompt.js";
 import {
   createPermissionFn,
+  loadBashAllowlist,
   parsePermissionMode,
   PERMISSION_MODES,
+  removeBashAllowRule,
   type PermissionMode,
 } from "./permissions.js";
 import {
@@ -437,7 +439,23 @@ async function main(): Promise<void> {
       }
       if (line.startsWith("/permissions")) {
         const arg = line.slice("/permissions".length).trim();
-        if (!arg) {
+        if (arg === "allowlist" || arg.startsWith("allowlist ")) {
+          const rules = loadBashAllowlist();
+          if (arg === "allowlist") {
+            if (rules.length) rules.forEach((r, i) => console.log(`  ${i + 1}. ${r}`));
+            else console.log("(allowlist empty — press A at a bash prompt to allow a command always)");
+          } else if (arg.startsWith("allowlist remove ")) {
+            const target = arg.slice("allowlist remove ".length).trim();
+            const rule = /^\d+$/.test(target) ? rules[Number(target) - 1] : target;
+            console.log(
+              rule && removeBashAllowRule(rule)
+                ? `removed from allowlist: ${rule}`
+                : `no such allowlist rule: ${target || "(empty)"}`,
+            );
+          } else {
+            console.log("Usage: /permissions allowlist | /permissions allowlist remove <command|index>");
+          }
+        } else if (!arg) {
           for (const m of PERMISSION_MODES) {
             console.log(`  ${m.id === currentPermissionMode ? "✓" : " "} ${m.id} — ${m.label}: ${m.description}`);
           }

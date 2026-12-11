@@ -1,10 +1,16 @@
 import { createElement } from "react";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { renderToString } from "ink";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  addBashAllowRule,
   decidePermission,
+  loadBashAllowlist,
   parsePermissionMode,
   permissionCategory,
+  removeBashAllowRule,
 } from "../src/permissions.js";
 import { PermissionsPicker } from "../src/tui/PermissionsPicker.js";
 
@@ -58,6 +64,34 @@ describe("decidePermission", () => {
     expect(cmdAllow.has("bash:npm test")).toBe(true);
     expect(decidePermission("ask", "bash", { command: "npm test" }, cmdAllow)).toBe("allow");
     expect(decidePermission("ask", "bash", { command: "npm run build" }, cmdAllow)).toBe("prompt");
+  });
+});
+
+describe("persistent bash allowlist", () => {
+  let home: string;
+  let env: NodeJS.ProcessEnv;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-allow-"));
+    env = { BIGO_HOME: path.join(home, ".bigo") };
+  });
+  afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  it("round-trips rules, dedupes, trims and removes", () => {
+    expect(loadBashAllowlist(env)).toEqual([]);
+    expect(addBashAllowRule("  npm test  ", env)).toBe(true);
+    expect(addBashAllowRule("npm test", env)).toBe(false);
+    expect(addBashAllowRule("   ", env)).toBe(false);
+    expect(loadBashAllowlist(env)).toEqual(["npm test"]);
+    expect(removeBashAllowRule("npm test", env)).toBe(true);
+    expect(removeBashAllowRule("npm test", env)).toBe(false);
+    expect(loadBashAllowlist(env)).toEqual([]);
+  });
+
+  it("decidePermission allows exact persisted commands, but plan still denies", () => {
+    const persistent = new Set(["npm test"]);
+    expect(decidePermission("ask", "bash", { command: "npm test" }, none, persistent)).toBe("allow");
+    expect(decidePermission("ask", "bash", { command: "npm test --watch" }, none, persistent)).toBe("prompt");
+    expect(decidePermission("plan", "bash", { command: "npm test" }, none, persistent)).toBe("deny");
   });
 });
 

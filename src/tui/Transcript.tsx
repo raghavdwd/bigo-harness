@@ -169,7 +169,10 @@ export function PermissionPrompt({
       <Text>
         <Text color={c.warning} bold>Allow {toolName}</Text>{" "}
         <Text color={c.muted}>{argsSummary}</Text>{" "}
-        <Text color={c.text}>? [y]es once · [a]lways this session · [n]o </Text>
+        <Text color={c.text}>
+          ? [y]es once · [a]lways this session
+          {toolName === "bash" ? " · [A]lways allow this command" : ""} · [n]o{" "}
+        </Text>
       </Text>
     </Box>
   );

@@ -77,11 +77,11 @@ Sessions live in `~/.bigo/sessions/*.jsonl` (each file records its project direc
 
 - **TUI:** `/permissions` opens a mode picker; `/permissions yolo` switches directly. The status bar shows the active mode (`⚠ yolo` in warning color).
 - **REPL:** `/permissions` lists modes, `/permissions <mode>` switches.
-- **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny.
+- **Prompt answers:** `y` once · `a` always this session (all edits, or that exact bash command) · `n` deny. For bash there’s also **`A` — always allow this exact command**, persisted in `~/.bigo/config.json` (`bashAllowlist`) and honored in later sessions (still denied under `plan`). Manage rules with `/permissions allowlist` and `/permissions allowlist remove <command|index>`.
 - **CLI/env:** `--yolo`, `--permission-mode <mode>`, `--yes` (legacy alias for yolo), `BIGO_PERMISSION_MODE`. Precedence: flags > env > saved preference — except yolo, which is never read back from saved config.
 - Read-only tools (`read_file`, `grep`, `list_files`, `web_search`) are allowed in every mode, including `plan`.
 
-Planned extensions: persistent per-command bash allowlists (`npm test` always allowed), per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
+Planned extensions: per-project `.bigo/permissions.json` policy, a “max mode” cap (e.g. never above `accept-edits` on shared machines), and an audit log of auto-approved actions.
 
 ## Instructions (`AGENTS.md` + custom)
 

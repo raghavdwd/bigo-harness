@@ -8,6 +8,7 @@ export interface SavedSelection {
   instructions?: string;
   theme?: string;
   permissionMode?: string;
+  bashAllowlist?: string[];
 }
 
 export function userConfigFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -24,6 +25,17 @@ export function loadSelection(env: NodeJS.ProcessEnv = process.env): SavedSelect
       ...(typeof parsed.instructions === "string" ? { instructions: parsed.instructions } : {}),
       ...(typeof parsed.theme === "string" ? { theme: parsed.theme } : {}),
       ...(typeof parsed.permissionMode === "string" ? { permissionMode: parsed.permissionMode } : {}),
+      ...(Array.isArray(parsed.bashAllowlist)
+        ? {
+            bashAllowlist: [
+              ...new Set(
+                parsed.bashAllowlist.filter(
+                  (v): v is string => typeof v === "string" && Boolean(v.trim()),
+                ),
+              ),
+            ],
+          }
+        : {}),
     };
   } catch {
     return {};
