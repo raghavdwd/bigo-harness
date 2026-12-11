@@ -2,10 +2,12 @@ import type { ZodType } from "zod";
 import type { ToolDefinition } from "../agent/types.js";
 import { bash } from "./bash.js";
 import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
+import { webSearch } from "./web.js";
 
 export interface ToolContext {
   cwd: string;
   signal?: AbortSignal;
+  fetchFn?: typeof fetch;
 }
 
 export interface ToolSpec {
@@ -19,7 +21,7 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch];
 
 export function getTool(name: string): ToolSpec | undefined {
   return TOOLS.find((t) => t.name === name);

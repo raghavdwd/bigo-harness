@@ -108,6 +108,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- After changing code, verify with bash (run the project's tests/build when available) and report what you ran.",
     "- If a tool call is denied or fails, read the error and adapt; do not retry the identical failing call.",
     "- Never claim success for something you did not actually do or verify.",
+    "- Use web_search for current or external information you are not sure about, and cite the result URLs.",
     "",
     `Working directory: ${cwd}`,
     "",

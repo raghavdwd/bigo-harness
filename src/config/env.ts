@@ -5,6 +5,7 @@ import { LEGACY_SESSION_DIR_NAME, SESSION_DIR_NAME } from "./constants.js";
 /** Environment variable names read by the app. `AI_HARNESS_*` are legacy aliases. */
 export const ENV_KEYS = {
   openRouterApiKey: "OPENROUTER_API_KEY",
+  exaApiKey: "EXA_API_KEY",
   defaultModel: "BIGO_MODEL",
   fallbackModel: "BIGO_FALLBACK_MODEL",
   providerId: "BIGO_PROVIDER",
@@ -45,6 +46,7 @@ export function getApiKey(envKey: string | undefined, env: NodeJS.ProcessEnv = p
 /** Keys stripped from shell-tool environments so secrets never leak into commands. */
 export const SECRET_ENV_KEYS = [
   "OPENROUTER_API_KEY",
+  "EXA_API_KEY",
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
   "BIGO_API_KEY",
@@ -53,6 +55,7 @@ export const SECRET_ENV_KEYS = [
 
 export interface AppEnv {
   openRouterApiKey?: string;
+  exaApiKey?: string;
   defaultModel?: string;
   fallbackModel?: string;
   providerId?: string;
@@ -69,6 +72,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
   const legacy = ENV_KEYS.legacy;
   return {
     openRouterApiKey: env[ENV_KEYS.openRouterApiKey] || undefined,
+    exaApiKey: env[ENV_KEYS.exaApiKey] || undefined,
     defaultModel: pick(env, ENV_KEYS.defaultModel, legacy.defaultModel),
     fallbackModel: pick(env, ENV_KEYS.fallbackModel, legacy.fallbackModel),
     providerId: pick(env, ENV_KEYS.providerId, legacy.providerId),

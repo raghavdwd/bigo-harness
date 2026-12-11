@@ -40,6 +40,12 @@ export const CONTEXT_TREE_LIMIT = 200;
 export const CONTEXT_TREE_DEPTH = 3;
 export const MAX_INSTRUCTIONS_CHARS = 8_000;
 
+export const EXA_API_URL = "https://api.exa.ai/search";
+export const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
+export const DEFAULT_WEB_SEARCH_RESULTS = 5;
+export const MAX_WEB_SEARCH_RESULTS = 10;
+export const WEB_SEARCH_TIMEOUT_MS = 30_000;
+
 export const HISTORY_LIMIT = 100;
 export const RESULT_PREVIEW_LINES = 5;
 export const RESULT_PREVIEW_CHARS = 600;
