@@ -1,4 +1,11 @@
-import { estimateCost, type PermissionFn, type Pricing, type Provider, type Usage } from "./types.js";
+import {
+  estimateCost,
+  type AskQuestionFn,
+  type PermissionFn,
+  type Pricing,
+  type Provider,
+  type Usage,
+} from "./types.js";
 import type { Message } from "./types.js";
 import { DEFAULT_MAX_STEPS, DENIED_ARGS_PREVIEW_CHARS } from "../config/constants.js";
 import type { PermissionMode } from "../permissions.js";
@@ -18,6 +25,7 @@ export interface RunAgentOptions {
   maxCostUsd?: number;
   pricing?: Pricing;
   permission: PermissionFn;
+  askQuestion?: AskQuestionFn;
   signal?: AbortSignal;
   session?: SessionStore;
   /** Restrict this run to these tools (subagents). */
@@ -247,6 +255,7 @@ async function executeToolCall(
     const output = await tool.execute(validated, {
       cwd: opts.cwd,
       signal: opts.signal,
+      askQuestion: opts.askQuestion,
       subagents:
         opts.subagentManager && (opts.agentDepth ?? 0) === 0
           ? {

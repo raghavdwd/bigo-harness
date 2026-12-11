@@ -1,6 +1,7 @@
 import type { ZodType } from "zod";
-import type { ToolDefinition } from "../agent/types.js";
+import type { AskQuestionFn, ToolDefinition } from "../agent/types.js";
 import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
+import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
 import { delegate } from "./delegate.js";
 import { editFile, grep, listFiles, readFile, writeFile } from "./files.js";
@@ -10,6 +11,7 @@ export interface ToolContext {
   cwd: string;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
+  askQuestion?: AskQuestionFn;
   /** Present in the main agent (depth 0): lets `delegate` spawn children. */
   subagents?: { manager: SubagentManager; parent: SpawnContext };
 }
@@ -27,7 +29,7 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, grep, writeFile, editFile, bash, webSearch, delegate, askQuestion];
 
 export interface ToolFilter {
   allowedTools?: ReadonlySet<string>;

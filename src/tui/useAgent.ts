@@ -1,6 +1,6 @@
 import { useCallback, useRef } from "react";
 import { runAgent } from "../agent/loop.js";
-import type { PermissionFn, Provider } from "../agent/types.js";
+import type { AskQuestionFn, PermissionFn, Provider } from "../agent/types.js";
 import {
   addBashAllowRule,
   decidePermission,
@@ -37,6 +37,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     args: Record<string, unknown>;
   } | null>(null);
   const sessionAllowRef = useRef(new Set<string>());
+  const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
   const managerRef = useRef<SubagentManager | null>(null);
   const optsRef = useRef(opts);
@@ -69,6 +70,14 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     },
     [],
   );
+
+  const resolveQuestion = useCallback((answer: string | null) => {
+    const pending = questionResolverRef.current;
+    if (!pending) return;
+    questionResolverRef.current = null;
+    optsRef.current.dispatch({ type: "question_resolved" });
+    pending.resolve(answer);
+  }, []);
 
   const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
@@ -105,6 +114,15 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       });
     };
 
+    const askQuestion: AskQuestionFn = ({ question, options }) => {
+      if (controller.signal.aborted) return Promise.resolve(null);
+      o.dispatch({ type: "question_pending", question, options });
+      return new Promise<string | null>((resolve) => {
+        questionResolverRef.current = { resolve };
+        controller.signal.addEventListener("abort", () => resolveQuestion(null), { once: true });
+      });
+    };
+
     try {
       const model = o.getModel();
       const provider = o.getProvider();
@@ -129,6 +147,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         maxCostUsd: o.maxCostUsd,
         pricing,
         permission,
+        askQuestion,
         signal: controller.signal,
         session: runOpts?.recordSession === false ? undefined : o.session,
         subagentManager: manager,
@@ -203,6 +222,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     } finally {
       abortRef.current = null;
       resolverRef.current = null;
+      questionResolverRef.current = null;
     }
   }, []);
 
@@ -210,6 +230,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     run,
     abort,
     resolvePermission,
+    resolveQuestion,
     cancelSubagent: (id: string) => managerRef.current?.cancel(id) ?? false,
     cancelAllSubagents: () => managerRef.current?.cancelAll(),
     listSubagents: () => managerRef.current?.listTasks() ?? [],

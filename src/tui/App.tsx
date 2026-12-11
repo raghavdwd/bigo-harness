@@ -22,6 +22,7 @@ import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
 import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionsPicker } from "./PermissionsPicker.js";
+import { QuestionPrompt } from "./QuestionPrompt.js";
 import { PermissionPrompt, Transcript } from "./Transcript.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -376,7 +377,7 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef) return; // pickers/prompts own the keyboard while open
+    if (pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef || state.pendingQuestion) return; // pickers/prompts own the keyboard while open
     if (key.ctrl && input === "o") {
       setShowFullResults((v) => !v);
       return;
@@ -452,6 +453,15 @@ export function App(props: AppProps) {
           width={width}
         />
       )}
+      {state.pendingQuestion && (
+        <QuestionPrompt
+          question={state.pendingQuestion.question}
+          options={state.pendingQuestion.options}
+          onAnswer={(a) => runner.resolveQuestion(a)}
+          onCancel={() => runner.resolveQuestion(null)}
+          width={width}
+        />
+      )}
       {permissionsPickerOpen && (
         <PermissionsPicker
           currentMode={permissionMode}
@@ -485,10 +495,12 @@ export function App(props: AppProps) {
         />
       )}
       <InputBox
-        disabled={state.running || state.pendingPermission !== null || pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef !== null}
+        disabled={state.running || state.pendingPermission !== null || state.pendingQuestion !== null || pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef !== null}
         placeholder={
-          pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef
-            ? "Close the picker (Esc) to type"
+          state.pendingQuestion
+            ? "Answer the question above…"
+            : pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen || apiKeyDef
+              ? "Close the picker (Esc) to type"
             : state.pendingPermission
               ? "Waiting for permission…"
               : state.running

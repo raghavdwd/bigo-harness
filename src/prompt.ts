@@ -137,6 +137,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- Report status precisely: distinguish attempted, completed, failed/denied, and verified. If you did not run tests, say the change is unverified rather than done.",
     "- If you do not know something or the evidence is insufficient, say so (or check with a tool) instead of guessing.",
     "- Use web_search for current or external information you are not sure about, and cite the specific URLs it returned; never invent sources or quotes.",
+    "- Use ask_question only for a decision genuinely blocked on the user's input (with concrete options when possible); determine everything else yourself with tools.",
     "",
     `Working directory: ${cwd}`,
     "",

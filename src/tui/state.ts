@@ -43,6 +43,11 @@ export interface PendingPermission {
   subagentLabel?: string;
 }
 
+export interface PendingQuestion {
+  question: string;
+  options: string[];
+}
+
 export interface UsageTotals {
   promptTokens: number;
   completionTokens: number;
@@ -57,6 +62,7 @@ export interface TuiState {
   running: boolean;
   startedAt: number | null;
   pendingPermission: PendingPermission | null;
+  pendingQuestion: PendingQuestion | null;
   usage: UsageTotals;
   nextId: number;
   /** Ghost follow-up suggestion shown in the empty input box. */
@@ -71,6 +77,7 @@ export function createInitialState(): TuiState {
     running: false,
     startedAt: null,
     pendingPermission: null,
+    pendingQuestion: null,
     usage: { promptTokens: 0, completionTokens: 0 },
     nextId: 1,
     suggestion: null,
@@ -92,6 +99,8 @@ export type TuiAction =
       subagentLabel?: string;
     }
   | { type: "permission_resolved" }
+  | { type: "question_pending"; question: string; options?: string[] }
+  | { type: "question_resolved" }
   | { type: "subagent_start"; taskId: string; subagentType: string; description: string }
   | { type: "subagent_done"; taskId: string; status: "done" | "error" | "cancelled"; result?: string }
   | { type: "subagent_progress"; taskId: string; activity: string }
@@ -228,6 +237,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         active: [...state.active, { id, kind: "user", text: action.text }],
         running: true,
         startedAt: Date.now(),
+        pendingQuestion: null,
         suggestion: null,
         suggestionDismissed: false,
       };
@@ -303,6 +313,13 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
     }
     case "permission_resolved":
       return { ...state, pendingPermission: null };
+    case "question_pending":
+      return {
+        ...state,
+        pendingQuestion: { question: action.question, options: action.options ?? [] },
+      };
+    case "question_resolved":
+      return { ...state, pendingQuestion: null };
     case "subagent_start": {
       const id = nextId();
       return {
@@ -379,6 +396,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         running: false,
         startedAt: null,
         pendingPermission: null,
+        pendingQuestion: null,
         usage,
         suggestion: null,
         suggestionDismissed: false,
@@ -395,6 +413,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         running: false,
         startedAt: null,
         pendingPermission: null,
+        pendingQuestion: null,
         suggestion: null,
         suggestionDismissed: false,
       };
@@ -407,6 +426,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         running: false,
         startedAt: null,
         pendingPermission: null,
+        pendingQuestion: null,
         usage: { promptTokens: 0, completionTokens: 0 },
         nextId: action.nextId,
         suggestion: null,
@@ -448,6 +468,9 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
       text = str("subagent_type")
         ? `${str("subagent_type")}: ${str("description") ?? ""}`.trim()
         : JSON.stringify(args);
+      break;
+    case "ask_question":
+      text = str("question") ?? JSON.stringify(args);
       break;
     default:
       text = JSON.stringify(args);

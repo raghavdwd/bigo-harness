@@ -170,6 +170,7 @@ you ──► CLI (REPL / one-shot)
 | `edit_file` | ✓ | exact-once string replace; unified-diff preview at prompt |
 | `bash` | ✓ | `bash -c`, timeout (default 60s), output truncated |
 | `web_search` | — | Exa web search (titles, URLs, highlights). With `EXA_API_KEY` uses the REST API (free Starter credits); without a key it uses Exa's keyless MCP free tier. `numResults` caps at 10 |
+| `ask_question` | — | Pauses and asks you a clarifying question with up to 4 options (or free text); your answer is returned to the model. Interactive sessions only; subagents cannot ask |
 
 ## CLI
 

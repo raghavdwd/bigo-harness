@@ -77,3 +77,11 @@ export type PermissionRequest = {
 };
 
 export type PermissionFn = (req: PermissionRequest) => Promise<boolean>;
+
+export interface AskQuestionRequest {
+  question: string;
+  options?: string[];
+}
+
+/** Asks the user a clarifying question and resolves with their answer (null = dismissed). */
+export type AskQuestionFn = (req: AskQuestionRequest) => Promise<string | null>;

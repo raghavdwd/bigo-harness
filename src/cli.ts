@@ -3,7 +3,7 @@ import { createElement } from "react";
 import readline from "node:readline";
 import { render } from "ink";
 import { runAgent } from "./agent/loop.js";
-import type { Provider } from "./agent/types.js";
+import type { AskQuestionFn, Provider } from "./agent/types.js";
 import {
   DEFAULT_MAX_STEPS,
   DEFAULT_RETRIES,
@@ -138,6 +138,35 @@ function parseArgs(argv: string[]): Args {
   }
   if (positional.length) args.task = positional.join(" ");
   return args;
+}
+
+/** Readline ask_question: numbered options to stderr, answer by number or free text. */
+function createReadlineAskQuestion(): AskQuestionFn {
+  return async ({ question, options }) => {
+    process.stderr.write(`\n❯ ${question}\n`);
+    options?.forEach((o, i) => process.stderr.write(`  ${i + 1}. ${o}\n`));
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    const answer = await new Promise<string | null>((resolve) => {
+      let settled = false;
+      const done = (v: string | null) => {
+        if (!settled) {
+          settled = true;
+          resolve(v);
+        }
+      };
+      rl.question("Answer (number or custom text): ", (a) => done(a));
+      rl.on("close", () => done(null));
+    });
+    rl.close();
+    if (answer === null) return null;
+    const trimmed = answer.trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed) && options) {
+      const idx = Number(trimmed) - 1;
+      if (idx >= 0 && idx < options.length) return options[idx];
+    }
+    return trimmed;
+  };
 }
 
 /** Read a line with masked echo (TTY raw mode). Returns "" on cancel/non-TTY. */
@@ -314,6 +343,7 @@ async function main(): Promise<void> {
       maxCostUsd: args.maxCostUsd,
       pricing,
       permission,
+      askQuestion: createReadlineAskQuestion(),
       session,
       subagentManager,
       getProvider: (id: string) => getProvider(id),
