@@ -1,5 +1,8 @@
-export const APP_NAME = "ai-harness";
-export const SESSION_DIR_NAME = ".ai-harness";
+export const APP_NAME = "BigO Harness";
+export const BIN_NAME = "bigo";
+export const SESSION_DIR_NAME = ".bigo";
+/** Pre-rename state dir, used as a fallback when it already has data. */
+export const LEGACY_SESSION_DIR_NAME = ".ai-harness";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const DEFAULT_MODEL = "meta/muse-ember-1.1:free";

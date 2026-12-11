@@ -121,7 +121,7 @@ export function listProviderStatuses(env: NodeJS.ProcessEnv = process.env): Prov
   return listProviderDefs(env).map((def) => ({ def, configured: isConfigured(def, env) }));
 }
 
-/** Explicit AI_HARNESS_PROVIDER wins, else the first keyed provider, else openrouter. */
+/** Explicit provider env (`BIGO_PROVIDER`/`AI_HARNESS_PROVIDER`) wins, else first keyed, else openrouter. */
 export function pickDefaultProviderId(env: NodeJS.ProcessEnv = process.env): string {
   const wanted = readEnv(env).providerId;
   if (wanted && getProviderDef(wanted, env)) return wanted;
@@ -146,7 +146,8 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
       `Unknown provider: ${idOrDef}. Available: ${listProviderDefs().map((d) => d.id).join(", ")}`,
     );
   }
-  return new OpenAICompatibleProvider(getApiKey(def.envKey), {
+  const apiKey = def.id === "custom" ? readEnv().customApiKey : getApiKey(def.envKey);
+  return new OpenAICompatibleProvider(apiKey, {
     fetchFn: opts.fetchFn,
     baseUrl: def.baseUrl,
     name: def.label,

@@ -1,6 +1,6 @@
-# ai-harness
+# BigO Harness
 
-A lean coding-agent CLI built from scratch in TypeScript/Node — no agent framework. It streams from OpenRouter, calls real tools (read/write/edit/search/shell) inside the current project, and asks permission before anything destructive.
+**BigO** — named for its bounds: max steps, max cost, timeouts. A coding-agent CLI built from scratch in TypeScript/Node — no agent framework. It streams from any OpenAI-compatible provider, calls real tools (read/write/edit/search/shell) inside the current project, and asks permission (with a diff preview) before anything destructive. Command: `bigo`.
 
 Built as a portfolio project for AI-engineer/backend interviews: the interesting parts (agent loop, SSE streaming, tool safety, permissions, sessions, tests) are all hand-written and explained below.
 
@@ -9,7 +9,8 @@ Built as a portfolio project for AI-engineer/backend interviews: the interesting
 ```bash
 npm install
 export OPENROUTER_API_KEY=sk-or-...        # https://openrouter.ai/keys
-export AI_HARNESS_MODEL=openai/gpt-4o-mini # optional, this is the default
+export BIGO_MODEL=openai/gpt-4o-mini # optional (provider default otherwise)
+# Legacy AI_HARNESS_* env names and ~/.ai-harness state are still accepted.
 
 npm start -- "explore this repo and tell me how the tests are laid out"
 npm start                                  # interactive TUI (Claude Code-style)
@@ -31,15 +32,15 @@ Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; 
 
 ## Providers & model picker
 
-Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `AI_HARNESS_BASE_URL` (+ optional `AI_HARNESS_API_KEY`). Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none).
+Any OpenAI-compatible backend works: **OpenRouter, OpenAI, Groq, Together, DeepSeek, Mistral, Ollama, LM Studio**, plus a custom endpoint via `BIGO_BASE_URL` (+ optional `BIGO_API_KEY`). Each provider reads its key from its own env var (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`; locals need none).
 
-- **In the TUI:** `/model` or `/providers` opens a searchable picker — ↑/↓ through providers (configured/missing-key marked), Enter, then type to search that provider's live model list (`GET /models`, non-chat models filtered, built-in fallback list offline), Enter to select. Selections persist to `~/.ai-harness/config.json` and are restored on next launch.
-- **Precedence:** `--provider`/`--model` flags > `AI_HARNESS_PROVIDER`/`AI_HARNESS_MODEL` env > saved selection > first keyed provider > OpenRouter default.
+- **In the TUI:** `/model` or `/providers` opens a searchable picker — ↑/↓ through providers (configured/missing-key marked), Enter, then type to search that provider's live model list (`GET /models`, non-chat models filtered, built-in fallback list offline), Enter to select. Selections persist to `~/.bigo/config.json` and are restored on next launch.
+- **Precedence:** `--provider`/`--model` flags > `BIGO_PROVIDER`/`BIGO_MODEL` env > saved selection > first keyed provider > OpenRouter default.
 - **One-shot/REPL:** `--provider <id> --model <id>`, or `/providers` + `/provider <id>` in the readline REPL.
 
 ```bash
-ai-harness --provider groq --model llama-3.3-70b-versatile "fix the tests"
-AI_HARNESS_PROVIDER=ollama ai-harness        # local models, no key
+bigo --provider groq --model llama-3.3-70b-versatile "fix the tests"
+BIGO_PROVIDER=ollama bigo        # local models, no key
 ```
 
 ## How it works
@@ -61,7 +62,7 @@ you ──► CLI (REPL / one-shot)
 1. **Stream** the model (`src/agent/provider.ts`). SSE deltas arrive as text fragments and tool-call fragments; `StreamAssembler` stitches tool-call arguments back together across chunks.
 2. **Execute** any tool calls (`src/agent/loop.ts`). Invalid JSON, unknown tools, permission denials, and tool errors are all returned to the model as observations — the loop never crashes on a bad call, so the model can recover.
 3. **Feed back** tool results and repeat, up to `--max-steps` (default 25). Plain-text answer = done.
-4. **Persist** every message/tool event to a JSONL session (`~/.ai-harness/sessions/<id>.jsonl`), so `--resume` can replay context and you can inspect a session with `tail`/`jq`.
+4. **Persist** every message/tool event to a JSONL session (`~/.bigo/sessions/<id>.jsonl`), so `--resume` can replay context and you can inspect a session with `tail`/`jq`.
 
 ### Safety model
 
@@ -91,9 +92,9 @@ you ──► CLI (REPL / one-shot)
 ## CLI
 
 ```
-ai-harness                      interactive REPL
-ai-harness "<task>"             one-shot task
-ai-harness --print "<task>"     stdout = model's text only (tools → stderr)
+bigo                      interactive REPL
+bigo "<task>"             one-shot task
+bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --model <id>                  model id for the selected provider
   --provider <id>               openrouter|openai|groq|together|deepseek|mistral|ollama|lmstudio|custom
   --yes                         auto-allow write/bash tools
@@ -114,7 +115,7 @@ System prompt includes the cwd, a shallow file tree, and `AGENTS.md`/`README.md`
 src/cli.ts              entrypoint: args, REPL, slash commands
 src/config/env.ts       all env reads (typed readEnv/secret keys/home resolution)
 src/config/constants.ts shared tunables: defaults, limits, colors
-src/config/userConfig.ts persisted provider/model selection (~/.ai-harness/config.json)
+src/config/userConfig.ts persisted provider/model selection (~/.bigo/config.json)
 src/providers/registry.ts provider catalog, defaults, factory (OpenAI-compatible)
 src/agent/loop.ts       the agent loop
 src/agent/provider.ts   OpenRouter SSE client + StreamAssembler

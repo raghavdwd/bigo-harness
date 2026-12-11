@@ -1,18 +1,34 @@
+import fs from "node:fs";
 import path from "node:path";
-import { SESSION_DIR_NAME } from "./constants.js";
+import { LEGACY_SESSION_DIR_NAME, SESSION_DIR_NAME } from "./constants.js";
 
-/** Environment variable names read by the app. */
+/** Environment variable names read by the app. `AI_HARNESS_*` are legacy aliases. */
 export const ENV_KEYS = {
   openRouterApiKey: "OPENROUTER_API_KEY",
-  defaultModel: "AI_HARNESS_MODEL",
-  fallbackModel: "AI_HARNESS_FALLBACK_MODEL",
-  providerId: "AI_HARNESS_PROVIDER",
-  baseUrl: "AI_HARNESS_BASE_URL",
-  customApiKey: "AI_HARNESS_API_KEY",
-  harnessHome: "AI_HARNESS_HOME",
+  defaultModel: "BIGO_MODEL",
+  fallbackModel: "BIGO_FALLBACK_MODEL",
+  providerId: "BIGO_PROVIDER",
+  baseUrl: "BIGO_BASE_URL",
+  customApiKey: "BIGO_API_KEY",
+  harnessHome: "BIGO_HOME",
   home: "HOME",
   noColor: "NO_COLOR",
+  legacy: {
+    defaultModel: "AI_HARNESS_MODEL",
+    fallbackModel: "AI_HARNESS_FALLBACK_MODEL",
+    providerId: "AI_HARNESS_PROVIDER",
+    baseUrl: "AI_HARNESS_BASE_URL",
+    customApiKey: "AI_HARNESS_API_KEY",
+    harnessHome: "AI_HARNESS_HOME",
+  },
 } as const;
+
+function pick(env: NodeJS.ProcessEnv, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    if (env[k]) return env[k];
+  }
+  return undefined;
+}
 
 /** Read one env value by name (provider keys are dynamic), empty treated as unset. */
 export function getEnvValue(key: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -25,7 +41,13 @@ export function getApiKey(envKey: string | undefined, env: NodeJS.ProcessEnv = p
 }
 
 /** Keys stripped from shell-tool environments so secrets never leak into commands. */
-export const SECRET_ENV_KEYS = ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] as const;
+export const SECRET_ENV_KEYS = [
+  "OPENROUTER_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "BIGO_API_KEY",
+  "AI_HARNESS_API_KEY",
+] as const;
 
 export interface AppEnv {
   openRouterApiKey?: string;
@@ -33,6 +55,7 @@ export interface AppEnv {
   fallbackModel?: string;
   providerId?: string;
   baseUrl?: string;
+  customApiKey?: string;
   harnessHome?: string;
   home?: string;
   noColor: boolean;
@@ -40,20 +63,26 @@ export interface AppEnv {
 
 /** Read config from an env map (defaults to `process.env`, evaluated at call time). */
 export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
+  const legacy = ENV_KEYS.legacy;
   return {
     openRouterApiKey: env[ENV_KEYS.openRouterApiKey] || undefined,
-    defaultModel: env[ENV_KEYS.defaultModel] || undefined,
-    fallbackModel: env[ENV_KEYS.fallbackModel] || undefined,
-    providerId: env[ENV_KEYS.providerId] || undefined,
-    baseUrl: env[ENV_KEYS.baseUrl] || undefined,
-    harnessHome: env[ENV_KEYS.harnessHome] || undefined,
+    defaultModel: pick(env, ENV_KEYS.defaultModel, legacy.defaultModel),
+    fallbackModel: pick(env, ENV_KEYS.fallbackModel, legacy.fallbackModel),
+    providerId: pick(env, ENV_KEYS.providerId, legacy.providerId),
+    baseUrl: pick(env, ENV_KEYS.baseUrl, legacy.baseUrl),
+    customApiKey: pick(env, ENV_KEYS.customApiKey, legacy.customApiKey),
+    harnessHome: pick(env, ENV_KEYS.harnessHome, legacy.harnessHome),
     home: env[ENV_KEYS.home] || undefined,
     noColor: env[ENV_KEYS.noColor] !== undefined,
   };
 }
 
-/** Base dir for harness state: `$AI_HARNESS_HOME` or `~/.ai-harness`. */
+/** State dir: `$BIGO_HOME`/`$AI_HARNESS_HOME`, else `~/.bigo` (falling back to a populated legacy `~/.ai-harness`). */
 export function resolveHarnessHome(env: NodeJS.ProcessEnv = process.env): string {
   const cfg = readEnv(env);
-  return cfg.harnessHome ?? path.join(cfg.home ?? ".", SESSION_DIR_NAME);
+  if (cfg.harnessHome) return cfg.harnessHome;
+  const home = cfg.home ?? ".";
+  const fresh = path.join(home, SESSION_DIR_NAME);
+  const legacy = path.join(home, LEGACY_SESSION_DIR_NAME);
+  return fs.existsSync(legacy) && !fs.existsSync(fresh) ? legacy : fresh;
 }

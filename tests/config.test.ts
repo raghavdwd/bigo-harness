@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -13,9 +15,10 @@ describe("readEnv", () => {
   it("maps env vars to typed config", () => {
     const cfg = readEnv({
       OPENROUTER_API_KEY: "sk-test",
-      AI_HARNESS_MODEL: "some/model",
-      AI_HARNESS_FALLBACK_MODEL: "fallback/model",
-      AI_HARNESS_HOME: "/tmp/harness-home",
+      BIGO_MODEL: "some/model",
+      BIGO_FALLBACK_MODEL: "fallback/model",
+      BIGO_API_KEY: "custom-key",
+      BIGO_HOME: "/tmp/harness-home",
       HOME: "/home/u",
       NO_COLOR: "1",
     });
@@ -23,6 +26,7 @@ describe("readEnv", () => {
       openRouterApiKey: "sk-test",
       defaultModel: "some/model",
       fallbackModel: "fallback/model",
+      customApiKey: "custom-key",
       harnessHome: "/tmp/harness-home",
       home: "/home/u",
       noColor: true,
@@ -40,13 +44,34 @@ describe("readEnv", () => {
     });
     expect(ENV_KEYS.openRouterApiKey).toBe("OPENROUTER_API_KEY");
   });
+
+  it("accepts legacy AI_HARNESS_* names, with BIGO_* taking precedence", () => {
+    expect(readEnv({ AI_HARNESS_MODEL: "legacy/model" }).defaultModel).toBe("legacy/model");
+    expect(
+      readEnv({ BIGO_MODEL: "new/model", AI_HARNESS_MODEL: "legacy/model" }).defaultModel,
+    ).toBe("new/model");
+    expect(readEnv({ AI_HARNESS_PROVIDER: "groq" }).providerId).toBe("groq");
+  });
 });
 
 describe("resolveHarnessHome", () => {
-  it("prefers AI_HARNESS_HOME, then ~/.ai-harness, then ./.ai-harness", () => {
-    expect(resolveHarnessHome({ AI_HARNESS_HOME: "/x", HOME: "/h" })).toBe("/x");
-    expect(resolveHarnessHome({ HOME: "/h" })).toBe(path.join("/h", ".ai-harness"));
-    expect(resolveHarnessHome({})).toBe(path.join(".", ".ai-harness"));
+  it("prefers BIGO_HOME (or legacy AI_HARNESS_HOME), then ~/.bigo, then ./.bigo", () => {
+    expect(resolveHarnessHome({ BIGO_HOME: "/x", HOME: "/h" })).toBe("/x");
+    expect(resolveHarnessHome({ AI_HARNESS_HOME: "/y", HOME: "/h" })).toBe("/y");
+    expect(resolveHarnessHome({ HOME: "/h" })).toBe(path.join("/h", ".bigo"));
+    expect(resolveHarnessHome({})).toBe(path.join(".", ".bigo"));
+  });
+
+  it("falls back to a populated legacy ~/.ai-harness until ~/.bigo exists", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-home-"));
+    try {
+      fs.mkdirSync(path.join(home, ".ai-harness"));
+      expect(resolveHarnessHome({ HOME: home })).toBe(path.join(home, ".ai-harness"));
+      fs.mkdirSync(path.join(home, ".bigo"));
+      expect(resolveHarnessHome({ HOME: home })).toBe(path.join(home, ".bigo"));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 
@@ -57,6 +82,7 @@ describe("central constants", () => {
     expect(MAX_TOOL_OUTPUT_CHARS).toBe(20_000);
     expect(ACCENT_COLOR).toBe("#d97757");
     expect(SECRET_ENV_KEYS).toContain("OPENROUTER_API_KEY");
+    expect(SECRET_ENV_KEYS).toContain("BIGO_API_KEY");
   });
 });
 

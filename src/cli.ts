@@ -26,20 +26,20 @@ import { SessionStore } from "./session.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
 
-const HELP = `ai-harness — a lean coding-agent CLI
+const HELP = `BigO Harness (bigo) — a bounded coding-agent CLI
 
 Usage:
-  ai-harness                      interactive REPL
-  ai-harness "<task>"             run one task, then exit
-  ai-harness --print "<task>"     one task; stdout is only the model's text
+  bigo                            interactive TUI/REPL
+  bigo "<task>"                   run one task, then exit
+  bigo --print "<task>"           one task; stdout is only the model's text
 
 Options:
-  --model <id>        model id for the selected provider (default: $AI_HARNESS_MODEL or provider default)
+  --model <id>        model id for the selected provider (default: $BIGO_MODEL or provider default)
   --provider <id>     provider id: openrouter, openai, groq, together, deepseek, mistral, ollama, lmstudio, custom
   --yes               auto-allow write/bash tools (use carefully)
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
-  --fallback-model <id>  model to fall back to if the primary fails ($AI_HARNESS_FALLBACK_MODEL)
+  --fallback-model <id>  model to fall back to if the primary fails ($BIGO_FALLBACK_MODEL)
   --timeout <sec>     per-request timeout (default 120)
   --retries <n>       retries on retryable provider errors (default 2)
   --session <id>      use/create this session id
@@ -48,8 +48,8 @@ Options:
   --no-tui            use the plain readline REPL instead of the TUI
   -h, --help          show this help
 
-Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, AI_HARNESS_PROVIDER, AI_HARNESS_MODEL,
-     AI_HARNESS_FALLBACK_MODEL, AI_HARNESS_BASE_URL (custom provider), AI_HARNESS_HOME
+Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
+     BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
 REPL commands: /help /model [id] /providers /provider <id> /tools /session /clear /exit`;
 
@@ -217,7 +217,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.log(`ai-harness · ${currentProviderId} · ${model} · session ${session.id}\nType /help for commands, /exit to quit.`);
+  console.log(`BigO · ${currentProviderId} · ${model} · session ${session.id}\nType /help for commands, /exit to quit.`);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const ask = (prompt: string): Promise<string> =>
     new Promise((resolve) => rl.question(prompt, resolve));
@@ -289,6 +289,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(`\nai-harness failed: ${(err as Error).message}`);
+  console.error(`\nBigO failed: ${(err as Error).message}`);
   process.exit(1);
 });

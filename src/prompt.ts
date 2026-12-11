@@ -16,7 +16,7 @@ function readSnippet(cwd: string, name: string, max = CONTEXT_SNIPPET_CHARS): st
 export function buildSystemPrompt(cwd: string): string {
   const tree = walkFiles(cwd, CONTEXT_TREE_DEPTH).slice(0, CONTEXT_TREE_LIMIT);
   const parts = [
-    "You are ai-harness, a coding agent running in a terminal. You help by reading and changing code in the working directory using tools.",
+    "You are BigO Harness, a coding agent running in a terminal. You help by reading and changing code in the working directory using tools.",
     "",
     "Rules:",
     "- Use tools to inspect the project before editing; do not guess file contents.",

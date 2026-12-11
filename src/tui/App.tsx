@@ -230,8 +230,8 @@ export function App(props: AppProps) {
 
 function createInitialStateWithWelcome(props: AppProps) {
   const welcome = props.resumed
-    ? `ai-harness · resumed session ${props.session.id} · ${props.initialProviderId} · ${props.initialModel}`
-    : `ai-harness · ${props.initialProviderId} · ${props.initialModel} · session ${props.session.id}`;
+    ? `BigO · resumed session ${props.session.id} · ${props.initialProviderId} · ${props.initialModel}`
+    : `BigO · ${props.initialProviderId} · ${props.initialModel} · session ${props.session.id}`;
   return {
     ...createInitialState(),
     entries: [{ id: 1, kind: "system" as const, text: `${welcome}\n${HELP}` }],
