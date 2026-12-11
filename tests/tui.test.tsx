@@ -26,6 +26,7 @@ import {
   formatTokens,
   historyNext,
   historyPrevious,
+  seedHistoryFromMessages,
   tuiReducer,
   type Entry,
   type TuiState,
@@ -177,6 +178,20 @@ describe("slash menu + history helpers", () => {
     expect(formatTokens(11_934_000)).toBe("12M");
     expect(formatCost(undefined)).toBe("$-");
     expect(formatCost(0.0012)).toBe("$0.001200");
+  });
+
+  it("seeds history from a session's own user turns only", () => {
+    expect(
+      seedHistoryFromMessages([
+        { role: "user", content: "first ask" },
+        { role: "assistant", content: "answer" },
+        { role: "user", content: "<task_notification>bg done</task_notification>" },
+        { role: "user", content: "<bash_notification>bash-1 done</bash_notification>" },
+        { role: "user", content: "second ask" },
+        { role: "user", content: "second ask" },
+        { role: "system", content: "ignored" },
+      ]),
+    ).toEqual(["first ask", "second ask"]);
   });
 
   it("computes cache percent only when reported, clamped to 100", () => {

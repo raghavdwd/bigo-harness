@@ -111,6 +111,15 @@ export function listSessions(env: NodeJS.ProcessEnv = process.env): SessionInfo[
   return infos.sort((a, b) => b.modifiedAt - a.modifiedAt);
 }
 
+/** All sessions recorded for exactly this project directory, most recently active first. */
+export function listSessionsForProject(
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): SessionInfo[] {
+  const target = path.resolve(cwd);
+  return listSessions(env).filter((s) => s.cwd && path.resolve(s.cwd) === target);
+}
+
 /** Most recently active session recorded for exactly this project directory. */
 export function findLatestSessionForProject(
   cwd: string,

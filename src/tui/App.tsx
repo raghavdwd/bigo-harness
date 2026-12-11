@@ -1,12 +1,12 @@
 import path from "node:path";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Box, renderToString, Text, useApp, useBoxMetrics, useInput, useWindowSize, type DOMElement } from "ink";
 import type { ModelInfo, Provider } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
 import { saveSelection } from "../config/userConfig.js";
 import { saveCredential } from "../config/credentials.js";
 import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
-import { listSessions, SessionStore, type SessionInfo } from "../session.js";
+import { listSessionsForProject, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { CheckpointStore } from "../checkpoint.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "../rewind.js";
@@ -51,6 +51,7 @@ import {
   createInitialState,
   entriesFromMessages,
   formatUsageReport,
+  seedHistoryFromMessages,
   SLASH_COMMANDS,
   tuiReducer,
   type Entry,
@@ -134,6 +135,10 @@ export function App(props: AppProps) {
   permissionModeRef.current = permissionMode;
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
+  const sessionSeedHistory = useMemo(
+    () => seedHistoryFromMessages(activeSession.loadContextMessages()),
+    [activeSession],
+  );
   const [showFullResults, setShowFullResults] = useState(false);
   const [mouseEnabled, setMouseEnabled] = useState(true);
   const [bgTasks, setBgTasks] = useState<BackgroundTaskInfo[]>(() =>
@@ -560,7 +565,7 @@ export function App(props: AppProps) {
           });
           return;
         case "/sessions":
-          setSessionList(listSessions());
+          setSessionList(listSessionsForProject(props.cwd));
           setSessionPickerOpen(true);
           return;
         case "/tasks": {
@@ -1001,6 +1006,8 @@ export function App(props: AppProps) {
           onExit={() => exit()}
           onCyclePermissionMode={cyclePermissionMode}
           extraSlashCommands={skillCommands}
+          historyScopeKey={activeSession.id}
+          seedHistory={sessionSeedHistory}
           suggestionText={state.suggestion}
           onAcceptSuggestion={() => dispatch({ type: "suggestion_clear" })}
           onDismissSuggestion={() => dispatch({ type: "suggestion_dismiss" })}

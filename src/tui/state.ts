@@ -563,6 +563,18 @@ export interface HistoryCursor {
   draft: string;
 }
 
+/** Seed up-arrow history from a session's own user turns (oldest first, deduped). */
+export function seedHistoryFromMessages(messages: Message[]): string[] {
+  let history: string[] = [];
+  for (const m of messages) {
+    if (m.role !== "user" || typeof m.content !== "string") continue;
+    const text = m.content.trim();
+    if (!text || text.startsWith("<task_notification>") || text.startsWith("<bash_notification>")) continue;
+    history = addToHistory(history, text);
+  }
+  return history;
+}
+
 export function addToHistory(history: string[], text: string): string[] {
   const trimmed = text.trim();
   const saved = text.includes("\n") ? text : trimmed;

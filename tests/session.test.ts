@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SessionStore } from "../src/session.js";
+import { listSessionsForProject, SessionStore } from "../src/session.js";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider, ProviderMessage } from "../src/agent/types.js";
 import { MODEL_TOOL_RESULT_CHARS } from "../src/config/constants.js";
@@ -68,6 +68,26 @@ describe("session store", () => {
     resumed.append({ type: "clear" });
     expect(resumed.loadContextMessages()).toEqual([]);
     expect(resumed.loadUsage().costUsd).toBe(0.004);
+  });
+
+  it("lists only sessions recorded for the given directory", () => {
+    const writeSession = (id: string, cwd?: string) => {
+      const store = new SessionStore(id);
+      fs.mkdirSync(path.dirname(store.file), { recursive: true });
+      const lines = [
+        ...(cwd ? [JSON.stringify({ type: "meta", cwd })] : []),
+        JSON.stringify({ type: "message", message: { role: "user", content: `hi from ${id}` } }),
+      ];
+      fs.writeFileSync(store.file, `${lines.join("\n")}\n`);
+    };
+    writeSession("proj-a-1", "/work/alpha");
+    writeSession("proj-a-2", "/work/alpha");
+    writeSession("proj-b-1", "/work/beta");
+    writeSession("legacy-no-meta");
+
+    expect(listSessionsForProject("/work/alpha").map((s) => s.id).sort()).toEqual(["proj-a-1", "proj-a-2"]);
+    expect(listSessionsForProject("/work/beta").map((s) => s.id)).toEqual(["proj-b-1"]);
+    expect(listSessionsForProject("/work/gamma")).toEqual([]);
   });
 });
 

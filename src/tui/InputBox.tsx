@@ -35,6 +35,8 @@ export function InputBox({
   onDismissSuggestion,
   extraSlashCommands,
   showStartupHints,
+  historyScopeKey,
+  seedHistory,
 }: {
   disabled: boolean;
   placeholder: string;
@@ -48,6 +50,10 @@ export function InputBox({
   /** Dynamic slash commands (e.g. user-invocable skills) merged into the menu. */
   extraSlashCommands?: SlashCommand[];
   showStartupHints?: boolean;
+  /** When set, up-arrow history resets and reseeds whenever this key changes (session scoping). */
+  historyScopeKey?: string;
+  /** History to seed on scope change (e.g. the session's own past commands). */
+  seedHistory?: string[];
 }) {
   const theme = useTheme();
   const col = theme.colors;
@@ -58,6 +64,13 @@ export function InputBox({
   const verticalColumn = useRef<number | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [histCursor, setHistCursor] = useState<HistoryCursor>({ index: null, draft: "" });
+  useEffect(() => {
+    if (historyScopeKey === undefined) return;
+    setHistory(seedHistory ?? []);
+    setHistCursor({ index: null, draft: draftRef.current.value });
+    // Reseed only when the scope (session) changes, not on every new seed array.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyScopeKey]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [menuDismissedFor, setMenuDismissedFor] = useState<string | null>(null);
   const [images, setImages] = useState<DraftImage[]>([]);

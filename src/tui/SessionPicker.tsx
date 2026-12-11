@@ -110,7 +110,7 @@ export function SessionPicker({ sessions, currentSessionId, onSelect, onClose, w
         <Text color={col.accent}>▌</Text>
       </Text>
       <Box flexDirection="column">
-        {sessions.length === 0 && <Text color={col.muted}>No saved sessions yet</Text>}
+        {sessions.length === 0 && <Text color={col.muted}>No saved sessions for this directory yet</Text>}
         {sessions.length > 0 && filtered.length === 0 && (
           <Text color={col.muted}>No sessions match “{query}”</Text>
         )}

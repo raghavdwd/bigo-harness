@@ -34,7 +34,7 @@ import {
   listProviderStatuses,
   pickDefaultProviderId,
 } from "./providers/registry.js";
-import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
+import { findLatestSessionForProject, listSessionsForProject, SessionStore } from "./session.js";
 import { CheckpointStore } from "./checkpoint.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "./rewind.js";
 import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
@@ -63,7 +63,7 @@ import {
 import { formatStatsTable } from "./learning/routing.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
-import { cachedPercent, entriesFromMessages, formatUsageReport } from "./tui/state.js";
+import { cachedPercent, entriesFromMessages, formatUsageReport, seedHistoryFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -721,6 +721,10 @@ async function main(): Promise<void> {
     console.log(`⚠ No API key for ${initialDef.id} — set ${initialDef.envKey}, or use /setkey [providerId]`);
   }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  // readline keeps history newest-first internally; the types don't expose it.
+  const setReadlineHistory = (entries: string[]) => {
+    (rl as unknown as { history: string[] }).history = entries;
+  };
   const ask = (prompt: string): Promise<string> =>
     new Promise((resolve) => rl.question(prompt, resolve));
 
@@ -1007,8 +1011,8 @@ async function main(): Promise<void> {
         continue;
       }
       if (line === "/sessions") {
-        const all = listSessions();
-        if (!all.length) console.log("(no saved sessions yet)");
+        const all = listSessionsForProject(cwd);
+        if (!all.length) console.log("(no saved sessions for this directory yet)");
         for (const s of all.slice(0, 10)) {
           console.log(
             `  ${s.id === session.id ? "✓" : " "} ${new Date(s.modifiedAt).toLocaleString()} · ${s.projectLabel} · ${s.messageCount} msg · ${s.id}\n      ${s.preview}`,
@@ -1031,6 +1035,7 @@ async function main(): Promise<void> {
             session.ensureMeta(cwd);
             session.touch(cwd);
             resetTodosFromSession();
+            setReadlineHistory(seedHistoryFromMessages(session.loadContextMessages()).reverse());
             console.log(`resumed session ${sid} (${session.loadMessages().length} messages)`);
           }
         }
@@ -1041,6 +1046,7 @@ async function main(): Promise<void> {
         memorySnapshot = memoryIndexForPrompt(cwd);
         sessionTodos = createTodoStore();
         sessionReadFiles.clear();
+        setReadlineHistory([]);
         console.log(`new session ${session.id} started (previous session kept — resume with /session <id> or /sessions)`);
         continue;
       }
