@@ -36,7 +36,7 @@ import {
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessions, SessionStore } from "./session.js";
 import { CheckpointStore } from "./checkpoint.js";
-import { formatCheckpointList, rewindTo } from "./rewind.js";
+import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "./rewind.js";
 import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
 import { SubagentManager } from "./subagents/manager.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
@@ -1016,7 +1016,13 @@ async function main(): Promise<void> {
             console.log(`no checkpoint #${seq} (try /rewind to list)`);
             return;
           }
-          const outcome = rewindTo(store, session, cwd, meta);
+          let outcome;
+          try {
+            outcome = rewindTo(store, session, cwd, meta);
+          } catch (err) {
+            console.log(err instanceof CrossEpochRewindError ? err.message : `rewind failed: ${(err as Error).message}`);
+            return;
+          }
           if (!outcome) return;
           sessionReadFiles.clear();
           console.log(

@@ -38,8 +38,7 @@ export interface SessionInfo {
 
 function parseSessionFile(file: string): { cwd?: string; messageCount: number; preview: string } {
   let cwd: string | undefined;
-  let messageCount = 0;
-  let preview = "";
+  const previews: string[] = [];
   try {
     for (const line of fs.readFileSync(file, "utf8").split("\n")) {
       if (!line.trim()) continue;
@@ -48,18 +47,18 @@ function parseSessionFile(file: string): { cwd?: string; messageCount: number; p
         if (!cwd && (ev.type === "meta" || ev.type === "resume") && typeof ev.cwd === "string") {
           cwd = ev.cwd;
         } else if (ev.type === "message") {
-          messageCount++;
           const m = ev.message as Message;
+          let p = "";
           if ((m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim()) {
-            preview = m.content.replace(/\s+/g, " ").trim().slice(0, 140);
+            p = m.content.replace(/\s+/g, " ").trim().slice(0, 140);
           } else if (m.role === "user" && Array.isArray(m.images) && m.images.length) {
-            preview = "(image attachment)";
+            p = "(image attachment)";
           }
+          previews.push(p);
         } else if (ev.type === "clear") {
-          messageCount = 0;
-          preview = "";
+          previews.length = 0;
         } else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
-          messageCount = Math.max(0, Math.min(messageCount, ev.toMessageCount));
+          previews.length = Math.min(previews.length, Math.max(0, ev.toMessageCount));
         }
       } catch {
         // skip corrupt lines
@@ -67,6 +66,15 @@ function parseSessionFile(file: string): { cwd?: string; messageCount: number; p
     }
   } catch {
     // unreadable session file: treated as empty
+  }
+  const messageCount = previews.length;
+  // Last non-empty preview, so a truncation doesn't surface a stale one.
+  let preview = "";
+  for (let i = previews.length - 1; i >= 0; i--) {
+    if (previews[i]) {
+      preview = previews[i];
+      break;
+    }
   }
   return { cwd, messageCount, preview };
 }
@@ -246,30 +254,26 @@ export class SessionStore {
     return this.readMessages(true);
   }
 
-  /** Truncate context to `toMessageCount` messages (append-only rewind event). */
-  truncateContext(toMessageCount: number): void {
-    this.append({ type: "rewind", toMessageCount: Math.max(0, Math.floor(toMessageCount)) });
-  }
-
-  /** Drop the rewind event just appended (companion to truncateContext callers). */
-  undoTruncate(): void {
+  /** Number of `clear` events in this session (checkpoint clear-epoch). */
+  clearEpoch(): number {
+    let epoch = 0;
     try {
-      const lines = fs.readFileSync(this.file, "utf8").split("\n").filter(Boolean);
-      for (let i = lines.length - 1; i >= 0; i--) {
+      for (const line of fs.readFileSync(this.file, "utf8").split("\n")) {
         try {
-          const ev = JSON.parse(lines[i]);
-          if (ev.type === "rewind") {
-            lines.splice(i, 1);
-            fs.writeFileSync(this.file, lines.join("\n") + "\n");
-            return;
-          }
+          if (JSON.parse(line).type === "clear") epoch++;
         } catch {
-          // keep scanning
+          // skip corrupt lines
         }
       }
     } catch {
-      // best-effort
+      return 0;
     }
+    return epoch;
+  }
+
+  /** Truncate context to `toMessageCount` messages (append-only rewind event). */
+  truncateContext(toMessageCount: number): void {
+    this.append({ type: "rewind", toMessageCount: Math.max(0, Math.floor(toMessageCount)) });
   }
 
   appendUsage(usage: Usage): void {

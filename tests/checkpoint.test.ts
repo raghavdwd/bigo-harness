@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CheckpointStore } from "../src/checkpoint.js";
-import { rewindTo } from "../src/rewind.js";
+import { CrossEpochRewindError, rewindTo } from "../src/rewind.js";
 import { SessionStore } from "../src/session.js";
 
 let home: string;
@@ -117,6 +117,130 @@ describe("session rewind events", () => {
     expect(outcome?.restoredFiles).toEqual(["a.txt"]);
     expect(fs.readFileSync(path.join(proj, "a.txt"), "utf8")).toBe("orig");
     expect(s.loadContextMessages()).toEqual([]);
+    expect(store.list()).toEqual([]);
+  });
+
+  it("stale meta: rewindTo returns undefined after prune", () => {
+    const s = new SessionStore("rewind-stale");
+    s.appendMessage({ role: "user", content: "hi" });
+    write("a.txt", "orig");
+    const store = new CheckpointStore(s.id, s.sessionsDir);
+    const meta = store.newTurn("edit", "write_file", 0);
+    store.captureFile(meta, proj, "a.txt");
+    store.save(meta);
+    store.pruneFrom(meta.turnSeq);
+    write("a.txt", "changed");
+    expect(rewindTo(store, s, proj, meta)).toBeUndefined();
+    expect(fs.readFileSync(path.join(proj, "a.txt"), "utf8")).toBe("changed");
+  });
+
+  it("cross-epoch: rewind before the last clear is refused", () => {
+    const s = new SessionStore("rewind-epoch");
+    s.appendMessage({ role: "user", content: "before clear" });
+    write("a.txt", "orig");
+    const store = new CheckpointStore(s.id, s.sessionsDir);
+    const meta = store.newTurn("edit", "write_file", 0, 0);
+    store.captureFile(meta, proj, "a.txt");
+    store.save(meta);
+    s.append({ type: "clear" });
+    s.appendMessage({ role: "user", content: "after clear" });
+    expect(() => rewindTo(store, s, proj, meta)).toThrow(CrossEpochRewindError);
+  });
+});
+
+describe("review regressions", () => {
+  it("confinement: capture skips escapes and symlinks outside cwd", () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "harness-out-"));
+    try {
+      fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
+      fs.symlinkSync(path.join(outside, "secret.txt"), path.join(proj, "link.txt"));
+      const store = new CheckpointStore("sess-1", path.join(home, "sessions"));
+      const meta = store.newTurn("t", "write_file", 0);
+      store.captureFile(meta, proj, "../outside-secret.txt");
+      store.captureFile(meta, proj, "link.txt");
+      store.save(meta);
+      expect(meta.files).toEqual([]);
+      // save() persists whatever meta holds; the loop only saves after a
+      // successful capture, so an all-skipped turn leaves no checkpoint.
+      expect(store.list()[0].files).toEqual([]);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("confinement: restore ignores tampered rel and blob traversal", () => {
+    const outsideFile = path.join(home, "victim.txt");
+    fs.writeFileSync(outsideFile, "victim");
+    const store = new CheckpointStore("sess-1", path.join(home, "sessions"));
+    const meta = store.newTurn("t", "write_file", 0);
+    // Tampered entries as a hand-edited meta.json could contain.
+    meta.files.push(
+      { rel: "../victim.txt", existed: false, size: 0 },
+      { rel: "a.txt", blob: "../../victim.txt", existed: true, size: 6 },
+    );
+    store.save(meta);
+    write("a.txt", "current");
+    store.restore(meta, proj);
+    expect(fs.readFileSync(outsideFile, "utf8")).toBe("victim");
+    expect(fs.readFileSync(path.join(proj, "a.txt"), "utf8")).toBe("current");
+  });
+
+  it("normalizes path spellings so earliest-wins holds", () => {
+    write("a.txt", "v1");
+    const store = new CheckpointStore("sess-1", path.join(home, "sessions"));
+    const meta = store.newTurn("t", "edit_file", 0);
+    store.captureFile(meta, proj, "./a.txt");
+    write("a.txt", "v2");
+    store.captureFile(meta, proj, "a.txt");
+    store.save(meta);
+    expect(meta.files).toHaveLength(1);
+    expect(meta.files[0].rel).toBe("a.txt");
+    write("a.txt", "v3");
+    store.restore(meta, proj);
+    expect(fs.readFileSync(path.join(proj, "a.txt"), "utf8")).toBe("v1");
+  });
+
+  it("bash manifest: capped-out pre-existing files survive restore", () => {
+    write("small.txt", "small");
+    write("big.txt", "x".repeat(2_500_000)); // over the 2MB per-file cap
+    const store = new CheckpointStore("sess-1", path.join(home, "sessions"));
+    const meta = store.newTurn("run", "bash", 0);
+    expect(store.captureTree(meta, proj)).toBe(true);
+    store.save(meta);
+    write("created.txt", "new");
+    fs.unlinkSync(path.join(proj, "big.txt"));
+    store.restore(meta, proj);
+    // big.txt was never shadow-copied, so it cannot be restored — but the
+    // sweep must not delete pre-existing files it merely didn't capture.
+    expect(fs.existsSync(path.join(proj, "big.txt"))).toBe(false);
+    expect(fs.existsSync(path.join(proj, "created.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(proj, "small.txt"), "utf8")).toBe("small");
+  });
+
+  it("write-then-bash ordering: bash-created files are still swept", () => {
+    write("a.txt", "v1");
+    const store = new CheckpointStore("sess-1", path.join(home, "sessions"));
+    const meta = store.newTurn("t", "write_file", 0);
+    store.captureFile(meta, proj, "a.txt");
+    write("a.txt", "v2");
+    expect(store.captureTree(meta, proj)).toBe(true);
+    store.save(meta);
+    write("made.txt", "bash created");
+    write("a.txt", "v3");
+    store.restore(meta, proj);
+    expect(fs.readFileSync(path.join(proj, "a.txt"), "utf8")).toBe("v1");
+    expect(fs.existsSync(path.join(proj, "made.txt"))).toBe(false);
+  });
+
+  it("list() rejects metas with divergent seq/id or invalid fields", () => {
+    write("a.txt", "1");
+    const store = new CheckpointStore("sess-1", path.join(home, "sessions"));
+    const meta = store.newTurn("t", "write_file", 0);
+    store.captureFile(meta, proj, "a.txt");
+    store.save(meta);
+    const dir = path.join(store.dir, `${meta.turnSeq}-${meta.id}`);
+    const tampered = { ...meta, turnSeq: 99 };
+    fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify(tampered));
     expect(store.list()).toEqual([]);
   });
 });

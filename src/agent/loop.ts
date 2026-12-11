@@ -164,14 +164,21 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   ];
 
   let usage: Usage = { promptTokens: 0, completionTokens: 0 };
-  const result = (text: string, steps: number, interrupted = false): RunAgentResult => ({
-    text,
-    steps,
-    usage,
-    costUsd: usage.costUsd,
-    ...(interrupted ? { interrupted: true } : {}),
-    messages: [...messages],
-  });
+  // Set when the turn settles: capture stops so late background subagents
+  // can't resurrect a pruned/finished parent checkpoint. Declared here so
+  // `result` (every exit path) can flip it.
+  let captureLive = true;
+  const result = (text: string, steps: number, interrupted = false): RunAgentResult => {
+    captureLive = false;
+    return {
+      text,
+      steps,
+      usage,
+      costUsd: usage.costUsd,
+      ...(interrupted ? { interrupted: true } : {}),
+      messages: [...messages],
+    };
+  };
   let lastText = "";
   const callTracker: CallTracker = { lastKey: null, count: 0 };
   let previousImageWarning = "";
@@ -185,17 +192,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     opts.checkpoints ?? (session ? new CheckpointStore(session.id, session.sessionsDir) : undefined);
   let turnCheckpoint: CheckpointMeta | null = null;
   if (checkpointStore && (opts.agentDepth ?? 0) === 0) {
-    turnCheckpoint = checkpointStore.newTurn(opts.task, "", history.length);
+    turnCheckpoint = checkpointStore.newTurn(
+      opts.task,
+      "",
+      history.length,
+      opts.session?.clearEpoch() ?? 0,
+    );
   }
   const ownCapture = (toolName: string, validated: unknown, cwd: string): void => {
-    if (!turnCheckpoint || !checkpointStore) return;
+    if (!captureLive || !turnCheckpoint || !checkpointStore) return;
     try {
       const spec = getTool(toolName, {
         allowedTools: opts.allowedTools,
         agentDepth: opts.agentDepth ?? 0,
       });
       if (!spec?.checkpointPaths) return;
-      if (!turnCheckpoint.tool) turnCheckpoint.tool = toolName;
+      const filesBefore = turnCheckpoint.files.length;
+      const wasBash = turnCheckpoint.isBash === true;
       const rels = spec.checkpointPaths(validated as never, { cwd } as never);
       if (toolName === "bash") {
         if (checkpointStore.captureTree(turnCheckpoint, cwd)) {
@@ -204,7 +217,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       } else {
         for (const rel of rels) checkpointStore.captureFile(turnCheckpoint, cwd, rel);
       }
-      checkpointStore.save(turnCheckpoint);
+      // Persist only when something was actually captured this call.
+      if (turnCheckpoint.files.length > filesBefore || turnCheckpoint.isBash !== wasBash) {
+        if (!turnCheckpoint.tool) turnCheckpoint.tool = toolName;
+        checkpointStore.save(turnCheckpoint);
+      }
     } catch {
       // best-effort: never let checkpointing break the tool call
     }
