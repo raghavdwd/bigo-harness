@@ -66,6 +66,9 @@ function ToolCard({
       <Text>
         <Text color={color} bold>{icon}</Text> <Text bold color={c.text}>{entry.name}</Text>{" "}
         <Text color={c.muted}>{entry.argsSummary}</Text>
+        {entry.name === "bash" && entry.status === "running" && (
+          <Text color={c.muted}> · Ctrl+B to background</Text>
+        )}
       </Text>
       {entry.preview && <DiffText text={entry.preview} maxLines={expanded ? Infinity : DIFF_PREVIEW_LINES} />}
       {entry.status !== "running" &&

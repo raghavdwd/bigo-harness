@@ -23,6 +23,7 @@ export function StatusBar({
   keyMissing,
   showFullResults,
   scrolled,
+  bashRunning,
   width,
 }: {
   running: boolean;
@@ -36,6 +37,8 @@ export function StatusBar({
   keyMissing?: boolean;
   showFullResults?: boolean;
   scrolled?: boolean;
+  /** A foreground bash command is running and can be detached with Ctrl+B. */
+  bashRunning?: boolean;
   width: number;
 }) {
   const theme = useTheme();
@@ -73,6 +76,7 @@ export function StatusBar({
           </Text>
           {scrolled && <Text color={c.muted}> · ↑ scrolled{width >= 100 ? " (PgDn/Ctrl+↓)" : ""}</Text>}
           {running && !reviewingSteps && width >= 100 && <Text color={c.muted}> · Ctrl+C to interrupt</Text>}
+          {running && !reviewingSteps && bashRunning && width >= 100 && <Text color={c.muted}> · Ctrl+B background</Text>}
         </Text>
       </Box>
       <Box flexShrink={1} minWidth={0} flexDirection="column">

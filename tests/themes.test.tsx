@@ -186,6 +186,16 @@ describe("tool result expansion", () => {
     expect(frame.split("ctrl+o to see full result")).toHaveLength(2);
   });
 
+  it("hints Ctrl+B on a running bash card only", () => {
+    const runningBash = { ...entry, name: "bash", argsSummary: "sleep 10", status: "running" as const, result: undefined, resultPreview: undefined };
+    const out = renderStripped(createElement(EntryView, { spinner: "⠋", width: 80, entry: runningBash }));
+    expect(out).toContain("Ctrl+B to background");
+
+    const doneBash = { ...runningBash, status: "done" as const, result: "ok", resultPreview: "ok" };
+    const doneOut = renderStripped(createElement(EntryView, { spinner: "⠋", width: 80, entry: doneBash }));
+    expect(doneOut).not.toContain("Ctrl+B to background");
+  });
+
   it("shows the full result when expanded", () => {
     const out = renderStripped(
       createElement(EntryView, { spinner: "⠋", width: 80, entry, showFullResults: true }),

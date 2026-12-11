@@ -139,6 +139,7 @@ export function App(props: AppProps) {
   const [bgTasks, setBgTasks] = useState<BackgroundTaskInfo[]>(() =>
     (props.backgroundTasks?.list() ?? []).filter((t) => t.backgrounded),
   );
+  const [fgBashRunning, setFgBashRunning] = useState(false);
   const announcedBgRef = useRef(new Set<string>());
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [memorySnapshot, setMemorySnapshot] = useState(() => memoryIndexForPrompt(props.cwd));
@@ -170,7 +171,9 @@ export function App(props: AppProps) {
     const manager = props.backgroundTasks;
     if (!manager) return;
     const sync = () => {
-      const bg = manager.list().filter((t) => t.backgrounded);
+      const all = manager.list();
+      setFgBashRunning(all.some((t) => t.status === "running" && !t.backgrounded));
+      const bg = all.filter((t) => t.backgrounded);
       setBgTasks(bg);
       for (const t of bg) {
         if (t.status !== "running" && !announcedBgRef.current.has(t.id)) {
@@ -1023,6 +1026,7 @@ export function App(props: AppProps) {
         keyMissing={keyMissing}
         showFullResults={showFullResults}
         scrolled={scrollTop < maxScrollTop}
+        bashRunning={fgBashRunning}
         width={width}
       />
       <BackgroundBar tasks={bgTasks} spinner={spinner} width={width} />

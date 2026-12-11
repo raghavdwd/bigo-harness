@@ -564,6 +564,24 @@ describe("component smoke renders", () => {
     expect(frame).toContain("Thinking… 3s");
     expect(frame).toContain("openrouter/free");
     expect(frame).toContain("ask");
+    expect(frame).not.toContain("Ctrl+B");
+  });
+
+  it("status bar hints Ctrl+B only while a foreground bash is running", async () => {
+    const frame = await renderFrame(
+      createElement(StatusBar, {
+        running: true,
+        elapsedMs: 3000,
+        tick: 0,
+        model: "openrouter/free",
+        usage: { promptTokens: 4900, completionTokens: 300 },
+        permissionMode: "ask",
+        bashRunning: true,
+        width: 120,
+      }),
+    );
+    expect(frame).toContain("Ctrl+B background");
+    expect(frame).toContain("Ctrl+C to interrupt");
   });
 
   it("renders the todo panel with progress and active items", async () => {
