@@ -17,7 +17,8 @@ export interface AppProps {
   providerStatuses: ProviderStatus[];
   initialProviderId: string;
   cwd: string;
-  systemPrompt: string;
+  buildPrompt: (customInstructions?: string) => string;
+  initialCustomInstructions?: string;
   session: SessionStore;
   initialModel: string;
   autoAllow: boolean;
@@ -26,7 +27,7 @@ export interface AppProps {
   resumed: boolean;
 }
 
-const HELP = `Commands: /help /model [id] /providers /provider <id> /tools /session /clear /exit
+const HELP = `Commands: /help /model [id] /providers /provider <id> /instructions [text|clear] /tools /session /clear /exit
 Enter: send · ↑/↓: history or menu · Tab: complete · Ctrl-C: interrupt/exit · Ctrl-D: exit`;
 
 export function App(props: AppProps) {
@@ -42,6 +43,10 @@ export function App(props: AppProps) {
   const [providerId, setProviderId] = useState(props.initialProviderId);
   const providerRef = useRef(providerId);
   providerRef.current = providerId;
+
+  const [customInstructions, setCustomInstructions] = useState(props.initialCustomInstructions);
+  const customInstructionsRef = useRef(customInstructions);
+  customInstructionsRef.current = customInstructions;
 
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -97,7 +102,7 @@ export function App(props: AppProps) {
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
     cwd: props.cwd,
-    systemPrompt: props.systemPrompt,
+    getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current),
     session: props.session,
     autoAllow: props.autoAllow,
     maxSteps: props.maxSteps,
@@ -136,6 +141,24 @@ export function App(props: AppProps) {
               type: "system",
               text: `Current provider: ${providerRef.current} (use /providers to pick, or /provider <id>)`,
             });
+          return;
+        case "/instructions":
+          if (!arg) {
+            dispatch({
+              type: "system",
+              text: customInstructionsRef.current
+                ? `Custom instructions:\n${customInstructionsRef.current}`
+                : "(no custom instructions — set with /instructions <text>, cleared with /instructions clear; AGENTS.md files are picked up automatically)",
+            });
+          } else if (arg === "clear") {
+            setCustomInstructions(undefined);
+            saveSelection({ instructions: "" });
+            dispatch({ type: "system", text: "Custom instructions cleared." });
+          } else {
+            setCustomInstructions(arg);
+            saveSelection({ instructions: arg });
+            dispatch({ type: "system", text: "Custom instructions saved." });
+          }
           return;
         case "/tools":
           dispatch({

@@ -43,6 +43,21 @@ bigo --provider groq --model llama-3.3-70b-versatile "fix the tests"
 BIGO_PROVIDER=ollama bigo        # local models, no key
 ```
 
+## Instructions (`AGENTS.md` + custom)
+
+The system prompt is assembled from instruction files, broadest first (later layers take precedence):
+
+1. **Global:** `~/.agents/AGENTS.md` (shared), then `~/.bigo/AGENTS.md` (BigO-specific; `$BIGO_HOME/AGENTS.md`)
+2. **Local:** every `AGENTS.md` from the git-root ancestor down to the working directory (monorepo-friendly; stops at the git root or `$HOME`)
+3. **Custom:** `BIGO_INSTRUCTIONS` env → saved instructions → `--instructions "<text>"` flag
+
+```bash
+mkdir -p ~/.bigo && printf 'Always run the full test suite before claiming done.\n' > ~/.bigo/AGENTS.md
+bigo --instructions "Prefer small, reviewable edits" "fix the flaky test"
+```
+
+In the TUI/REPL, `/instructions` shows your custom instructions, `/instructions <text>` saves them to `~/.bigo/config.json` (applied to later runs), and `/instructions clear` removes them. Files are capped at 8k chars each and deduplicated by real path.
+
 ## How it works
 
 ```
@@ -97,6 +112,7 @@ bigo "<task>"             one-shot task
 bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --model <id>                  model id for the selected provider
   --provider <id>               openrouter|openai|groq|together|deepseek|mistral|ollama|lmstudio|custom
+  --instructions <text>         extra custom instructions for this session
   --yes                         auto-allow write/bash tools
   --max-steps <n>               step cap per task (default 25)
   --max-cost <usd>              stop when estimated spend exceeds budget
@@ -135,7 +151,7 @@ src/tui/StatusBar.tsx   spinner + model/tokens/cost/mode bar
 src/tui/ModelPicker.tsx searchable provider/model picker
 src/permissions.ts      prompt/auto-allow policy
 src/session.ts          JSONL session store
-src/prompt.ts           system-prompt assembly
+src/prompt.ts           system prompt + AGENTS.md instruction discovery
 tests/                  units + mock-provider end-to-end loop test
 ```
 

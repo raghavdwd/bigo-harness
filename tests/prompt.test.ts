@@ -1,0 +1,75 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildSystemPrompt, discoverInstructionFiles } from "../src/prompt.js";
+
+let home: string;
+let bigoHome: string;
+let env: NodeJS.ProcessEnv;
+
+function write(file: string, content: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-prompt-"));
+  bigoHome = path.join(home, ".bigo");
+  env = { HOME: home, BIGO_HOME: bigoHome };
+  write(path.join(home, ".agents", "AGENTS.md"), "SHARED-GLOBAL");
+  write(path.join(bigoHome, "AGENTS.md"), "BIGO-GLOBAL");
+});
+afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+describe("instruction discovery", () => {
+  it("orders global → git-root → cwd, and stops at the git root", () => {
+    const repo = path.join(home, "project", "repo");
+    write(path.join(home, "AGENTS.md"), "ABOVE-GITROOT");
+    write(path.join(home, "project", "AGENTS.md"), "PARENT-PROJECT");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    write(path.join(repo, "AGENTS.md"), "REPO-ROOT");
+    write(path.join(repo, "sub", "AGENTS.md"), "SUBDIR-LOCAL");
+    const cwd = path.join(repo, "sub", "deeper");
+    fs.mkdirSync(cwd, { recursive: true });
+
+    const found = discoverInstructionFiles(cwd, env);
+    expect(found.map((f) => f.content.trim())).toEqual([
+      "SHARED-GLOBAL",
+      "BIGO-GLOBAL",
+      "REPO-ROOT",
+      "SUBDIR-LOCAL",
+    ]);
+    expect(found.map((f) => f.scope)).toEqual(["global", "global", "project", "project"]);
+  });
+
+  it("without a git root, walks ancestors up to HOME inclusive", () => {
+    const repo = path.join(home, "project", "repo");
+    write(path.join(home, "AGENTS.md"), "HOME-LOCAL");
+    write(path.join(home, "project", "AGENTS.md"), "PARENT-PROJECT");
+    write(path.join(repo, "AGENTS.md"), "REPO-ROOT");
+    const cwd = path.join(repo, "sub");
+    fs.mkdirSync(cwd, { recursive: true });
+
+    const contents = discoverInstructionFiles(cwd, env).map((f) => f.content.trim());
+    expect(contents).toEqual(["SHARED-GLOBAL", "BIGO-GLOBAL", "HOME-LOCAL", "PARENT-PROJECT", "REPO-ROOT"]);
+  });
+
+  it("deduplicates a file reached both globally and locally", () => {
+    const found = discoverInstructionFiles(bigoHome, env);
+    const bigoGlobals = found.filter((f) => f.content.trim() === "BIGO-GLOBAL");
+    expect(bigoGlobals).toHaveLength(1);
+    expect(bigoGlobals[0].scope).toBe("global");
+  });
+
+  it("custom instructions are appended last, after local files", () => {
+    const repo = path.join(home, "repo");
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    write(path.join(repo, "AGENTS.md"), "LOCAL-RULE");
+    const prompt = buildSystemPrompt(repo, { env, customInstructions: "CUSTOM-LAYER" });
+    expect(prompt.indexOf("LOCAL-RULE")).toBeGreaterThan(-1);
+    expect(prompt.indexOf("CUSTOM-LAYER")).toBeGreaterThan(prompt.indexOf("LOCAL-RULE"));
+    expect(prompt).toContain('scope="custom"');
+    expect(prompt).toContain('scope="global"');
+  });
+});

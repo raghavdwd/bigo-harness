@@ -38,6 +38,7 @@ export const DIFF_PREVIEW_LINES = 40;
 export const CONTEXT_SNIPPET_CHARS = 3_000;
 export const CONTEXT_TREE_LIMIT = 200;
 export const CONTEXT_TREE_DEPTH = 3;
+export const MAX_INSTRUCTIONS_CHARS = 8_000;
 
 export const HISTORY_LIMIT = 100;
 export const RESULT_PREVIEW_LINES = 5;

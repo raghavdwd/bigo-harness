@@ -8,7 +8,7 @@ import type { TuiAction } from "./state.js";
 export interface AgentRunnerOptions {
   getProvider: () => Provider;
   cwd: string;
-  systemPrompt: string;
+  getSystemPrompt: () => string;
   session: SessionStore;
   autoAllow: boolean;
   maxSteps: number;
@@ -62,7 +62,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         model,
         cwd: o.cwd,
         task,
-        systemPrompt: o.systemPrompt,
+        systemPrompt: o.getSystemPrompt(),
         history: o.session.loadMessages(),
         maxSteps: o.maxSteps,
         maxCostUsd: o.maxCostUsd,

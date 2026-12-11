@@ -215,6 +215,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/help", description: "show help" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/providers", description: "search & select provider + model" },
+  { name: "/instructions", description: "view/set persistent custom instructions" },
   { name: "/tools", description: "list tools" },
   { name: "/session", description: "show session id and file" },
   { name: "/clear", description: "clear context for next task" },

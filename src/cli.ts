@@ -14,7 +14,7 @@ import {
 } from "./config/constants.js";
 import { getApiKey, readEnv } from "./config/env.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
-import { buildSystemPrompt } from "./prompt.js";
+import { buildSystemPrompt, joinInstructions } from "./prompt.js";
 import { createPermissionFn } from "./permissions.js";
 import {
   createProvider,
@@ -36,6 +36,7 @@ Usage:
 Options:
   --model <id>        model id for the selected provider (default: $BIGO_MODEL or provider default)
   --provider <id>     provider id: openrouter, openai, groq, together, deepseek, mistral, ollama, lmstudio, custom
+  --instructions <text>  extra custom instructions for this session
   --yes               auto-allow write/bash tools (use carefully)
   --max-steps <n>     max tool steps per task (default 25)
   --max-cost <usd>    stop when estimated spend exceeds this budget
@@ -58,6 +59,7 @@ interface Args {
   print: boolean;
   yes: boolean;
   model?: string;
+  instructions?: string;
   providerId?: string;
   fallbackModel?: string;
   maxSteps: number;
@@ -86,6 +88,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--no-tui") args.noTui = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
+    else if (a === "--instructions") args.instructions = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
     else if (a === "--max-cost") args.maxCostUsd = Number(argv[++i]);
     else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
@@ -154,7 +157,9 @@ async function main(): Promise<void> {
   const session = new SessionStore(
     args.sessionId ?? (args.resume ? SessionStore.latestId() : undefined),
   );
-  const systemPrompt = buildSystemPrompt(cwd);
+  let savedInstructions = saved.instructions;
+  const effectiveCustom = () =>
+    joinInstructions(env.instructions, savedInstructions, args.instructions);
 
   const runTask = async (task: string, history: ReturnType<SessionStore["loadMessages"]>) => {
     process.stderr.write(`\n[session ${session.id} · ${currentProviderId} · ${model}]\n`);
@@ -164,7 +169,7 @@ async function main(): Promise<void> {
       model,
       cwd,
       task,
-      systemPrompt,
+      systemPrompt: buildSystemPrompt(cwd, { customInstructions: effectiveCustom() }),
       history,
       maxSteps: args.maxSteps,
       maxCostUsd: args.maxCostUsd,
@@ -203,7 +208,8 @@ async function main(): Promise<void> {
         providerStatuses,
         initialProviderId,
         cwd,
-        systemPrompt,
+        buildPrompt: (custom?: string) => buildSystemPrompt(cwd, { customInstructions: custom }),
+        initialCustomInstructions: effectiveCustom(),
         session,
         initialModel: model,
         autoAllow: args.yes,
@@ -259,6 +265,21 @@ async function main(): Promise<void> {
           model = def.defaultModel ?? def.staticModels[0] ?? model;
           saveSelection({ providerId: currentProviderId, model });
           console.log(`provider set to ${next} · ${model}`);
+        }
+        continue;
+      }
+      if (line.startsWith("/instructions")) {
+        const arg = line.slice("/instructions".length).trim();
+        if (!arg) {
+          console.log(effectiveCustom() ?? "(no custom instructions — set with /instructions <text>)");
+        } else if (arg === "clear") {
+          savedInstructions = "";
+          saveSelection({ instructions: "" });
+          console.log("custom instructions cleared");
+        } else {
+          savedInstructions = arg;
+          saveSelection({ instructions: arg });
+          console.log("custom instructions saved");
         }
         continue;
       }

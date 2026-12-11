@@ -11,6 +11,7 @@ export const ENV_KEYS = {
   baseUrl: "BIGO_BASE_URL",
   customApiKey: "BIGO_API_KEY",
   harnessHome: "BIGO_HOME",
+  instructions: "BIGO_INSTRUCTIONS",
   home: "HOME",
   noColor: "NO_COLOR",
   legacy: {
@@ -20,6 +21,7 @@ export const ENV_KEYS = {
     baseUrl: "AI_HARNESS_BASE_URL",
     customApiKey: "AI_HARNESS_API_KEY",
     harnessHome: "AI_HARNESS_HOME",
+    instructions: "AI_HARNESS_INSTRUCTIONS",
   },
 } as const;
 
@@ -56,6 +58,7 @@ export interface AppEnv {
   providerId?: string;
   baseUrl?: string;
   customApiKey?: string;
+  instructions?: string;
   harnessHome?: string;
   home?: string;
   noColor: boolean;
@@ -71,6 +74,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     providerId: pick(env, ENV_KEYS.providerId, legacy.providerId),
     baseUrl: pick(env, ENV_KEYS.baseUrl, legacy.baseUrl),
     customApiKey: pick(env, ENV_KEYS.customApiKey, legacy.customApiKey),
+    instructions: pick(env, ENV_KEYS.instructions, legacy.instructions),
     harnessHome: pick(env, ENV_KEYS.harnessHome, legacy.harnessHome),
     home: env[ENV_KEYS.home] || undefined,
     noColor: env[ENV_KEYS.noColor] !== undefined,
