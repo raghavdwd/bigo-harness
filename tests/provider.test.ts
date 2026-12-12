@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { derivePromptCacheKey, OpenRouterProvider, StreamAssembler } from "../src/agent/provider.js";
 import { estimateCost, type ToolDefinition } from "../src/agent/types.js";
 import { nextThinkingLevel, parseThinkingLevel } from "../src/thinking.js";
+import type { ProviderMessage } from "../src/agent/types.js";
 
 describe("StreamAssembler", () => {
   it("assembles text and fragmented tool calls", () => {
@@ -282,5 +283,31 @@ describe("prompt_cache_key", () => {
     const p = new OpenRouterProvider("k", { fetchFn });
     await expect(p.stream("m", sys, tools, () => {})).rejects.toThrow(/bad request/);
     expect(calls).toBe(2);
+  });
+
+  it("drops orphaned tool results before sending", async () => {
+    const bodies: any[] = [];
+    const fetchFn = (async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const messages: ProviderMessage[] = [
+      { role: "system", content: "SYS" },
+      { role: "user", content: "summary" },
+      { role: "tool", content: "orphan result", tool_call_id: "call_orphan", name: "read_file" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_kept", type: "function", function: { name: "read_file", arguments: "{}" } }],
+      },
+      { role: "tool", content: "kept result", tool_call_id: "call_kept", name: "read_file" },
+    ];
+    const p = new OpenRouterProvider("k", { fetchFn });
+    await p.stream("m", messages, tools, () => {});
+
+    expect(bodies[0].messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(bodies[0].messages.some((m: any) => m.tool_call_id === "call_orphan")).toBe(false);
+    expect(bodies[0].messages.at(-1)?.tool_call_id).toBe("call_kept");
   });
 });

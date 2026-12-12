@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { addUsage, type Message, type Usage } from "./agent/types.js";
-import { limitToolResultForContext } from "./agent/context.js";
+import { limitToolResultForContext, repairOrphanedToolMessages } from "./agent/context.js";
 import { resolveHarnessHome } from "./config/env.js";
 import { isImage, MAX_IMAGE_BYTES, MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage, type ImageAttachment } from "./images.js";
 
@@ -386,7 +386,7 @@ export class SessionStore {
         // skip corrupt lines
       }
     }
-    return messages;
+    return forContext ? repairOrphanedToolMessages(messages) : messages;
   }
 
   static latestId(env: NodeJS.ProcessEnv = process.env): string | undefined {
