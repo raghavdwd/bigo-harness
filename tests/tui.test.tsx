@@ -18,6 +18,8 @@ import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
 import { createMouseReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import { TodoPanel, todoProgress } from "../src/tui/TodoPanel.js";
+import { SubagentBar } from "../src/tui/SubagentBar.js";
+import type { SubagentTaskSnapshot } from "../src/subagents/manager.js";
 import { getTheme } from "../src/tui/themes.js";
 import {
   addToHistory,
@@ -333,6 +335,30 @@ describe("multiline input", () => {
       expect(onSubmit).not.toHaveBeenCalled();
       stdin.write("\r");
       await vi.waitFor(() => expect(onSubmit.mock.calls).toEqual([["first\n  second\nthird\nlast", []]]));
+    } finally {
+      instance.unmount();
+    }
+  });
+});
+
+describe("subagent bar input jump", () => {
+  it("calls onJumpToSubagents on Down at the newest history entry", async () => {
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let output = "";
+    stdout.on("data", (chunk) => { output += chunk.toString(); });
+    const onJumpToSubagents = vi.fn();
+    const instance = render(createElement(InputBox, {
+      disabled: false,
+      placeholder: "Type a message",
+      onSubmit: () => {},
+      onExit: () => {},
+      onJumpToSubagents,
+    }), { stdin, stdout, interactive: true, patchConsole: false });
+    try {
+      await vi.waitFor(() => expect(output).toContain("\x1b[?2004h"));
+      stdin.write("\x1b[B");
+      await vi.waitFor(() => expect(onJumpToSubagents).toHaveBeenCalledTimes(1));
     } finally {
       instance.unmount();
     }
@@ -891,6 +917,54 @@ describe("component smoke renders", () => {
       createElement(TodoPanel, { store: { items: [], nextId: 1 }, width: 80 }),
     );
     expect(frame).not.toContain("▤");
+  });
+
+  it("renders the subagent bar with selection, focus hints, and opened detail", async () => {
+    const now = Date.now();
+    const tasks: SubagentTaskSnapshot[] = [
+      {
+        id: "explore-1", type: "explore", description: "Scan the repo", prompt: "Scan the repo thoroughly",
+        status: "running", background: true, withheldTools: [], startedAt: now - 3000,
+        activity: "read_file src/auth.ts", toolCalls: 4,
+        recentActivities: ["read_file src/auth.ts", "grep TODO"], partialText: "Found the entry point\nand traced the flow",
+      },
+      {
+        id: "general-1", type: "general", description: "Write tests", prompt: "Write tests",
+        status: "done", background: false, withheldTools: [], startedAt: now - 9000, endedAt: now - 1000,
+        result: "All green", toolCalls: 2, recentActivities: [], partialText: "",
+      },
+    ];
+    const focused = await renderFrame(createElement(SubagentBar, {
+      tasks, focused: true, selectedId: "explore-1", openedId: "explore-1", width: 100,
+    }));
+    expect(focused).toContain("Subagents");
+    expect(focused).toContain("1 running");
+    expect(focused).toContain("↑↓ select · Enter view · x/Ctrl-C stop · Esc back to input");
+    expect(focused).toContain("❯ ");
+    expect(focused).toContain("explore");
+    expect(focused).toContain("explore-1");
+    expect(focused).toContain("running");
+    expect(focused).toContain("Scan the repo");
+    expect(focused).toContain("tool calls 4");
+    expect(focused).toContain("background");
+    expect(focused).toContain("grep TODO");
+    expect(focused).toContain("traced the flow");
+    expect(focused).toContain("general");
+    expect(focused).toContain("done");
+
+    const unfocused = await renderFrame(createElement(SubagentBar, {
+      tasks, focused: false, selectedId: "explore-1", openedId: null, width: 100,
+    }));
+    expect(unfocused).toContain("↓ from input to jump here");
+    expect(unfocused).not.toContain("traced the flow");
+    expect(unfocused).not.toContain("tool calls ");
+  });
+
+  it("renders nothing in the subagent bar when there are no tasks", async () => {
+    const frame = await renderFrame(createElement(SubagentBar, {
+      tasks: [], focused: false, selectedId: null, openedId: null, width: 80,
+    }));
+    expect(frame).not.toContain("Subagents");
   });
 
   it("renders cache percent, cached tokens, write tokens and cost in the status bar", async () => {

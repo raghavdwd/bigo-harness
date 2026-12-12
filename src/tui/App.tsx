@@ -65,6 +65,8 @@ import {
 import { formatMcpServerDetail, formatMcpServers, type McpManager } from "../mcp/manager.js";
 import type { BackgroundTaskInfo, BackgroundTaskManager } from "../tools/background.js";
 import { BackgroundBar } from "./BackgroundBar.js";
+import { SubagentBar } from "./SubagentBar.js";
+import type { SubagentTaskSnapshot } from "../subagents/manager.js";
 import { useAgentRun } from "./useAgent.js";
 
 export interface AppProps {
@@ -166,6 +168,10 @@ export function App(props: AppProps) {
   const [bgTasks, setBgTasks] = useState<BackgroundTaskInfo[]>(() =>
     (props.backgroundTasks?.list() ?? []).filter((t) => t.backgrounded),
   );
+  const [subagents, setSubagents] = useState<SubagentTaskSnapshot[]>([]);
+  const [subagentBarFocused, setSubagentBarFocused] = useState(false);
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null);
+  const [openedSubagentId, setOpenedSubagentId] = useState<string | null>(null);
   const [fgBashRunning, setFgBashRunning] = useState(false);
   const announcedBgRef = useRef(new Set<string>());
   const [escapeArmed, setEscapeArmed] = useState(false);
@@ -252,10 +258,10 @@ export function App(props: AppProps) {
   }, [props.backgroundTasks]);
 
   useEffect(() => {
-    if (!state.running && !bgTasks.some((t) => t.status === "running") && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
+    if (!state.running && !bgTasks.some((t) => t.status === "running") && !subagents.some((t) => t.status === "running") && !subagentBarFocused && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, bgTasks, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
+  }, [state.running, bgTasks, subagents, subagentBarFocused, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -376,6 +382,29 @@ export function App(props: AppProps) {
     onStepLimitStop: () => setScrollTopLine(null),
     dispatch,
   });
+
+  useEffect(() => {
+    const sync = () => {
+      const next = runner.listSubagentStatuses();
+      setSubagents((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    };
+    sync();
+    const id = setInterval(sync, 250);
+    return () => clearInterval(id);
+  }, [runner, state.active, state.entries]);
+
+  useEffect(() => {
+    if (!subagents.length) {
+      if (selectedSubagentId !== null) setSelectedSubagentId(null);
+      if (openedSubagentId !== null) setOpenedSubagentId(null);
+      if (subagentBarFocused) setSubagentBarFocused(false);
+      return;
+    }
+    if (!subagents.some((t) => t.id === selectedSubagentId)) {
+      setSelectedSubagentId((subagents.find((t) => t.status === "running") ?? subagents[0]).id);
+    }
+    if (openedSubagentId && !subagents.some((t) => t.id === openedSubagentId)) setOpenedSubagentId(null);
+  }, [subagents, selectedSubagentId, openedSubagentId, subagentBarFocused]);
 
   const exitApp = () => {
     const firstTask = [...state.entries, ...state.active].find((entry) => entry.kind === "user" && entry.text.trim() &&
@@ -1031,6 +1060,30 @@ export function App(props: AppProps) {
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;
     }
+    if (subagentBarFocused && !modalOpen && subagents.length) {
+      const selected = subagents.find((t) => t.id === selectedSubagentId) ?? subagents[0];
+      if (key.escape) {
+        if (openedSubagentId) setOpenedSubagentId(null);
+        else setSubagentBarFocused(false);
+        return;
+      }
+      if (key.upArrow || key.downArrow) {
+        const index = Math.max(0, subagents.findIndex((t) => t.id === selected.id));
+        const next = subagents[(index + (key.upArrow ? -1 : 1) + subagents.length) % subagents.length];
+        setSelectedSubagentId(next.id);
+        return;
+      }
+      if (key.return) {
+        setOpenedSubagentId((id) => (id === selected.id ? null : selected.id));
+        return;
+      }
+      if (!key.ctrl && input === "x" || (key.ctrl && input === "c")) {
+        const target = openedSubagentId ?? selected.id;
+        if (runner.cancelSubagent(target)) dispatch({ type: "system", text: `Cancelling subagent ${target}…` });
+        return;
+      }
+      return;
+    }
     // Press Esc twice quickly to stop the run (like Ctrl-C, but without exiting).
     if (!modalOpen && state.running && key.escape) {
       if (escapeArmedRef.current) {
@@ -1192,9 +1245,11 @@ export function App(props: AppProps) {
       <Box display={searchVisible ? "none" : "flex"} flexDirection="column">
         <TodoPanel store={runner.todos} width={width} />
         <InputBox
-          disabled={searchBlocked || searchVisible}
+          disabled={searchBlocked || searchVisible || subagentBarFocused}
           placeholder={
-            state.pendingQuestion
+            subagentBarFocused
+              ? "Subagents focused — ↑↓ select · Enter view · x/Ctrl-C stop · Esc back"
+              : state.pendingQuestion
               ? "Answer the question above…"
               : modalOpen
                 ? "Close the picker (Esc) to type"
@@ -1207,6 +1262,7 @@ export function App(props: AppProps) {
           showStartupHints={showStartupHints}
           onSubmit={handleSubmit}
           onExit={exitApp}
+          onJumpToSubagents={subagents.length ? () => setSubagentBarFocused(true) : undefined}
           onCyclePermissionMode={cyclePermissionMode}
           interruptFeedback={escapeArmed && state.running ? "Press Esc again to stop the agent (or Ctrl-C)" : null}
           extraSlashCommands={skillCommands}
@@ -1243,6 +1299,7 @@ export function App(props: AppProps) {
         bashRunning={fgBashRunning}
         width={width}
       />
+      <SubagentBar tasks={subagents} focused={subagentBarFocused} selectedId={selectedSubagentId} openedId={openedSubagentId} spinner={spinner} width={width} />
       <BackgroundBar tasks={bgTasks} spinner={spinner} width={width} />
     </Box>
   );

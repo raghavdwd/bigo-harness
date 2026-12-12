@@ -31,6 +31,7 @@ export function InputBox({
   onSubmit,
   onExit,
   onCyclePermissionMode,
+  onJumpToSubagents,
   interruptFeedback,
   suggestionText,
   onAcceptSuggestion,
@@ -47,6 +48,8 @@ export function InputBox({
   onCyclePermissionMode?: () => void;
   /** Transient hint under the input (e.g. double-Esc armed); null hides it. */
   interruptFeedback?: string | null;
+  /** ↓ at the newest history entry hands focus to the subagent bar below the status bar. */
+  onJumpToSubagents?: () => void;
   /** Ghost follow-up suggestion shown in the empty input; Tab accepts it. */
   suggestionText?: string | null;
   onAcceptSuggestion?: () => void;
@@ -273,6 +276,10 @@ export function InputBox({
           setCursor(Math.min(adjacentStart + verticalColumn.current, adjacentEnd));
         } else {
           verticalColumn.current = null;
+          if (key.downArrow && histCursor.index === null && onJumpToSubagents) {
+            onJumpToSubagents();
+            return;
+          }
           const navigate = key.upArrow ? historyPrevious : historyNext;
           const { cursor: nextCursor, value: next } = navigate(history, histCursor);
           setHistCursor(nextCursor);

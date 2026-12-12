@@ -13,7 +13,7 @@ import { appendEpisode } from "../learning/episodes.js";
 import { scratchpadSection, todoSection } from "../prompt.js";
 import { createTodoStore, deriveTodos, type TodoStore } from "../todo.js";
 import { buildToolSummary, reflectAndSave } from "../learning/reflection.js";
-import { SubagentManager } from "../subagents/manager.js";
+import { SubagentManager, type SubagentTaskSnapshot } from "../subagents/manager.js";
 import type { BackgroundTaskManager } from "../tools/background.js";
 import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
 import type { SessionStore } from "../session.js";
@@ -405,6 +405,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     cancelSubagent: (id: string) => managerRef.current?.cancel(id) ?? false,
     cancelAllSubagents: () => managerRef.current?.cancelAll(),
     listSubagents: () => managerRef.current?.listTasks() ?? [],
+    listSubagentStatuses: (): SubagentTaskSnapshot[] => managerRef.current?.listTaskStatuses() ?? [],
     syncTodos,
     resetTodos,
     todos: todosRef.current,
