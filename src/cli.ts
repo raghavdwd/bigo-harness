@@ -66,7 +66,7 @@ import {
 import { formatStatsTable } from "./learning/routing.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
-import { cachedPercent, entriesFromMessages, formatUsageReport, seedHistoryFromMessages } from "./tui/state.js";
+import { cachedPercent, entriesFromMessages, formatMaxSteps, formatUsageReport, parseMaxStepsArg, seedHistoryFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -88,7 +88,7 @@ Options:
   --yes               auto-allow write/bash tools (use carefully; same as --yolo)
   --yolo              bypass all permission prompts, session only (use carefully; also the startup default)
   --permission-mode <mode>  ask | accept-edits | auto (yolo) | plan
-  --max-steps <n>     model steps before a checkpoint or unattended stop (default 25)
+  --max-steps <n>     max model steps per task; 0 or inf = unlimited (default unlimited)
   --max-cost <usd>    stop when estimated spend exceeds this budget
   --fallback-model <id>  model to fall back to if the primary fails ($BIGO_FALLBACK_MODEL)
   --timeout <sec>     per-request timeout (default 120)
@@ -115,7 +115,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /thinking [level] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /compact /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /thinking [level] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /compact /max [n|inf] /exit`;
 
 interface Args {
   task?: string;
@@ -191,7 +191,11 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--timeout") args.timeoutMs = (Number(argv[++i]) || DEFAULT_TIMEOUT_SEC) * 1000;
     else if (a === "--retries") args.retries = Number(argv[++i]) || 0;
     else if (a === "--session") args.sessionId = argv[++i];
-    else if (a === "--max-steps") args.maxSteps = Number(argv[++i]) || DEFAULT_MAX_STEPS;
+    else if (a === "--max-steps") {
+    const raw = argv[++i]?.trim().toLowerCase();
+    const n = raw === "inf" || raw === "infinity" || raw === "0" ? Infinity : Number(raw);
+    args.maxSteps = Number.isFinite(n) && n > 0 ? Math.floor(n) : Infinity;
+  }
     else positional.push(a);
   }
   if (positional.length) args.task = positional.join(" ");
@@ -1069,6 +1073,21 @@ async function main(): Promise<void> {
       }
       if (line === "/usage") {
         console.log(formatUsageReport(session.loadUsage()));
+        continue;
+      }
+      if (line === "/max" || line.startsWith("/max ")) {
+        const arg = line.slice(4).trim();
+        if (!arg) {
+          console.log(`Max steps: ${formatMaxSteps(args.maxSteps)} (session only)`);
+          continue;
+        }
+        const parsed = parseMaxStepsArg(arg);
+        if (parsed === null) {
+          console.log("Usage: /max | /max <n> | /max inf (reset to unlimited)");
+          continue;
+        }
+        args.maxSteps = parsed;
+        console.log(`Max steps set to ${formatMaxSteps(parsed)} for this session.`);
         continue;
       }
       if (line === "/compact") {

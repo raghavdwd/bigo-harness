@@ -49,7 +49,7 @@ describe("step limit checkpoints", () => {
       return "Yes";
     });
     const result = await runAgent({
-      ...base(), provider, task: "keep working", permission: async () => true, confirmContinuation, onToolResult,
+      ...base(), provider, task: "keep working", permission: async () => true, maxSteps: 25, confirmContinuation, onToolResult,
     });
     expect(confirmContinuation).toHaveBeenCalledTimes(1);
     expect(confirmContinuation).toHaveBeenCalledWith(expect.objectContaining({
@@ -88,6 +88,26 @@ describe("step limit checkpoints", () => {
       task: "finish", permission: async () => true, maxSteps: 1,
     });
     expect(result).toMatchObject({ steps: 1, stoppedAtStepLimit: true });
+  });
+
+  it("runs unlimited steps by default and with maxSteps 0/Infinity", async () => {
+    const confirmContinuation = vi.fn(async () => "No");
+    const provider = new FakeProvider([
+      ...Array.from({ length: 30 }, (_, index) => unfinished(index + 1)),
+      { content: "Finished", toolCalls: [] },
+    ]);
+    const result = await runAgent({
+      ...base(), provider, task: "keep working", permission: async () => true, confirmContinuation,
+    });
+    expect(confirmContinuation).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ steps: 31, text: "Finished" });
+
+    const zero = await runAgent({
+      ...base(), provider: new FakeProvider([unfinished(1), { content: "Done", toolCalls: [] }]),
+      task: "finish", permission: async () => true, maxSteps: 0,
+    });
+    expect(zero).toMatchObject({ steps: 2, text: "Done" });
+    expect(zero.stoppedAtStepLimit).toBeFalsy();
   });
 });
 

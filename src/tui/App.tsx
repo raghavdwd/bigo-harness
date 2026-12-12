@@ -54,7 +54,9 @@ import {
 import {
   createInitialState,
   entriesFromMessages,
+  formatMaxSteps,
   formatUsageReport,
+  parseMaxStepsArg,
   seedHistoryFromMessages,
   SLASH_COMMANDS,
   tuiReducer,
@@ -145,6 +147,9 @@ export function App(props: AppProps) {
   const [permissionMode, setPermissionMode] = useState(props.initialPermissionMode);
   const permissionModeRef = useRef(permissionMode);
   permissionModeRef.current = permissionMode;
+  const [maxSteps, setMaxSteps] = useState(props.maxSteps);
+  const maxStepsRef = useRef(maxSteps);
+  maxStepsRef.current = maxSteps;
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(props.initialThinkingLevel ?? "off");
   const thinkingLevelRef = useRef(thinkingLevel);
   thinkingLevelRef.current = thinkingLevel;
@@ -347,7 +352,7 @@ export function App(props: AppProps) {
     getPermissionMode: () => permissionModeRef.current,
     suggestionsEnabled: props.suggestionsEnabled,
     learningEnabled,
-    maxSteps: props.maxSteps,
+    getMaxSteps: () => maxStepsRef.current,
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
     onStepLimitStop: () => setScrollTopLine(null),
@@ -708,6 +713,24 @@ export function App(props: AppProps) {
         case "/usage":
           dispatch({ type: "system", text: formatUsageReport(activeSession.loadUsage()) });
           return;
+        case "/max": {
+          if (!arg) {
+            dispatch({ type: "system", text: `Max steps: ${formatMaxSteps(maxStepsRef.current)} (session only)` });
+            return;
+          }
+          const parsed = parseMaxStepsArg(arg);
+          if (parsed === null) {
+            dispatch({ type: "system", text: `Usage: /max | /max <n> | /max inf (reset to unlimited)` });
+            return;
+          }
+          setMaxSteps(parsed);
+          maxStepsRef.current = parsed;
+          dispatch({
+            type: "system",
+            text: `Max steps set to ${formatMaxSteps(parsed)} for this session (applies to the next task).`,
+          });
+          return;
+        }
         case "/new": {
           runner.cancelAllSubagents();
           const store = new SessionStore();

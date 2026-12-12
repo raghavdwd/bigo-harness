@@ -7,7 +7,10 @@ export const LEGACY_SESSION_DIR_NAME = ".ai-harness";
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const DEFAULT_MODEL = "meta/muse-ember-1.1:free";
 
-export const DEFAULT_MAX_STEPS = 25;
+/** Unlimited by default; a finite cap is opt-in via --max-steps or /max. */
+export const DEFAULT_MAX_STEPS = Infinity;
+/** Batch size granted when the user approves continuing past a finite cap. */
+export const STEP_CONTINUE_BATCH = 25;
 export const DEFAULT_TIMEOUT_SEC = 120;
 export const DEFAULT_TIMEOUT_MS = DEFAULT_TIMEOUT_SEC * 1000;
 export const DEFAULT_RETRIES = 2;
