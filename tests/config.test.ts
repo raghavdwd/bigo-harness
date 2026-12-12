@@ -9,6 +9,8 @@ import {
   MAX_TOOL_OUTPUT_CHARS,
 } from "../src/config/constants.js";
 import { ENV_KEYS, readEnv, resolveHarnessHome, SECRET_ENV_KEYS } from "../src/config/env.js";
+import { loadSelection, saveSelection } from "../src/config/userConfig.js";
+import { nextThinkingLevel, parseThinkingLevel } from "../src/thinking.js";
 import { bash } from "../src/tools/bash.js";
 
 describe("readEnv", () => {
@@ -99,5 +101,41 @@ describe("bash secret stripping via SECRET_ENV_KEYS", () => {
     );
     expect(out).toContain("missing");
     expect(out).not.toContain("topsecret-value");
+  });
+});
+
+describe("thinking levels", () => {
+  it("parses levels case-insensitively and rejects unknown values", () => {
+    expect(parseThinkingLevel("High")).toBe("high");
+    expect(parseThinkingLevel(" off ")).toBe("off");
+    expect(parseThinkingLevel("turbo")).toBeUndefined();
+    expect(parseThinkingLevel("")).toBeUndefined();
+    expect(parseThinkingLevel(undefined)).toBeUndefined();
+  });
+
+  it("cycles off → low → medium → high → off", () => {
+    expect(nextThinkingLevel("off")).toBe("low");
+    expect(nextThinkingLevel("low")).toBe("medium");
+    expect(nextThinkingLevel("medium")).toBe("high");
+    expect(nextThinkingLevel("high")).toBe("off");
+  });
+
+  it("reads BIGO_THINKING (and legacy alias) via readEnv", () => {
+    expect(readEnv({ BIGO_THINKING: "medium" }).thinkingLevel).toBe("medium");
+    expect(readEnv({ AI_HARNESS_THINKING: "low" }).thinkingLevel).toBe("low");
+    expect(readEnv({ BIGO_THINKING: "high", AI_HARNESS_THINKING: "low" }).thinkingLevel).toBe("high");
+  });
+
+  it("persists thinkingLevel in the saved selection", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-thinking-"));
+    try {
+      const env = { BIGO_HOME: home, HOME: home };
+      saveSelection({ thinkingLevel: "high" }, env);
+      expect(loadSelection(env).thinkingLevel).toBe("high");
+      saveSelection({ theme: "mono" }, env);
+      expect(loadSelection(env)).toMatchObject({ thinkingLevel: "high", theme: "mono" });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

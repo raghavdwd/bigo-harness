@@ -1,10 +1,12 @@
 import { PassThrough } from "node:stream";
-import { createElement } from "react";
-import { Box, render, renderToString, Text } from "ink";
+import { stripVTControlCharacters } from "node:util";
+import { createElement, createRef } from "react";
+import { Box, render, renderToString, Text, type DOMElement } from "ink";
 import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider } from "../src/agent/types.js";
+import { TRANSCRIPT_PAGE_SIZE } from "../src/config/constants.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
@@ -13,7 +15,7 @@ import { SessionStore } from "../src/session.js";
 import { EntryView, estimateEntryLines, Transcript, TranscriptViewport } from "../src/tui/Transcript.js";
 import { findTranscriptMatches, locateTranscriptMatch } from "../src/tui/TranscriptSearch.js";
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
-import { createMouseWheelReader } from "../src/tui/mouse.js";
+import { createMouseReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import { TodoPanel, todoProgress } from "../src/tui/TodoPanel.js";
 import { getTheme } from "../src/tui/themes.js";
@@ -79,6 +81,31 @@ describe("tui reducer", () => {
     ]);
     expect(s.entries[s.entries.length - 1]).toMatchObject({ kind: "system", text: "Interrupted." });
   });
+
+  it("groups completed activity under a timed summary and preserves the final reply", () => {
+    const state = applyAll(createInitialState(), [
+      { type: "submit", text: "inspect both files" },
+      { type: "stream_delta", text: "Reading both files." },
+      { type: "tool_start", name: "read_file", argsSummary: "first", callId: "call-1" },
+      { type: "tool_start", name: "read_file", argsSummary: "second", callId: "call-2" },
+      { type: "tool_result", name: "read_file", result: "first result", isError: false, callId: "call-1" },
+      { type: "tool_result", name: "read_file", result: "second result", isError: false, callId: "call-2" },
+      { type: "stream_delta", text: "Both files look good." },
+      { type: "turn_done", usage: { promptTokens: 0, completionTokens: 0 }, completed: {
+        finalText: "Both files look good.", elapsedMs: 62_000,
+      } },
+    ]);
+    const work = state.entries[1];
+    expect(state.entries).toMatchObject([
+      { kind: "user", text: "inspect both files" },
+      { kind: "work", elapsedMs: 62_000 },
+      { kind: "assistant", text: "Reading both files.", workId: work.id },
+      { kind: "tool", argsSummary: "first", result: "first result", workId: work.id },
+      { kind: "tool", argsSummary: "second", result: "second result", workId: work.id },
+      { kind: "assistant", text: "Both files look good." },
+    ]);
+    expect(state.entries.at(-1)?.workId).toBeUndefined();
+  });
 });
 
 describe("follow-up suggestions", () => {
@@ -138,7 +165,7 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("hello")).toEqual([]);
     expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
     expect(filterSlashCommands("/u").map((c) => c.name)).toEqual(["/usage", "/undo"]);
-    expect(filterSlashCommands("/")).toHaveLength(26);
+    expect(filterSlashCommands("/")).toHaveLength(27);
   });
 
   it("hides skill commands on bare '/', shows them once a prefix is typed", () => {
@@ -444,7 +471,7 @@ describe("startup screen", () => {
     expect(frame).toContain("startup-project");
     expect(frame).toContain("Type a message");
     expect(frame).toContain("/help shortcuts");
-    expect(frame).toContain("ready · plan");
+    expect(frame).toContain("ready · ≡ plan");
     expect(frame.match(/design-model/g)).toHaveLength(1);
     for (const hidden of ["startup-session-id", "/permissions", "0 tok", "$-"]) {
       expect(frame).not.toContain(hidden);
@@ -485,6 +512,39 @@ describe("input caret", () => {
 });
 
 describe("transcript height budget", () => {
+  it("stacks tool calls across transcript pages and keeps the inline live region compact", async () => {
+    const width = 48;
+    const entries: Entry[] = [
+      { id: 0, kind: "system", text: "Preparing checks" },
+      ...Array.from({ length: TRANSCRIPT_PAGE_SIZE }, (_, index): Entry => ({
+        id: index + 1, kind: "tool", name: "read_file", status: "done",
+        argsSummary: `file-${index + 1}${index === 0 ? ` ${"directory/".repeat(6)}hidden-suffix` : ""}`,
+      })),
+    ];
+    const active: Entry[] = [
+      { id: 100, kind: "subagent", status: "done", subagentType: "explore", taskId: "scan", description: "" },
+      ...[101, 102, 103].map((id): Entry => ({
+        id, kind: "tool", name: "grep", status: "done", argsSummary: `pattern-${id}`, result: "match",
+      })),
+    ];
+    const props = { entries, active, spinner: "", width };
+    const fullscreen = await renderFrame(createElement(TranscriptViewport, { ...props, offset: 0 }), width);
+    const inline = await renderFrame(createElement(Transcript, { ...props, height: 13 }), width);
+
+    for (const output of [fullscreen, inline]) {
+      const rows = output.split("\n");
+      const first = rows.findIndex((row) => row.includes("read_file file-1"));
+      const last = rows.findIndex((row) => row.includes("grep pattern-103"));
+      expect(rows[first - 1]).toBe("");
+      expect(rows[first]).toContain("✓ ≡ read_file");
+      expect(rows[last]).toContain("✓ ⌕ grep");
+      expect(output).toContain("✓ ↳ explore subagent");
+      expect(rows.slice(first, last + 1)).toHaveLength(TRANSCRIPT_PAGE_SIZE + active.length);
+      expect(rows.slice(first, last + 1).every((row) => row.includes("✓"))).toBe(true);
+      expect(output).not.toContain("hidden-suffix");
+    }
+  });
+
   it("keeps only the latest active entries live in a short terminal", async () => {
     const active = [0, 1, 2, 3, 4].map((i) => ({
       id: i + 1,
@@ -522,25 +582,165 @@ describe("transcript height budget", () => {
     }
   });
 
+  it("keeps a long fullscreen transcript scrollable while mounting only nearby entries", async () => {
+    const entries: Entry[] = Array.from({ length: 240 }, (_, id) => ({
+      id, kind: "system", text: `message-${id}`,
+    }));
+    const contentRef = createRef<DOMElement>();
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 80, rows: 8 });
+    let output = "";
+    stdout.on("data", (chunk) => { output = chunk.toString(); });
+    const frame = (offset: number) => createElement(Box, { flexDirection: "column", maxHeight: 8 },
+      createElement(TranscriptViewport, { entries, active: [], spinner: "", width: 80, offset, viewportHeight: 7, contentRef }),
+      createElement(Box, { flexShrink: 0 }, createElement(Text, null, "input stays visible")),
+    );
+    const instance = render(frame(0), { stdout, debug: true, patchConsole: false });
+    try {
+      expect(output).toContain("message-0");
+      expect(contentRef.current?.yogaNode?.getComputedHeight()).toBe(480);
+      expect(contentRef.current?.childNodes.length).toBeLessThan(6);
+
+      instance.rerender(frame(384));
+      await vi.waitFor(() => expect(output).toContain("message-192"));
+      expect(output).not.toContain("message-191");
+      expect(output).toContain("input stays visible");
+      expect(contentRef.current?.yogaNode?.getComputedHeight()).toBe(480);
+      expect(contentRef.current?.childNodes.length).toBeLessThan(6);
+    } finally {
+      instance.unmount();
+    }
+  });
+
   it("estimates markdown heights including block margins", () => {
     const lines = estimateEntryLines(
       { id: 1, kind: "assistant", text: "# H\n\npara one\n\npara two" },
       80,
       false,
     );
-    expect(lines).toBe(7);
+    expect(lines).toBe(6);
   });
 });
 
-describe("fullscreen mouse wheel", () => {
-  it("reads split and repeated wheel reports and ignores clicks, releases, and pasted reports", () => {
+describe("fullscreen mouse reports", () => {
+  it("reads clicks and split wheel reports while ignoring releases and pasted reports", () => {
     const directions: number[] = [];
-    const read = createMouseWheelReader((direction) => directions.push(direction));
+    const clicks: number[] = [];
+    const read = createMouseReader((direction) => directions.push(direction), (row) => clicks.push(row));
     read("\x1b[<6");
     read("4;10;5M\x1b[<65;10;5M\x1b[<81;10;5M");
     read("\x1b[<0;10;5M\x1b[<64;10;5m\x1b[20");
-    read("0~\x1b[<64;10;5M\x1b[201~\x1b[<64;10;5M");
+    read("0~\x1b[<64;10;5M\x1b[<0;10;8M\x1b[201~\x1b[<64;10;5M");
     expect(directions).toEqual([-1, 1, 1, -1]);
+    expect(clicks).toEqual([4]);
+  });
+});
+
+describe("completed work details", () => {
+  it.each([true, false])("toggles tool details while keeping the final reply with alternateScreen=%s", async (alternateScreen) => {
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let frame = "";
+    stdout.on("data", (chunk) => {
+      const output = stripVTControlCharacters(chunk.toString());
+      if (output.trim()) frame = output;
+    });
+    const cwd = "/tmp/transcript-work-project";
+    const entries: Entry[] = [
+      { id: 1, kind: "user", text: "Inspect the file" },
+      { id: 2, kind: "work", elapsedMs: 63_000 },
+      { id: 3, kind: "tool", name: "read_file", argsSummary: "source.ts", status: "done", result: "hidden source contents", workId: 2 },
+      { id: 4, kind: "assistant", text: "Inspection complete." },
+    ];
+    const instance = render(createElement(App, {
+      getProvider: () => { throw new Error("transcript should not need a provider"); },
+      providerStatuses: [],
+      initialProviderId: "custom",
+      initialTheme: getTheme("midnight", cwd)!,
+      cwd,
+      buildPrompt: () => "",
+      session: new SessionStore("transcript-work-test"),
+      initialEntries: entries,
+      initialModel: "test-model",
+      initialPermissionMode: "plan",
+      alternateScreen,
+      maxSteps: 1,
+      resumed: true,
+    }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+
+    try {
+      await vi.waitFor(() => expect(frame).toContain("Worked for 1m3s"));
+      expect(frame).toContain("Inspection complete.");
+      expect(frame).not.toContain("read_file");
+      stdin.write("\x0f");
+      await vi.waitFor(() => expect(frame).toContain("hidden source contents"));
+      expect(frame).toContain("Inspection complete.");
+      stdin.write("\x0f");
+      await vi.waitFor(() => expect(frame).not.toContain("read_file"));
+      if (alternateScreen) {
+        const row = frame.split("\n").findIndex((line) => line.includes("Worked for")) + 1;
+        stdin.write(`\x1b[<0;5;${row}M`);
+        await vi.waitFor(() => expect(frame).toContain("hidden source contents"));
+        stdin.write("\x0f");
+        await vi.waitFor(() => expect(frame).not.toContain("read_file"));
+        stdin.write("\x06");
+        await vi.waitFor(() => expect(frame).toContain("Type to search"));
+        stdin.write("hidden source");
+        await vi.waitFor(() => expect(frame).toContain("1/1"));
+        stdin.write("\r");
+        await vi.waitFor(() => expect(frame).toContain("hidden source contents"));
+      }
+    } finally {
+      instance.unmount();
+    }
+  });
+});
+
+describe("thinking level controls", () => {
+  it("Ctrl+T cycles the level and /thinking sets it, notifying the owner", async () => {
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let frame = "";
+    stdout.on("data", (chunk) => {
+      const output = stripVTControlCharacters(chunk.toString());
+      if (output.trim()) frame = output;
+    });
+    const cwd = "/tmp/thinking-project";
+    const changes: string[] = [];
+    const instance = render(createElement(App, {
+      getProvider: () => { throw new Error("thinking controls should not need a provider"); },
+      providerStatuses: [],
+      initialProviderId: "openai",
+      initialTheme: getTheme("midnight", cwd)!,
+      cwd,
+      buildPrompt: () => "",
+      session: new SessionStore("thinking-test"),
+      initialModel: "test-model",
+      initialPermissionMode: "plan",
+      initialThinkingLevel: "off",
+      onThinkingLevelChange: (level) => changes.push(level),
+      alternateScreen: true,
+      maxSteps: 1,
+      resumed: false,
+    }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+
+    try {
+      await vi.waitFor(() => expect(frame).toContain("Type a message"));
+      expect(frame).not.toContain("think:");
+      stdin.write("\x14"); // Ctrl+T: off → low
+      await vi.waitFor(() => expect(changes).toEqual(["low"]));
+      await vi.waitFor(() => expect(frame).toContain("think:low"));
+
+      stdin.write("/thinking high");
+      await vi.waitFor(() => expect(frame).toContain("/thinking high"));
+      for (let i = 0; i < 5 && !changes.includes("high"); i++) {
+        stdin.write("\r");
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await vi.waitFor(() => expect(changes).toEqual(["low", "high"]));
+      await vi.waitFor(() => expect(frame).toContain("think:high"));
+    } finally {
+      instance.unmount();
+    }
   });
 });
 
@@ -611,8 +811,8 @@ describe("component smoke renders", () => {
     };
     expect(todoProgress(store)).toEqual({ done: 1, live: 3 });
     const frame = await renderFrame(createElement(TodoPanel, { store, width: 80 }));
-    expect(frame).toContain("☑ 1/3");
-    expect(frame).toContain("▸ ▶ Implement feature");
+    expect(frame).toContain("▤ Tasks 1/3");
+    expect(frame).toContain("▶ Implement feature");
     expect(frame).toContain("○ Run tests");
     expect(frame).not.toContain("Explore codebase");
     expect(frame).not.toContain("Dropped idea");
@@ -622,7 +822,7 @@ describe("component smoke renders", () => {
     const frame = await renderFrame(
       createElement(TodoPanel, { store: { items: [], nextId: 1 }, width: 80 }),
     );
-    expect(frame).not.toContain("☑");
+    expect(frame).not.toContain("▤");
   });
 
   it("renders cache percent, cached tokens, write tokens and cost in the status bar", async () => {

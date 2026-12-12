@@ -7,6 +7,7 @@ import { runAgent } from "../src/agent/loop.js";
 import type { Provider, ProviderMessage } from "../src/agent/types.js";
 import { MODEL_TOOL_RESULT_CHARS } from "../src/config/constants.js";
 import { countOccurrences, truncate } from "../src/util.js";
+import { entriesFromMessages } from "../src/tui/state.js";
 
 let home: string;
 beforeEach(() => {
@@ -33,6 +34,34 @@ describe("session store", () => {
       { role: "user", content: "again" },
     ]);
     expect(SessionStore.latestId()).toBe("test-session");
+  });
+
+  it("replays a completed turn with its elapsed time and drops that time on rewind", () => {
+    const session = new SessionStore("completed-turn");
+    session.appendMessage({ role: "user", content: "inspect the file" });
+    session.appendMessage({
+      role: "assistant",
+      content: "I will read it.",
+      tool_calls: [{ id: "read", type: "function", function: { name: "read_file", arguments: '{"path":"file.ts"}' } }],
+    });
+    session.appendMessage({ role: "tool", content: "original contents", tool_call_id: "read", name: "read_file" });
+    session.appendMessage({ role: "user", content: "also check its name" });
+    session.appendMessage({ role: "assistant", content: "Inspection complete." });
+    session.appendCompletedTurn({ fromMessage: 0, elapsedMs: 123_000 });
+
+    const { messages, completedTurns } = session.loadTranscript();
+    const entries = entriesFromMessages(messages, 1, completedTurns);
+    const work = entries[1];
+    expect(work).toMatchObject({ kind: "work", elapsedMs: 123_000 });
+    expect(entries.find((entry) => entry.kind === "tool")).toMatchObject({
+      argsSummary: "file.ts", result: "original contents", workId: work.id,
+    });
+    expect(entries.at(-1)).toMatchObject({ kind: "assistant", text: "Inspection complete." });
+    expect(entries.at(-1)?.workId).toBeUndefined();
+    expect(session.loadContextMessages()).toEqual(messages);
+
+    session.truncateContext(3);
+    expect(session.loadTranscript().completedTurns.size).toBe(0);
   });
 
   it("reuses the checkpoint on the next request and keeps the original tool output searchable", async () => {

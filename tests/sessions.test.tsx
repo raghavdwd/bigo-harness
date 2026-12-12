@@ -12,6 +12,7 @@ import {
 } from "../src/session.js";
 import { filterSessions, formatSessionTime, SessionPicker } from "../src/tui/SessionPicker.js";
 import { entriesFromMessages } from "../src/tui/state.js";
+import { TranscriptViewport } from "../src/tui/Transcript.js";
 
 let home: string;
 let sessions: string;
@@ -105,6 +106,47 @@ describe("entriesFromMessages", () => {
       { role: "tool", content: "Error in bash: boom", tool_call_id: "x", name: "bash" },
     ]);
     expect(entries[0]).toMatchObject({ kind: "tool", status: "error" });
+  });
+
+  it("replays background Bash notifications as tool cards with decoded output", () => {
+    const entries = entriesFromMessages([
+      { role: "user", content: "Run the checks" },
+      { role: "user", content: [
+        "<bash_notification>",
+        "<task_id>bash-13</task_id>",
+        "<command>cd web &amp;&amp; npm test 2&gt;&amp;1</command>",
+        "<status>exit 0 · 69s</status>",
+        "<output>2 &lt; 3 &amp;&amp; 4 &gt; 3\nAll checks passed</output>",
+        "</bash_notification>",
+      ].join("\n") },
+      { role: "user", content: [
+        "<bash_notification>",
+        "<task_id>bash-14</task_id>",
+        "<command>npm run build</command>",
+        "<status>exit 1 · 45s</status>",
+        "</bash_notification>",
+      ].join("\n") },
+    ]);
+    expect(entries.slice(1)).toMatchObject([
+      { kind: "tool", name: "bash", status: "done", argsSummary: "bash-13 · exit 0 · 69s — cd web && npm test 2>&1",
+        result: "2 < 3 && 4 > 3\nAll checks passed" },
+      { kind: "tool", name: "bash", status: "error", argsSummary: "bash-14 · exit 1 · 45s — npm run build" },
+    ]);
+
+    const frame = (showFullResults: boolean) => renderToString(createElement(TranscriptViewport, {
+      entries, active: [], spinner: "", width: 90, offset: 0, showFullResults,
+    }), { columns: 90 });
+    expect(frame(false)).not.toContain("<bash_notification>");
+    expect(frame(false)).not.toContain("All checks passed");
+    expect(frame(true)).toContain("2 < 3 && 4 > 3");
+    expect(frame(true)).toContain("All checks passed");
+  });
+
+  it("keeps ordinary user text that mentions a Bash notification", () => {
+    const text = "<bash_notification> example from the docs";
+    expect(entriesFromMessages([{ role: "user", content: text }])).toEqual([
+      { id: 1, kind: "user", text },
+    ]);
   });
 });
 

@@ -25,6 +25,11 @@ interface ContextUpdate {
   content: string;
 }
 
+export interface CompletedTurn {
+  fromMessage: number;
+  elapsedMs: number;
+}
+
 export interface SessionInfo {
   id: string;
   file: string;
@@ -263,6 +268,15 @@ export class SessionStore {
     return this.readMessages(true);
   }
 
+  loadTranscript(): { messages: Message[]; completedTurns: Map<number, CompletedTurn> } {
+    const completedTurns = new Map<number, CompletedTurn>();
+    return { messages: this.readMessages(false, completedTurns), completedTurns };
+  }
+
+  appendCompletedTurn(turn: CompletedTurn): void {
+    this.append({ type: "turn_completed", ...turn });
+  }
+
   /** Number of `clear` events in this session (checkpoint clear-epoch). */
   clearEpoch(): number {
     let epoch = 0;
@@ -320,18 +334,27 @@ export class SessionStore {
     if (updates.length) this.append({ type: "context_checkpoint", updates });
   }
 
-  private readMessages(forContext: boolean): Message[] {
+  private readMessages(forContext: boolean, completedTurns?: Map<number, CompletedTurn>): Message[] {
     if (!fs.existsSync(this.file)) return [];
     const messages: Message[] = [];
     for (const line of fs.readFileSync(this.file, "utf8").split("\n").filter(Boolean)) {
       try {
         const ev = JSON.parse(line);
-        if (ev.type === "clear") messages.length = 0;
-        else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
+        if (ev.type === "clear") {
+          messages.length = 0;
+          completedTurns?.clear();
+        } else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
           messages.length = Math.min(messages.length, Math.max(0, ev.toMessageCount));
+          for (const index of completedTurns?.keys() ?? []) {
+            if (index >= messages.length) completedTurns?.delete(index);
+          }
         } else if (ev.type === "message") {
           const message = ev.message as Message;
           messages.push(forContext ? limitToolResultForContext(message) : message);
+        } else if (ev.type === "turn_completed" && completedTurns &&
+          Number.isInteger(ev.fromMessage) && ev.fromMessage >= 0 && ev.fromMessage < messages.length &&
+          Number.isFinite(ev.elapsedMs) && ev.elapsedMs >= 0) {
+          completedTurns.set(messages.length - 1, { fromMessage: ev.fromMessage, elapsedMs: ev.elapsedMs });
         } else if (forContext && ev.type === "context_checkpoint" && Array.isArray(ev.updates)) {
           for (const update of ev.updates as ContextUpdate[]) {
             if (!Number.isInteger(update.index) || typeof update.content !== "string") continue;

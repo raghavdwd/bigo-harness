@@ -30,15 +30,16 @@ In a terminal, the Ink TUI opens with a five-row BIGO wordmark and the current p
 - **Image paste on Linux** — copy an image, then press **Ctrl+V** to attach it. Press **Esc** to remove the latest attachment or **Enter** to send with optional text. BigO reads PNG, JPEG, and WebP through `wl-paste` on Wayland or `xclip` on X11. Each image can be up to 5 MiB. A request can carry up to 8 images and 10 MiB of image data. Images are saved privately alongside the session and sent to the selected vision-capable model again as follow-up context when you resume.
 - **Follow-up suggestion** — after each response, a ghost suggestion (predicted next message, generated in the background) appears in the empty input. Press **Tab**, Right-arrow, or End to accept it, or Esc to dismiss. Disable with `--no-suggestions` or `BIGO_SUGGESTIONS=0`.
 - **Status bar** — spinner + elapsed while running, model, cumulative tokens/cost, permission mode.
+- **Exit summary** — when you leave the TUI, BigO prints the active session’s first prompt and its `bigo --session <id>` resume command in your terminal.
 - **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
-- **Collapsed tool results** — finished tool calls show only a `ctrl+o to see full result` hint; press **Ctrl+O** to expand/collapse full results (the status bar shows `ctrl+o full` while expanded).
+- **Completed turn activity** — after a turn completes, a `Worked for …` line sits above the final reply. Click it in fullscreen mode with mouse reporting on, or press **Ctrl+O** to toggle the latest turn’s tool calls and output. In inline mode, **Ctrl+O** opens the details below the transcript. **Ctrl+F** can still find text inside folded tool output.
 - **Interrupt** — Ctrl-C cancels the current run (provider request abort + running shell commands are killed via a threaded `AbortSignal`); Ctrl-C again / Ctrl-D exits when idle.
 
 Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; one-shot and `--print` modes are unchanged. `--tui` forces the TUI, `--no-tui` forces the REPL.
 
 ## Themes
 
-The TUI is fully themed (accents, borders, diff/code highlights, status bar) — panels use borders and foreground colors only, with no filled background strips (selection, diff and code-block highlights excepted). Built-ins: `midnight` (default), `ember`, `dracula`, `matrix`, `mono`. In the TUI, `/theme` opens a searchable picker (↑/↓ + Enter, with palette swatches); `/theme <name>` switches directly in TUI/REPL. Also `--theme <name>` or `BIGO_THEME`; the choice persists in `~/.bigo/config.json`.
+The TUI theme controls accents, borders, code and diff colors, and the subtle `userBg` behind user messages. Built-ins include `midnight` (default), `ember`, `dracula`, `matrix`, and `mono`. In the TUI, `/theme` opens a searchable picker with palette swatches (↑/↓ + Enter). Use `/theme <name>` to switch directly, or set the theme with `--theme <name>` or `BIGO_THEME`. BigO saves the selected theme in `~/.bigo/config.json`.
 
 Custom themes are plain JSON files — **BigO can create its own**: ask it to write `.bigo/themes/ocean.json` (project-local, so its file tools can reach it) or drop one in `~/.bigo/themes/` yourself, then `/theme ocean`. Project themes override global ones with the same name. Partial files are fine — unspecified colors fall back to Midnight, invalid values are ignored:
 
@@ -46,7 +47,7 @@ Custom themes are plain JSON files — **BigO can create its own**: ask it to wr
 {
   "name": "ocean",
   "label": "Ocean",
-  "colors": { "accent": "#12b5e5", "heading": "#4dd0e1", "success": "#69f0ae" }
+  "colors": { "accent": "#12b5e5", "heading": "#4dd0e1", "success": "#69f0ae", "userBg": "#23303a" }
 }
 ```
 
@@ -275,9 +276,12 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --tui / --no-tui              force TUI / force readline REPL (interactive)
   --inline                      TUI inline rendering (terminal scrollback; default: alternate screen)
   --no-subagents                disable the delegate tool
+  --thinking <level>            reasoning effort off|low|medium|high (default off; also BIGO_THINKING)
 ```
 
-REPL commands: `/help`, `/model [id]`, `/tools`, `/session`, `/rewind [<n>]`, `/undo`, `/clear`, `/exit`.
+REPL commands: `/help`, `/model [id]`, `/thinking [level]`, `/tools`, `/session`, `/rewind [<n>]`, `/undo`, `/clear`, `/exit`.
+
+**Thinking levels:** `/thinking <level>` (TUI and REPL) or **Ctrl+T** in the TUI cycles `off → low → medium → high`. The level is sent as `reasoning: {effort}` to OpenRouter and `reasoning_effort` to OpenAI/Groq/Together/DeepSeek/Command Code; Mistral/Ollama/LM Studio/custom don't accept it (nothing is sent). Gateways that reject the field get one automatic retry without it. The level persists in `~/.bigo/config.json` and shows in the status bar as `think:<level>`.
 System prompt includes the cwd, a shallow file tree, and `AGENTS.md`/`README.md` when present.
 
 ## Project structure

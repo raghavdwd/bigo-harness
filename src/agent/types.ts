@@ -1,4 +1,5 @@
 import type { ImageAttachment } from "../images.js";
+import type { ThinkingLevel } from "../thinking.js";
 
 export interface ToolCall {
   id: string;
@@ -114,6 +115,8 @@ export interface Provider {
   getPricing?(model: string): Promise<Pricing | undefined>;
   /** List models available from this backend (for provider/model pickers). */
   listModels?(): Promise<ModelInfo[]>;
+  /** Set the reasoning/thinking effort for subsequent calls (no-op if unsupported). */
+  setThinkingLevel?(level: ThinkingLevel): void;
 }
 
 export type PermissionRequest = {

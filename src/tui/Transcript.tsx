@@ -1,9 +1,11 @@
-import { Box, Static, Text, type DOMElement } from "ink";
-import { memo, type Ref } from "react";
+import { Box, Static, Text, useIsScreenReaderEnabled, type DOMElement } from "ink";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import stringWidth from "string-width";
-import { DIFF_PREVIEW_LINES } from "../config/constants.js";
+import { DIFF_PREVIEW_LINES, TRANSCRIPT_PAGE_SIZE } from "../config/constants.js";
+import { ICONS, toolIcon } from "./icons.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./logo.js";
 import { Markdown, estimateMarkdownTableLines, readMarkdownTable } from "./markdown.js";
+import { formatElapsed } from "./StatusBar.js";
 import { imageAttachmentLabel, type Entry } from "./state.js";
 import { useTheme } from "./theme.js";
 import type { Theme, ThemeColors } from "./themes.js";
@@ -72,16 +74,16 @@ function ToolCard({
 }) {
   const theme = useTheme();
   const c = theme.colors;
-  const icon = entry.status === "running" ? spinner : entry.status === "done" ? "✓" : "✗";
+  const icon = entry.status === "running" ? spinner : ICONS[entry.status];
+  const category = toolIcon(entry.name);
   const color = entry.status === "done" ? c.success : entry.status === "error" ? c.error : c.accent;
   const isBash = entry.name === "bash";
-  const showHint = isBash && entry.status === "running";
-  // Collapsed bash cards are one line: flattened, width-truncated command. The full
-  // command and output appear only when expanded (Ctrl+O), via preview + result.
+  const backgroundHint = width >= 48 ? " · Ctrl+B to background" : " · Ctrl+B";
+  const hint = isBash && entry.status === "running" ? backgroundHint : "";
   const flatSummary = entry.argsSummary.replace(/\s*\n\s*/g, " ");
   const summary =
     isBash && !expanded
-      ? truncateLine(flatSummary, Math.max(4, width - 11 - (showHint ? " · Ctrl+B to background".length : 0)))
+      ? truncateLine(flatSummary, width - stringWidth(`${icon} ${category} ${entry.name} ${hint}`) - 3)
       : flatSummary;
   return (
     <Box
@@ -90,12 +92,11 @@ function ToolCard({
       borderLeftColor={color}
       paddingX={1}
     >
-      <Text>
-        <Text color={color} bold>{icon}</Text> <Text bold color={c.text}>{entry.name}</Text>{" "}
-        <Text color={c.muted}>{summary}</Text>
-        {showHint && (
-          <Text color={c.muted}> · Ctrl+B to background</Text>
-        )}
+      <Text wrap={expanded ? "wrap" : "truncate-end"}>
+        <Text color={color} bold aria-label={entry.status}>{icon}</Text>{" "}
+        <Text color={c.info} aria-hidden>{category} </Text>
+        <Text bold color={c.text}>{entry.name}</Text>
+        <Text color={c.muted}>{summary ? ` ${summary}` : ""}{hint}</Text>
       </Text>
       {entry.preview && (!isBash || expanded) && <DiffText text={entry.preview} maxLines={expanded ? Infinity : DIFF_PREVIEW_LINES} />}
       {entry.status !== "running" &&
@@ -130,21 +131,21 @@ function SubagentCard({
 }) {
   const theme = useTheme();
   const c = theme.colors;
-  const icon =
-    entry.status === "running" ? spinner : entry.status === "done" ? "✓" : entry.status === "cancelled" ? "⊘" : "✗";
+  const icon = entry.status === "running" ? spinner : ICONS[entry.status];
   const color =
     entry.status === "done" ? c.success : entry.status === "running" ? c.accent : c.error;
   const body = entry.result ?? entry.resultPreview;
   return (
     <Box flexDirection="column" borderLeft borderLeftColor={color} paddingX={1}>
-      <Text>
-        <Text color={color} bold>{icon}</Text>{" "}
+      <Text wrap={expanded ? "wrap" : "truncate-end"}>
+        <Text color={color} bold aria-label={entry.status}>{icon}</Text>{" "}
+        <Text color={c.info} aria-hidden>{ICONS.subagent} </Text>
         <Text bold color={c.text}>{entry.subagentType}</Text>
         <Text color={c.muted}> subagent · {entry.taskId}</Text>
         {entry.description ? <Text color={c.muted}> — {entry.description}</Text> : null}
       </Text>
       {entry.status === "running" && (
-        <Text color={c.muted}>{"  "}{entry.activity ? `↳ ${entry.activity}` : "running…"}</Text>
+        <Text color={c.muted}>{"  "}{entry.activity ? `${ICONS.subagent} ${entry.activity}` : "running…"}</Text>
       )}
       {entry.status !== "running" &&
         body &&
@@ -209,22 +210,38 @@ export function latestExpandableId(entries: Entry[], active: Entry[]): number | 
   return undefined;
 }
 
+function toolSpacing(previous: Entry | undefined): number {
+  return previous?.kind === "tool" || previous?.kind === "subagent" ? 0 : 1;
+}
+
 export function EntryView({
   entry,
   spinner,
   width = 80,
   showFullResults = false,
   showExpandHint = false,
+  toolMarginTop = 1,
 }: {
   entry: Entry;
   spinner: string;
   width?: number;
   showFullResults?: boolean;
   showExpandHint?: boolean;
+  toolMarginTop?: number;
 }) {
   const theme: Theme = useTheme();
   const c = theme.colors;
   switch (entry.kind) {
+    case "work":
+      return (
+        <Box marginTop={1} paddingLeft={1}>
+          <Text color={c.muted} wrap="truncate-end">
+            <Text color={c.accent} aria-label={showFullResults ? "Expanded" : "Collapsed"}>
+              {showFullResults ? ICONS.expanded : ICONS.collapsed}
+            </Text>{" "}{entry.elapsedMs === undefined ? "Work details" : `Worked for ${formatElapsed(entry.elapsedMs)}`} · Ctrl+O
+          </Text>
+        </Box>
+      );
     case "welcome": {
       const showWordmark = width >= WORDMARK_MIN_WIDTH;
       const stacked = showWordmark && width < WORDMARK_SIDE_BY_SIDE_WIDTH;
@@ -258,7 +275,7 @@ export function EntryView({
     }
     case "subagent":
       return (
-        <Box marginTop={1}>
+        <Box marginTop={toolMarginTop}>
           <SubagentCard entry={entry} spinner={spinner} expanded={showFullResults} showExpandHint={showExpandHint} />
         </Box>
       );
@@ -266,15 +283,20 @@ export function EntryView({
       return (
         <Box
           marginTop={1}
+          alignSelf="flex-start"
+          maxWidth={width}
+          backgroundColor={c.userBg}
           borderLeft
           borderLeftColor={c.accent}
           paddingX={1}
         >
           <Text>
-            <Text color={c.accent} bold>❯ </Text>
+            <Text color={c.accent} bold aria-hidden>{ICONS.prompt} </Text>
             <Text color={c.text} bold>{entry.text}</Text>
             {entry.imageCount ? (
-              <Text color={c.muted}>{entry.text ? " " : ""}{imageAttachmentLabel(entry.imageCount)}</Text>
+              <Text color={c.muted}>
+                {entry.text ? " " : ""}<Text aria-hidden>{ICONS.attachment} </Text>{imageAttachmentLabel(entry.imageCount)}
+              </Text>
             ) : null}
           </Text>
         </Box>
@@ -287,7 +309,7 @@ export function EntryView({
       );
     case "tool":
       return (
-        <Box marginTop={1}>
+        <Box marginTop={toolMarginTop}>
           <ToolCard entry={entry} spinner={spinner} expanded={showFullResults} showExpandHint={showExpandHint} width={width} />
         </Box>
       );
@@ -310,6 +332,7 @@ export function PermissionPrompt({
   return (
     <Box marginTop={1} borderLeft borderLeftColor={c.warning} paddingX={1}>
       <Text>
+        <Text color={c.warning} bold aria-hidden>{ICONS.question} </Text>
         {subagentLabel && (
           <>
             <Text color={c.warning} bold>{subagentLabel} asks: </Text>
@@ -333,7 +356,7 @@ function wrappedLines(text: string, w: number): number {
 
 function estimateMarkdownLines(text: string, width: number): number {
   let lines = 0;
-  let blocks = 0;
+  let hasContent = false;
   let inFence = false;
   let inPara = false;
   let inQuote = false;
@@ -351,44 +374,54 @@ function estimateMarkdownLines(text: string, width: number): number {
       inQuote = false;
       continue;
     }
+    const marginTop = hasContent ? 1 : 0;
+    hasContent = true;
     const table = readMarkdownTable(source, index);
     if (table) {
-      lines += estimateMarkdownTableLines(table, width);
+      lines += estimateMarkdownTableLines(table, width, marginTop);
       index = table.next - 1;
       inPara = inQuote = false;
       continue;
     }
     lines += wrappedLines(raw, width);
     if (/^```/.test(line)) {
-      blocks++;
+      lines += marginTop;
       inFence = true;
+      inPara = inQuote = false;
     } else if (/^#{1,6}\s/.test(line) || /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
-      blocks++;
+      lines += marginTop;
       inPara = inQuote = false;
     } else if (/^\s*>/.test(line)) {
-      if (!inQuote) blocks++;
+      if (!inQuote) lines += marginTop;
       inQuote = true;
       inPara = false;
     } else if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
       inPara = inQuote = false; // list items have no block margin
     } else {
-      if (!inPara) blocks++;
+      if (!inPara) lines += marginTop;
       inPara = true;
       inQuote = false;
     }
   }
-  return lines + blocks;
+  return lines;
 }
 
 /** Rough rendered height of an entry, used to keep the dynamic region within the terminal. */
-export function estimateEntryLines(entry: Entry, width: number, expanded: boolean): number {
+export function estimateEntryLines(
+  entry: Entry,
+  width: number,
+  expanded: boolean,
+  { toolMarginTop = 1, showExpandHint = false }: { toolMarginTop?: number; showExpandHint?: boolean } = {},
+): number {
   switch (entry.kind) {
+    case "work":
+      return 2;
     case "welcome":
       if (width < WORDMARK_MIN_WIDTH) return 2;
       return 1 + BIGO_LOGO_LINES.length + (width < WORDMARK_SIDE_BY_SIDE_WIDTH ? 2 : 0);
     case "user":
       return 1 + wrappedLines(
-        entry.imageCount ? `${entry.text}${entry.text ? " " : ""}${imageAttachmentLabel(entry.imageCount)}` : entry.text,
+        entry.imageCount ? `${entry.text}${entry.text ? " " : ""}${ICONS.attachment} ${imageAttachmentLabel(entry.imageCount)}` : entry.text,
         width - 4,
       );
     case "assistant":
@@ -396,14 +429,15 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
     case "system":
       return 1 + wrappedLines(entry.text, width - 3);
     case "subagent": {
-      let lines = 2;
-      if (entry.status !== "running" && (entry.result ?? entry.resultPreview)) {
-        lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : 1;
+      let lines = 1 + toolMarginTop;
+      if (entry.status === "running") return lines + 1;
+      if (entry.result ?? entry.resultPreview) {
+        lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : Number(showExpandHint);
       }
       return lines;
     }
     case "tool": {
-      let lines = 2;
+      let lines = 1 + toolMarginTop;
       if (entry.preview && !(entry.name === "bash" && !expanded)) {
         if (entry.name === "bash") {
           lines += wrappedLines(entry.preview, width - 6);
@@ -413,7 +447,7 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
         }
       }
       if (entry.status !== "running" && (entry.result ?? entry.resultPreview)) {
-        lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : 1;
+        lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : Number(showExpandHint);
       }
       return lines;
     }
@@ -430,48 +464,166 @@ interface TranscriptProps {
 
 const ViewportEntry = memo(EntryView);
 
-export function TranscriptViewport({
+function transcriptPages(entries: Entry[]): Entry[][] {
+  const pages: Entry[][] = [];
+  for (let start = 0; start < entries.length; start += TRANSCRIPT_PAGE_SIZE) {
+    pages.push(entries.slice(start, start + TRANSCRIPT_PAGE_SIZE));
+  }
+  return pages;
+}
+
+interface PageMeasurement {
+  entries: Entry[];
+  width: number;
+  expanded: boolean;
+  hintId?: number;
+  focusedId?: number;
+  firstToolMargin: number;
+  height: number;
+}
+
+export const TranscriptViewport = memo(function TranscriptViewport({
   entries,
   active,
   spinner,
   width,
   showFullResults = false,
   offset,
+  viewportHeight,
   viewportRef,
   contentRef,
   focusedEntryId,
   focusedEntryRef,
+  foldCompletedWork = false,
+  expandedWorkId,
+  workNodes,
 }: TranscriptProps & {
   offset: number;
+  viewportHeight?: number;
   viewportRef?: Ref<DOMElement>;
   contentRef?: Ref<DOMElement>;
   focusedEntryId?: number;
-  focusedEntryRef?: Ref<DOMElement>;
+  focusedEntryRef?: RefObject<DOMElement | null>;
+  foldCompletedWork?: boolean;
+  expandedWorkId?: number;
+  workNodes?: Map<number, DOMElement>;
 }) {
-  const hintEntryId = latestExpandableId(entries, active);
+  const screenReaderEnabled = useIsScreenReaderEnabled();
+  const windowed = viewportHeight !== undefined && !screenReaderEnabled;
+  const completedPages = useMemo(() => transcriptPages(entries), [entries]);
+  const activePages = useMemo(() => transcriptPages(active), [active]);
+  const visible = useCallback((entry: Entry) => {
+    if (!foldCompletedWork || entry.id === focusedEntryId) return true;
+    if (entry.workId !== undefined) return entry.workId === expandedWorkId;
+    return entry.kind !== "tool" || !entry.detailOnly;
+  }, [foldCompletedWork, expandedWorkId, focusedEntryId]);
+  const completedHint = useMemo(() => latestExpandableId(entries.filter(visible), []), [entries, visible]);
+  const hintEntryId = useMemo(() => latestExpandableId([], active.filter(visible)) ?? completedHint,
+    [active, completedHint, visible]);
+  const measurements = useRef(new WeakMap<Entry, PageMeasurement>());
+  const pageNodes = useRef(new Map<Entry, DOMElement>());
+  const [layoutVersion, setLayoutVersion] = useState(0);
+
+  const pages = useMemo(() => {
+    let previous: Entry | undefined;
+    return [...completedPages, ...activePages].flatMap((source) => {
+      const pageEntries = foldCompletedWork ? source.filter(visible) : source;
+      if (!pageEntries.length) return [];
+      const first = source[0];
+      const firstToolMargin = toolSpacing(previous);
+      previous = pageEntries.at(-1);
+      const expanded = showFullResults && pageEntries.some((entry) => entry.kind === "tool" || entry.kind === "subagent");
+      const hintId = expanded ? undefined : pageEntries.find((entry) => entry.id === hintEntryId)?.id;
+      const focusedId = pageEntries.find((entry) => entry.id === focusedEntryId)?.id;
+      const cached = windowed ? measurements.current.get(first) : undefined;
+      const height = cached && cached.width === width && cached.expanded === expanded &&
+        cached.hintId === hintId && cached.focusedId === focusedId && cached.firstToolMargin === firstToolMargin &&
+        (cached.entries === pageEntries || (cached.entries.length === pageEntries.length &&
+          cached.entries.every((entry, index) => entry === pageEntries[index])))
+        ? cached.height
+        : undefined;
+      return [{ first, entries: pageEntries, width, expanded, hintId, focusedId, firstToolMargin, height }];
+    });
+  }, [completedPages, activePages, width, showFullResults, hintEntryId, focusedEntryId, windowed, layoutVersion,
+    foldCompletedWork, visible]);
+
+  useLayoutEffect(() => {
+    if (!windowed) return;
+    let measured = false;
+    for (const page of pages) {
+      if (page.height !== undefined) continue;
+      const height = pageNodes.current.get(page.first)?.yogaNode?.getComputedHeight();
+      if (height === undefined) continue;
+      measurements.current.set(page.first, { ...page, height });
+      measured = true;
+    }
+    if (measured) setLayoutVersion((version) => version + 1);
+  }, [pages, windowed]);
+
+  const children: ReactNode[] = [];
+  let top = 0;
+  let gap = 0;
+  const bottom = offset + Math.max(1, viewportHeight ?? 1);
+  for (const page of pages) {
+    const { first, entries: pageEntries, expanded, hintId, focusedId, firstToolMargin, height } = page;
+    // Measured offscreen pages keep their exact height without mounting their entries.
+    if (height !== undefined && focusedId === undefined && (top + height <= offset || top >= bottom)) {
+      gap += height;
+    } else {
+      if (gap) children.push(<Box key={`gap-${first.id}`} height={gap} flexShrink={0} />);
+      gap = 0;
+      children.push(
+        <Box
+          key={first.id}
+          ref={windowed && height === undefined ? (node) => {
+            if (node) pageNodes.current.set(first, node);
+            else pageNodes.current.delete(first);
+          } : undefined}
+          flexDirection="column"
+          flexShrink={0}
+        >
+          {pageEntries.map((entry, index) => {
+            const focused = entry.id === focusedId;
+            const workSummary = entry.kind === "work";
+            const view = (
+              <ViewportEntry
+                key={entry.id}
+                entry={entry}
+                spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
+                width={width}
+                showFullResults={workSummary ? entry.id === expandedWorkId : expanded || focused || entry.workId !== undefined}
+                showExpandHint={entry.id === hintId}
+                toolMarginTop={index === 0 ? firstToolMargin : toolSpacing(pageEntries[index - 1])}
+              />
+            );
+            return focused || (workSummary && workNodes) ? (
+              <Box
+                key={entry.id}
+                ref={(node) => {
+                  if (focused && focusedEntryRef) focusedEntryRef.current = node;
+                  if (workSummary && workNodes) {
+                    if (node) workNodes.set(entry.id, node);
+                    else workNodes.delete(entry.id);
+                  }
+                }}
+                flexDirection="column"
+                flexShrink={0}
+              >{view}</Box>
+            ) : view;
+          })}
+        </Box>,
+      );
+    }
+    top += height ?? 0;
+  }
+  if (gap) children.push(<Box key="trailing-gap" height={gap} flexShrink={0} />);
+
   return (
     <Box ref={viewportRef} flexDirection="column" width={width} overflowY="hidden" contentOffsetY={offset}>
-      <Box ref={contentRef} flexDirection="column" flexShrink={0}>
-        {[...entries, ...active].map((entry) => {
-          const focused = entry.id === focusedEntryId;
-          const view = (
-            <ViewportEntry
-              key={entry.id}
-              entry={entry}
-              spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
-              width={width}
-              showFullResults={showFullResults || focused}
-              showExpandHint={entry.id === hintEntryId}
-            />
-          );
-          return focused ? (
-            <Box key={entry.id} ref={focusedEntryRef} flexDirection="column" flexShrink={0}>{view}</Box>
-          ) : view;
-        })}
-      </Box>
+      <Box ref={contentRef} flexDirection="column" flexShrink={0}>{children}</Box>
     </Box>
   );
-}
+});
 
 export function Transcript({
   entries,
@@ -486,6 +638,8 @@ export function Transcript({
   chromeLines?: number;
 }) {
   const budget = height ? Math.max(4, height - chromeLines) : Number.POSITIVE_INFINITY;
+  const hintEntryId = latestExpandableId(entries, active);
+  const previousCompleted = entries.at(-1);
 
   // Inline: completed entries go to <Static> scrollback; the live region is
   // height-budgeted (no indicator line — it was the line Ink kept repainting
@@ -493,24 +647,42 @@ export function Transcript({
   let used = 0;
   let firstKept = active.length;
   for (let i = active.length - 1; i >= 0; i--) {
-    const lines = estimateEntryLines(active[i], width, showFullResults);
+    const lines = estimateEntryLines(active[i], width, showFullResults, {
+      toolMarginTop: toolSpacing(active[i - 1] ?? previousCompleted),
+      showExpandHint: active[i].id === hintEntryId,
+    });
     if (i < active.length - 1 && used + lines > budget) break;
     used += lines;
     firstKept = i;
   }
   const visibleActive = active.slice(firstKept);
-  const hintEntryId = latestExpandableId(entries, active);
 
   return (
     <Box flexDirection="column" width={width}>
       <Static items={entries}>
-        {(entry: Entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} showExpandHint={entry.id === hintEntryId} />
+        {(entry: Entry, index: number) => (
+          <EntryView
+            key={entry.id}
+            entry={entry}
+            spinner={spinner}
+            width={width}
+            showFullResults={showFullResults}
+            showExpandHint={entry.id === hintEntryId}
+            toolMarginTop={toolSpacing(entries[index - 1])}
+          />
         )}
       </Static>
       <Box flexDirection="column">
-        {visibleActive.map((entry) => (
-          <EntryView key={entry.id} entry={entry} spinner={spinner} width={width} showFullResults={showFullResults} showExpandHint={entry.id === hintEntryId} />
+        {visibleActive.map((entry, index) => (
+          <EntryView
+            key={entry.id}
+            entry={entry}
+            spinner={spinner}
+            width={width}
+            showFullResults={showFullResults}
+            showExpandHint={entry.id === hintEntryId}
+            toolMarginTop={toolSpacing(active[firstKept + index - 1] ?? previousCompleted)}
+          />
         ))}
       </Box>
     </Box>

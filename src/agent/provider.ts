@@ -8,6 +8,7 @@ import {
   RETRY_MAX_MS,
 } from "../config/constants.js";
 import type { ModelInfo, Pricing, Provider, ProviderMessage, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
+import type { ReasoningStyle, ThinkingLevel } from "../thinking.js";
 
 type DeltaToolCall = {
   index?: number;
@@ -118,6 +119,8 @@ export interface OpenRouterOptions {
   fallbackModel?: string;
   /** Drop live-list models that don't serve `/chat/completions` (per `supported_endpoints`). */
   chatCompletionsOnly?: boolean;
+  /** How this backend accepts a thinking level (default "effort"). */
+  reasoningStyle?: ReasoningStyle;
   sleepFn?: (ms: number) => Promise<void>;
   retryBaseMs?: number;
 }
@@ -157,6 +160,10 @@ export class OpenAICompatibleProvider implements Provider {
   private cachePrompt: boolean;
   private reportStreamUsage: boolean;
   private promptCacheKey: string | false | undefined;
+  private reasoningStyle: ReasoningStyle;
+  private thinkingLevel: ThinkingLevel = "off";
+  private thinkingDropped = false;
+  private reasoningSent = false;
   private pricingCache = new Map<string, Pricing | undefined>();
   private modelsCache?: Promise<ModelInfo[]>;
 
@@ -178,6 +185,7 @@ export class OpenAICompatibleProvider implements Provider {
     this.maxRetries = opts.maxRetries ?? DEFAULT_RETRIES;
     this.fallbackModel = opts.fallbackModel;
     this.chatCompletionsOnly = opts.chatCompletionsOnly ?? false;
+    this.reasoningStyle = opts.reasoningStyle ?? "effort";
     this.retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
@@ -265,6 +273,20 @@ export class OpenAICompatibleProvider implements Provider {
     this.fallbackModel = model;
   }
 
+  setThinkingLevel(level: ThinkingLevel): void {
+    this.thinkingLevel = level;
+    this.thinkingDropped = false;
+  }
+
+  private thinkingBodyFields(): Record<string, unknown> {
+    this.reasoningSent = false;
+    if (this.thinkingLevel === "off" || this.reasoningStyle === "none" || this.thinkingDropped) return {};
+    this.reasoningSent = true;
+    return this.reasoningStyle === "openrouter"
+      ? { reasoning: { effort: this.thinkingLevel } }
+      : { reasoning_effort: this.thinkingLevel };
+  }
+
   async getPricing(model: string): Promise<Pricing | undefined> {
     if (this.pricingCache.has(model)) return this.pricingCache.get(model);
     let pricing: Pricing | undefined;
@@ -321,6 +343,11 @@ export class OpenAICompatibleProvider implements Provider {
           this.promptCacheKey = false;
           continue;
         }
+        // Same self-healing for thinking fields a gateway rejects outright.
+        if ((pErr.status === 400 || pErr.status === 422) && this.reasoningSent && !this.thinkingDropped) {
+          this.thinkingDropped = true;
+          continue;
+        }
         if (!pErr.retryable || pErr.emitted || attempt >= this.maxRetries) throw pErr;
         await this.sleepFn(Math.min(this.retryBaseMs * 2 ** attempt, RETRY_MAX_MS));
       }
@@ -363,6 +390,7 @@ export class OpenAICompatibleProvider implements Provider {
           stream: true,
           ...(this.reportStreamUsage ? { stream_options: { include_usage: true } } : {}),
           ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          ...this.thinkingBodyFields(),
         }),
         signal: controller.signal,
       });

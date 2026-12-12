@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { derivePromptCacheKey, OpenRouterProvider, StreamAssembler } from "../src/agent/provider.js";
 import { estimateCost, type ToolDefinition } from "../src/agent/types.js";
+import { nextThinkingLevel, parseThinkingLevel } from "../src/thinking.js";
 
 describe("StreamAssembler", () => {
   it("assembles text and fragmented tool calls", () => {
@@ -179,6 +180,67 @@ describe("prompt_cache_key", () => {
     expect(out.content).toBe("ok");
     expect(bodies[0].prompt_cache_key).toBeDefined();
     expect(bodies[1]).not.toHaveProperty("prompt_cache_key");
+  });
+
+  it("sends thinking level in the provider's style, and nothing when off", async () => {
+    const bodies: any[] = [];
+    const fetchFn = (async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const or = new OpenRouterProvider("k", { fetchFn, reasoningStyle: "openrouter" });
+    or.setThinkingLevel("high");
+    await or.stream("m", sys, tools, () => {});
+    expect(bodies[0].reasoning).toEqual({ effort: "high" });
+    expect(bodies[0]).not.toHaveProperty("reasoning_effort");
+
+    const oa = new OpenRouterProvider("k", { fetchFn, reasoningStyle: "effort" });
+    oa.setThinkingLevel("low");
+    await oa.stream("m", sys, tools, () => {});
+    expect(bodies[1].reasoning_effort).toBe("low");
+
+    const off = new OpenRouterProvider("k", { fetchFn, reasoningStyle: "effort" });
+    await off.stream("m", sys, tools, () => {});
+    expect(bodies[2]).not.toHaveProperty("reasoning_effort");
+    expect(bodies[2]).not.toHaveProperty("reasoning");
+
+    const none = new OpenRouterProvider("k", { fetchFn, reasoningStyle: "none" });
+    none.setThinkingLevel("medium");
+    await none.stream("m", sys, tools, () => {});
+    expect(bodies[3]).not.toHaveProperty("reasoning_effort");
+    expect(bodies[3]).not.toHaveProperty("reasoning");
+  });
+
+  it("drops thinking fields and retries after a 400 rejection", async () => {
+    const bodies: any[] = [];
+    let calls = 0;
+    const fetchFn = (async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      calls++;
+      if (calls <= 2) {
+        return new Response(
+          JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const p = new OpenRouterProvider("k", { fetchFn, reasoningStyle: "effort" });
+    p.setThinkingLevel("medium");
+    const out = await p.stream("m", sys, tools, () => {});
+    expect(out.content).toBe("ok");
+    expect(bodies[0].reasoning_effort).toBe("medium");
+    // First retry drops the cache key, second drops the thinking field.
+    expect(bodies[1].reasoning_effort).toBe("medium");
+    expect(bodies[2]).not.toHaveProperty("reasoning_effort");
+    expect(bodies[2]).not.toHaveProperty("prompt_cache_key");
+
+    // Re-setting the level re-enables sending (and the gateway now accepts it).
+    p.setThinkingLevel("high");
+    await p.stream("m", sys, tools, () => {});
+    expect(bodies[3].reasoning_effort).toBe("high");
   });
 
   it("surfaces the error when the retry without the key also fails", async () => {

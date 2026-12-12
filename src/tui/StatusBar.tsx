@@ -1,9 +1,18 @@
 import { Box, Text } from "ink";
 import type { PermissionMode } from "../permissions.js";
+import type { ThinkingLevel } from "../thinking.js";
+import { ICONS } from "./icons.js";
 import { cachedPercent, formatCost, formatTokens, type UsageTotals } from "./state.js";
 import { useTheme } from "./theme.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+const PERMISSION_ICONS: Record<PermissionMode, string> = {
+  ask: ICONS.question,
+  "accept-edits": ICONS.edit,
+  plan: ICONS.file,
+  yolo: ICONS.warning,
+};
 
 export function formatElapsed(ms: number): string {
   const s = Math.floor(ms / 1000);
@@ -20,6 +29,7 @@ export function StatusBar({
   providerId,
   usage,
   permissionMode,
+  thinkingLevel,
   keyMissing,
   showFullResults,
   scrolled,
@@ -34,6 +44,7 @@ export function StatusBar({
   providerId?: string;
   usage: UsageTotals;
   permissionMode: PermissionMode;
+  thinkingLevel?: ThinkingLevel;
   keyMissing?: boolean;
   showFullResults?: boolean;
   scrolled?: boolean;
@@ -61,18 +72,20 @@ export function StatusBar({
     >
       <Box flexShrink={0} maxWidth={Math.max(0, width - 2)} flexDirection="column">
         <Text wrap="truncate-end" color={c.text}>
-          {reviewingSteps ? <Text color={c.warning}>Paused for review</Text> : running ? (
+          {reviewingSteps ? (
+            <Text color={c.warning}><Text aria-hidden>{ICONS.paused} </Text>Paused for review</Text>
+          ) : running ? (
             <>
-              <Text color={c.accent} bold>{frame}</Text> Thinking… {formatElapsed(elapsedMs)}
+              <Text color={c.accent} bold aria-hidden>{frame} </Text>Thinking… {formatElapsed(elapsedMs)}
             </>
           ) : keyMissing ? (
-            <Text color={c.warning}>no key · /providers</Text>
+            <Text color={c.warning}><Text aria-hidden>{ICONS.warning} </Text>no key · /providers</Text>
           ) : (
-            <><Text color={c.success}>●</Text> ready</>
+            <><Text color={c.success} aria-hidden>{ICONS.ready} </Text>ready</>
           )}
           <Text color={c.muted}> · </Text>
           <Text color={modeColor} bold={permissionMode === "yolo"}>
-            {permissionMode === "yolo" ? "⚠ yolo" : permissionMode}
+            <Text aria-hidden>{PERMISSION_ICONS[permissionMode]} </Text>{permissionMode}
           </Text>
           {scrolled && <Text color={c.muted}> · ↑ scrolled{width >= 100 ? " (PgDn/Ctrl+↓)" : ""}</Text>}
           {running && !reviewingSteps && width >= 100 && <Text color={c.muted}> · Ctrl+C to interrupt</Text>}
@@ -96,6 +109,9 @@ export function StatusBar({
           )}
           {usage.costUsd !== undefined && width >= 72 && (
             <Text> · <Text color={usage.costUsd === 0 ? c.success : c.warning}>{usage.estimatedCostUsd !== undefined ? "~" : ""}{formatCost(usage.costUsd)}</Text></Text>
+          )}
+          {thinkingLevel && thinkingLevel !== "off" && (
+            <Text color={c.accent}> · think:{thinkingLevel}</Text>
           )}
           {showFullResults && <Text color={c.accent}> · Ctrl+O full</Text>}
         </Text>

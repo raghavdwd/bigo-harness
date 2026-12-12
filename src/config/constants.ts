@@ -67,6 +67,7 @@ export const MAX_WEB_FETCH_URLS = 5;
 export const MAX_WEB_FETCH_CHARS_REQUEST = 50_000;
 
 export const HISTORY_LIMIT = 100;
+export const TRANSCRIPT_PAGE_SIZE = 16;
 export const RESULT_PREVIEW_LINES = 5;
 export const RESULT_PREVIEW_CHARS = 600;
 

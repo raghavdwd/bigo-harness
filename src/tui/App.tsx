@@ -5,7 +5,8 @@ import type { ModelInfo, Provider } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
 import { saveSelection } from "../config/userConfig.js";
 import { saveCredential } from "../config/credentials.js";
-import { listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
+import { getProviderDef, listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
+import { nextThinkingLevel, parseThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "../thinking.js";
 import { listSessionsForProject, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { CheckpointStore } from "../checkpoint.js";
@@ -22,7 +23,9 @@ import {
 } from "../permissions.js";
 import { TOOLS } from "../tools/registry.js";
 import { ApiKeyPrompt } from "./ApiKeyPrompt.js";
+import { renderExitSummary } from "./ExitSummary.js";
 import { InputBox } from "./InputBox.js";
+import { ICONS } from "./icons.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { StatusBar, SPINNER_FRAMES } from "./StatusBar.js";
 import { TodoPanel } from "./TodoPanel.js";
@@ -30,9 +33,9 @@ import { ThemeProvider } from "./theme.js";
 import { getTheme, listThemes, type Theme } from "./themes.js";
 import { PermissionsPicker } from "./PermissionsPicker.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
-import { EntryView, PermissionPrompt, Transcript, TranscriptViewport } from "./Transcript.js";
+import { EntryView, isExpandableEntry, PermissionPrompt, Transcript, TranscriptViewport } from "./Transcript.js";
 import { locateTranscriptMatch, MatchExcerpt, TranscriptSearch, type TranscriptMatch } from "./TranscriptSearch.js";
-import { useMouseWheel } from "./mouse.js";
+import { useTranscriptMouse } from "./mouse.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -74,6 +77,8 @@ export interface AppProps {
   initialEntries?: Entry[];
   initialModel: string;
   initialPermissionMode: PermissionMode;
+  initialThinkingLevel?: ThinkingLevel;
+  onThinkingLevelChange?: (level: ThinkingLevel) => void;
   alternateScreen: boolean;
   maxSteps: number;
   maxCostUsd?: number;
@@ -89,14 +94,15 @@ const HELP = `BigO help
 Keyboard shortcuts
   Enter · Send                  Shift+Enter or Ctrl+J · New line
   ↑/↓ · Move or browse history  Tab · Complete or accept a suggestion
-  Ctrl+F · Find in transcript   Ctrl+O · Expand or collapse tool output
+  Ctrl+F · Find in transcript   Ctrl+O · Expand or collapse turn activity
   Ctrl+V · Attach image         Esc · Close or remove draft image
   Shift+Tab · Permissions       Ctrl+C · Interrupt or exit
   Ctrl+D · Exit an empty prompt  Ctrl+B · Move running bash to background
+  Ctrl+T · Cycle thinking level (off → low → medium → high)
 
 Commands
   Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /mcp · /rewind <n> · /undo · /clear · /exit
-  Model and settings        /providers · /provider · /model · /permissions · /theme
+  Model and settings        /providers · /provider · /model · /permissions · /theme · /thinking [level]
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
 
@@ -104,7 +110,9 @@ Type / to browse commands and their descriptions.`;
 
 export function App(props: AppProps) {
   const { exit } = useApp();
-  const { columns: width, rows: height } = useWindowSize();
+  const { columns, rows: height } = useWindowSize();
+  const gutter = columns >= 100 ? 2 : columns >= 40 ? 1 : 0;
+  const width = columns - gutter * 2;
   const project = path.basename(props.cwd) || props.cwd;
 
   const [model, setModel] = useState(props.initialModel);
@@ -133,6 +141,9 @@ export function App(props: AppProps) {
   const [permissionMode, setPermissionMode] = useState(props.initialPermissionMode);
   const permissionModeRef = useRef(permissionMode);
   permissionModeRef.current = permissionMode;
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(props.initialThinkingLevel ?? "off");
+  const thinkingLevelRef = useRef(thinkingLevel);
+  thinkingLevelRef.current = thinkingLevel;
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
   const sessionSeedHistory = useMemo(
@@ -151,11 +162,16 @@ export function App(props: AppProps) {
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [openedMatch, setOpenedMatch] = useState<{ entry: Entry; match: TranscriptMatch; offset: number; rows: number } | null>(null);
+  const [expandedWorkId, setExpandedWorkId] = useState<number>();
+  const [workJumpId, setWorkJumpId] = useState<number>();
+  const workNodes = useRef(new Map<number, DOMElement>());
   const focusedEntryRef = useRef<DOMElement>(null);
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
+  const controlsRef = useRef<DOMElement>(null);
   const { height: viewportHeight } = useBoxMetrics(viewportRef);
   const { height: contentHeight } = useBoxMetrics(contentRef);
+  const { height: controlsHeight } = useBoxMetrics(controlsRef);
   const [skillCommands] = useState(() => [
     ...loadSkills(props.cwd)
       .filter((s) => s.userInvocable)
@@ -172,6 +188,19 @@ export function App(props: AppProps) {
   }));
   const [tick, setTick] = useState(0);
 
+  const applyThinkingLevel = (level: ThinkingLevel) => {
+    setThinkingLevel(level);
+    props.onThinkingLevelChange?.(level);
+    const style = getProviderDef(providerRef.current)?.reasoningStyle;
+    dispatch({
+      type: "system",
+      text:
+        !style || style === "none"
+          ? `Thinking level: ${level} (saved; provider ${providerRef.current} does not accept thinking levels, nothing will be sent)`
+          : `Thinking level: ${level}`,
+    });
+  };
+
   useEffect(() => {
     const manager = props.backgroundTasks;
     if (!manager) return;
@@ -186,7 +215,7 @@ export function App(props: AppProps) {
           const detail = t.signal ? `killed (${t.signal})` : `exit ${t.exitCode ?? "?"}`;
           dispatch({
             type: "system",
-            text: `${t.status === "done" ? "✓" : "✗"} ${t.id} ${t.status}: ${detail} — ${t.command}`,
+            text: `${t.status === "done" ? ICONS.done : ICONS.error} ${ICONS.shell} ${t.id} ${t.status}: ${detail} — ${t.command}`,
           });
         }
       }
@@ -305,6 +334,13 @@ export function App(props: AppProps) {
     dispatch,
   });
 
+  const exitApp = () => {
+    const firstTask = [...state.entries, ...state.active].find((entry) => entry.kind === "user" && entry.text.trim() &&
+      !entry.text.startsWith("<task_notification>") && !entry.text.startsWith("<bash_notification>"));
+    exit(renderExitSummary(columns, theme, activeSession.exists() ? activeSession.id : undefined,
+      firstTask?.kind === "user" ? firstTask.text : undefined));
+  };
+
   const handleSubmit = (raw: string, images: readonly DraftImage[]) => {
     const multiline = raw.includes("\n");
     const trimmed = raw.trim();
@@ -319,6 +355,7 @@ export function App(props: AppProps) {
     }
     setScrollTopLine(null);
     setOpenedMatch(null);
+    setExpandedWorkId(undefined);
 
     if (!multiline && !images.length && trimmed.startsWith("/")) {
       const [cmd, ...rest] = trimmed.split(/\s+/);
@@ -533,6 +570,25 @@ export function App(props: AppProps) {
             });
           }
           return;
+        case "/thinking": {
+          if (!arg) {
+            dispatch({
+              type: "system",
+              text: `Thinking level: ${thinkingLevelRef.current} (levels: ${THINKING_LEVELS.join(" | ")}; Ctrl+T cycles)`,
+            });
+          } else {
+            const parsed = parseThinkingLevel(arg);
+            if (!parsed) {
+              dispatch({
+                type: "system",
+                text: `Unknown thinking level: ${arg}. Available: ${THINKING_LEVELS.join(", ")}`,
+              });
+            } else {
+              applyThinkingLevel(parsed);
+            }
+          }
+          return;
+        }
         case "/theme": {
           const themes = listThemes(props.cwd);
           if (!arg) {
@@ -741,7 +797,8 @@ export function App(props: AppProps) {
             if (!outcome) return;
             runner.syncTodos(activeSession);
             setScrollTopLine(null);
-            const replay = entriesFromMessages(activeSession.loadMessages(), 2);
+            const transcript = activeSession.loadTranscript();
+            const replay = entriesFromMessages(transcript.messages, 2, transcript.completedTurns);
             dispatch({
               type: "load_transcript",
               entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
@@ -775,7 +832,7 @@ export function App(props: AppProps) {
           return;
         case "/exit":
         case "/quit":
-          exit();
+          exitApp();
           return;
         default:
           dispatch({ type: "system", text: `Unknown command: ${cmd} (try /help)` });
@@ -792,24 +849,56 @@ export function App(props: AppProps) {
   const searchVisible = searchOpen && !searchBlocked;
   const reviewingSteps = state.pendingQuestion?.optionsOnly === true;
   const canScrollTranscript = !searchVisible && !state.pendingPermission && (!modalOpen || reviewingSteps);
-  const chromeLines = 8 + (state.pendingPermission || state.pendingQuestion ? 3 : 0) + (modalOpen ? 12 : 0);
+  const chromeLines = controlsHeight || 8;
   const maxScrollTop = Math.max(0, contentHeight - viewportHeight);
   const scrollTop = Math.min(scrollTopLine ?? maxScrollTop, maxScrollTop);
+  const latestWorkId = useMemo(() => {
+    for (let i = state.entries.length - 1; i >= 0; i--) {
+      const entry = state.entries[i];
+      if (entry.kind === "work") return entry.id;
+      if (entry.workId === undefined && isExpandableEntry(entry) && (entry.kind !== "tool" || !entry.detailOnly)) break;
+    }
+  }, [state.entries]);
+  const inlineEntries = useMemo(() => props.alternateScreen ? [] : state.entries.filter((entry) =>
+    entry.workId === undefined && (entry.kind !== "tool" || !entry.detailOnly),
+  ), [state.entries, props.alternateScreen]);
+  const inlineActive = useMemo(() => props.alternateScreen ? [] : state.active.filter((entry) =>
+    entry.kind !== "tool" || !entry.detailOnly,
+  ), [state.active, props.alternateScreen]);
+  const inlineWork = useMemo(() => props.alternateScreen || expandedWorkId === undefined
+    ? []
+    : state.entries.filter((entry) => entry.workId === expandedWorkId),
+  [props.alternateScreen, expandedWorkId, state.entries]);
 
   useEffect(() => {
     if (searchBlocked) setSearchOpen(false);
   }, [searchBlocked]);
 
   useEffect(() => {
-    if (!openedMatch || !props.alternateScreen) return;
-    const top = focusedEntryRef.current?.yogaNode?.getComputedTop();
-    if (top !== undefined) setScrollTopLine(top + openedMatch.offset);
-  }, [openedMatch, props.alternateScreen]);
+    if (!props.alternateScreen || (workJumpId === undefined && !openedMatch)) return;
+    const top = transcriptEntryTop(focusedEntryRef.current, contentRef.current);
+    if (top !== undefined) {
+      setScrollTopLine(top + (workJumpId === undefined ? openedMatch?.offset ?? 0 : 0));
+    }
+    if (workJumpId !== undefined) setWorkJumpId(undefined);
+  }, [openedMatch, props.alternateScreen, workJumpId]);
+
+  const toggleWork = (id: number) => {
+    setOpenedMatch(null);
+    if (expandedWorkId === id) {
+      setExpandedWorkId(undefined);
+      return;
+    }
+    setExpandedWorkId(id);
+    if (props.alternateScreen) setWorkJumpId(id);
+    else setScrollTopLine(0);
+  };
 
   const openSearchMatch = (match: TranscriptMatch) => {
     const entry = state.entries.find((entry) => entry.id === match.entryId) ??
       state.active.find((entry) => entry.id === match.entryId);
     if (!entry) return;
+    if (props.alternateScreen && entry.workId !== undefined) setExpandedWorkId(entry.workId);
     const entryWidth = props.alternateScreen ? width : Math.max(1, width - 2);
     const frame = renderToString(
       <ThemeProvider theme={theme}>
@@ -833,13 +922,23 @@ export function App(props: AppProps) {
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
     if (searchVisible || key.eventType === "release" || (modalOpen && !reviewingSteps)) return;
+    if (!modalOpen && key.ctrl && input === "t") {
+      applyThinkingLevel(nextThinkingLevel(thinkingLevelRef.current));
+      return;
+    }
     if (key.ctrl && input === "o") {
-      if (openedMatch?.entry.kind === "tool" || openedMatch?.entry.kind === "subagent") setOpenedMatch(null);
+      const workId = expandedWorkId ?? latestWorkId;
+      if (!state.running && workId !== undefined && (!openedMatch || openedMatch.entry.workId !== undefined)) {
+        toggleWork(workId);
+      } else if (openedMatch?.entry.kind === "tool" || openedMatch?.entry.kind === "subagent") setOpenedMatch(null);
       else setShowFullResults((v) => !v);
       return;
     }
     if (!modalOpen && key.ctrl && input === "f") {
-      if (!props.alternateScreen) setOpenedMatch(null);
+      if (!props.alternateScreen) {
+        setOpenedMatch(null);
+        setExpandedWorkId(undefined);
+      }
       setSearchOpen(true);
       return;
     }
@@ -852,7 +951,7 @@ export function App(props: AppProps) {
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
       return;
     }
-    if (props.alternateScreen && canScrollTranscript) {
+    if ((props.alternateScreen || inlineWork.length > 0) && canScrollTranscript) {
       const pageStep = Math.max(1, viewportHeight - 1);
       if (key.pageUp || ((key.ctrl || key.meta || key.shift) && key.upArrow)) {
         scrollTranscript(key.pageUp ? -pageStep : -3);
@@ -871,16 +970,25 @@ export function App(props: AppProps) {
     if (!modalOpen && state.running && key.ctrl && input === "c") runner.abort();
   });
 
-  useMouseWheel(props.alternateScreen && mouseEnabled, (direction) => {
+  useTranscriptMouse(props.alternateScreen && mouseEnabled, (direction) => {
     if (canScrollTranscript) scrollTranscript(direction * 3);
+  }, (row) => {
+    if (!canScrollTranscript || row < 0 || row >= viewportHeight) return;
+    for (const [id, node] of workNodes.current) {
+      const top = transcriptEntryTop(node, contentRef.current);
+      if (top !== undefined && row + scrollTop === top + 1) {
+        toggleWork(id);
+        return;
+      }
+    }
   });
 
   const spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const elapsedMs = state.running && state.startedAt ? Date.now() - state.startedAt : 0;
-  const transcriptProps = { entries: state.entries, active: state.active, spinner, width, showFullResults };
+  const transcriptProps = { spinner, width, showFullResults };
 
   const controls = (
-    <Box flexDirection="column" flexShrink={0}>
+    <Box ref={props.alternateScreen ? undefined : controlsRef} flexDirection="column" flexShrink={0}>
       {state.pendingPermission && (
         <PermissionPrompt
           toolName={state.pendingPermission.toolName}
@@ -929,7 +1037,10 @@ export function App(props: AppProps) {
             setActiveSession(store);
             refreshMemory();
             setScrollTopLine(null);
-            const replay = entriesFromMessages(store.loadMessages(), 2);
+            setOpenedMatch(null);
+            setExpandedWorkId(undefined);
+            const transcript = store.loadTranscript();
+            const replay = entriesFromMessages(transcript.messages, 2, transcript.completedTurns);
             dispatch({
               type: "load_transcript",
               entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
@@ -1003,7 +1114,7 @@ export function App(props: AppProps) {
           }
           showStartupHints={showStartupHints}
           onSubmit={handleSubmit}
-          onExit={() => exit()}
+          onExit={exitApp}
           onCyclePermissionMode={cyclePermissionMode}
           extraSlashCommands={skillCommands}
           historyScopeKey={activeSession.id}
@@ -1030,6 +1141,7 @@ export function App(props: AppProps) {
         providerId={providerId}
         usage={state.usage}
         permissionMode={permissionMode}
+        thinkingLevel={thinkingLevel}
         keyMissing={keyMissing}
         showFullResults={showFullResults}
         scrolled={scrollTop < maxScrollTop}
@@ -1044,22 +1156,45 @@ export function App(props: AppProps) {
     <ThemeProvider theme={theme}>
       <Box
         flexDirection="column"
-        width={width}
+        width={columns}
+        paddingX={gutter}
         maxHeight={props.alternateScreen ? height : undefined}
         overflowY={props.alternateScreen ? "hidden" : undefined}
       >
         {props.alternateScreen ? (
           <TranscriptViewport
             {...transcriptProps}
+            entries={state.entries}
+            active={state.active}
             offset={scrollTop}
+            viewportHeight={viewportHeight || height}
             viewportRef={viewportRef}
             contentRef={contentRef}
-            focusedEntryId={openedMatch?.entry.id}
+            focusedEntryId={workJumpId ?? openedMatch?.entry.id}
             focusedEntryRef={focusedEntryRef}
+            foldCompletedWork
+            expandedWorkId={expandedWorkId}
+            workNodes={workNodes.current}
           />
         ) : (
           <>
-            <Transcript {...transcriptProps} height={height} chromeLines={chromeLines} />
+            <Transcript {...transcriptProps} entries={inlineEntries} active={inlineActive} height={height} chromeLines={chromeLines} />
+            {inlineWork.length > 0 && (
+              <Box flexDirection="column" maxHeight={Math.max(3, height - chromeLines)} overflowY="hidden">
+                <Text color={theme.colors.muted}>Work details · Ctrl+O closes · PgUp/PgDn scrolls</Text>
+                <TranscriptViewport
+                  entries={inlineWork}
+                  active={[]}
+                  width={width}
+                  spinner={spinner}
+                  showFullResults
+                  offset={scrollTop}
+                  viewportHeight={viewportHeight || height}
+                  viewportRef={viewportRef}
+                  contentRef={contentRef}
+                />
+              </Box>
+            )}
             {openedMatch && (
               <Box flexDirection="column" borderStyle="round" borderColor={theme.colors.border}>
                 <Text color={theme.colors.muted} wrap="truncate-end">{openedMatch.match.label} · Search result</Text>
@@ -1084,12 +1219,27 @@ export function App(props: AppProps) {
   );
 }
 
+function transcriptEntryTop(node: DOMElement | null, content: DOMElement | null): number | undefined {
+  let top = 0;
+  for (let current = node; current?.yogaNode; current = current.parentNode ?? null) {
+    if (current === content) return top;
+    top += current.yogaNode.getComputedTop();
+  }
+  return undefined;
+}
+
 function createInitialStateWithWelcome(project: string, resumed: boolean, replay: Entry[]) {
+  const workIds = new Map<number, number>();
+  replay.forEach((entry, index) => {
+    if (entry.kind === "work") workIds.set(entry.id, index + 2);
+  });
   return {
     ...createInitialState(),
     entries: [
       { id: 1, kind: "welcome" as const, project, resumed },
-      ...replay.map((entry, index) => ({ ...entry, id: index + 2 })),
+      ...replay.map((entry, index) => ({
+        ...entry, id: index + 2, ...(entry.workId !== undefined ? { workId: workIds.get(entry.workId) } : {}),
+      })),
     ],
     nextId: 2 + replay.length,
   };

@@ -131,11 +131,12 @@ export interface RunAgentOptions {
   captureForCheckpoint?: (toolName: string, validated: unknown, cwd: string) => void;
   onText?: (delta: string) => void;
   onImageWarning?: (message: string) => void;
-  onToolCall?: (name: string, args: Record<string, unknown>) => void;
-  onToolResult?: (name: string, result: string, isError: boolean) => void;
+  onToolCall?: (name: string, args: Record<string, unknown>, callId: string) => void;
+  onToolResult?: (name: string, result: string, isError: boolean, callId: string) => void;
 }
 
 export interface RunAgentResult {
+  completed?: boolean;
   text: string;
   steps: number;
   usage: Usage;
@@ -333,7 +334,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           continue;
         }
       }
-      return result(lastText, step);
+      return { ...result(lastText, step), completed: true };
     }
 
     // Parallel-safe calls (reads, web, delegate) run concurrently in batches;
@@ -369,12 +370,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           j++;
         }
         const results = await Promise.all(
-          group.map((c) => executeToolCall(c.function.arguments, c.function.name, opts, callTracker, captureForCheckpoint)),
+          group.map((c) => executeToolCall(c.function.arguments, c.function.name, c.id, opts, callTracker, captureForCheckpoint)),
         );
         results.forEach((r, k) => pushResult(group[k], r.content));
         callIndex = j;
       } else {
-        const r = await executeToolCall(call.function.arguments, call.function.name, opts, callTracker, captureForCheckpoint);
+        const r = await executeToolCall(call.function.arguments, call.function.name, call.id, opts, callTracker, captureForCheckpoint);
         pushResult(call, r.content);
         callIndex++;
       }
@@ -414,12 +415,13 @@ export function formatInvalidArgs(name: string, err: unknown): string {
 async function executeToolCall(
   rawArgs: string,
   name: string,
+  callId: string,
   opts: RunAgentOptions,
   tracker: CallTracker | undefined,
   captureForCheckpoint?: (toolName: string, validated: unknown, toolCtx: { cwd: string }) => void,
 ): Promise<{ content: string; isError: boolean }> {
   const done = (content: string, isError: boolean) => {
-    opts.onToolResult?.(name, content, isError);
+    opts.onToolResult?.(name, content, isError, callId);
     return { content, isError };
   };
 
@@ -456,7 +458,7 @@ async function executeToolCall(
     }
   }
 
-  opts.onToolCall?.(name, args);
+  opts.onToolCall?.(name, args, callId);
 
   let validated: unknown;
   try {

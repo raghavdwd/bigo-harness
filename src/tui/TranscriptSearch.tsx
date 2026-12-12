@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import { CursorGlyph } from "./InputBox.js";
+import { ICONS } from "./icons.js";
 import { imageAttachmentLabel, type Entry } from "./state.js";
 import { useTheme } from "./theme.js";
 
@@ -16,6 +17,8 @@ export interface TranscriptMatch {
 
 function searchableText(entry: Entry): [label: string, text: string] {
   switch (entry.kind) {
+    case "work":
+      return ["", ""];
     case "welcome":
       return ["", ""];
     case "user":
@@ -121,7 +124,8 @@ export function TranscriptSearch({
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={colors.accent} paddingX={1}>
       <Text wrap="truncate-end" color={colors.text}>
-        <Text bold color={colors.accent}>Find </Text>{query}<CursorGlyph char={"\u00A0"} />
+        <Text bold color={colors.accent}><Text aria-hidden>{ICONS.search} </Text>Find </Text>
+        {query}<CursorGlyph char={"\u00A0"} />
       </Text>
       {match ? (
         <>

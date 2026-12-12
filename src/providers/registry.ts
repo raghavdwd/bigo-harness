@@ -3,6 +3,7 @@ import type { Provider } from "../agent/types.js";
 import { DEFAULT_MODEL } from "../config/constants.js";
 import { getStoredApiKey } from "../config/credentials.js";
 import { ENV_KEYS, getApiKey, readEnv } from "../config/env.js";
+import type { ReasoningStyle } from "../thinking.js";
 
 export interface ProviderDef {
   id: string;
@@ -14,6 +15,8 @@ export interface ProviderDef {
   title?: boolean;
   /** Only list models serving `/chat/completions` (some providers gate models to other routes). */
   chatCompletionsOnly?: boolean;
+  /** How this backend accepts a thinking level. Undefined = unsupported (nothing sent). */
+  reasoningStyle?: ReasoningStyle;
   defaultModel?: string;
   /** Fallback model ids shown when the live `/models` fetch fails. */
   staticModels: string[];
@@ -32,6 +35,7 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     envKey: "OPENROUTER_API_KEY",
     requiresKey: true,
     title: true,
+    reasoningStyle: "openrouter",
     defaultModel: DEFAULT_MODEL,
     staticModels: ["openai/gpt-4o-mini", "openrouter/free", "anthropic/claude-3.5-sonnet"],
   },
@@ -41,6 +45,7 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     baseUrl: "https://api.openai.com/v1",
     envKey: "OPENAI_API_KEY",
     requiresKey: true,
+    reasoningStyle: "effort",
     defaultModel: "gpt-4o-mini",
     staticModels: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
   },
@@ -53,6 +58,7 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     envKey: "CMD_API_KEY",
     requiresKey: true,
     chatCompletionsOnly: true,
+    reasoningStyle: "effort",
     defaultModel: "deepseek/deepseek-v4-flash",
     staticModels: ["deepseek/deepseek-v4-flash", "gpt-5.5", "moonshotai/Kimi-K2.7-Code"],
   },
@@ -62,6 +68,7 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     baseUrl: "https://api.groq.com/openai/v1",
     envKey: "GROQ_API_KEY",
     requiresKey: true,
+    reasoningStyle: "effort",
     defaultModel: "llama-3.3-70b-versatile",
     staticModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
   },
@@ -71,6 +78,7 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     baseUrl: "https://api.together.xyz/v1",
     envKey: "TOGETHER_API_KEY",
     requiresKey: true,
+    reasoningStyle: "effort",
     staticModels: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"],
   },
   {
@@ -79,6 +87,7 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     baseUrl: "https://api.deepseek.com/v1",
     envKey: "DEEPSEEK_API_KEY",
     requiresKey: true,
+    reasoningStyle: "effort",
     defaultModel: "deepseek-chat",
     staticModels: ["deepseek-chat", "deepseek-reasoner"],
   },
@@ -188,6 +197,7 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
     promptCacheKey: opts.promptCacheKey ?? envPromptCacheKey(process.env),
     fallbackModel: opts.fallbackModel,
     chatCompletionsOnly: def.chatCompletionsOnly,
+    reasoningStyle: def.reasoningStyle ?? "none",
     timeoutMs: opts.timeoutMs,
     maxRetries: opts.maxRetries,
   });

@@ -5,17 +5,21 @@ import {
   RESULT_PREVIEW_LINES,
 } from "../config/constants.js";
 import { addUsage, type AskQuestionRequest, type Message, type Usage } from "../agent/types.js";
+import type { CompletedTurn } from "../session.js";
 
 export type ToolStatus = "running" | "done" | "error";
 
-export type Entry =
+export type Entry = (
   | { id: number; kind: "welcome"; project: string; resumed: boolean }
   | { id: number; kind: "user"; text: string; imageCount?: number }
   | { id: number; kind: "assistant"; text: string }
+  | { id: number; kind: "work"; elapsedMs?: number }
   | {
       id: number;
       kind: "tool";
       name: string;
+      callId?: string;
+      detailOnly?: boolean;
       argsSummary: string;
       status: ToolStatus;
       resultPreview?: string;
@@ -34,7 +38,8 @@ export type Entry =
       result?: string;
       resultPreview?: string;
     }
-  | { id: number; kind: "system"; text: string };
+  | { id: number; kind: "system"; text: string }
+) & { workId?: number };
 
 export interface PendingPermission {
   toolName: string;
@@ -84,9 +89,9 @@ export type TuiAction =
   | { type: "submit"; text: string; imageCount?: number }
   | { type: "turn_start" }
   | { type: "stream_delta"; text: string }
-  | { type: "tool_start"; name: string; argsSummary: string }
+  | { type: "tool_start"; name: string; argsSummary: string; callId?: string }
   | { type: "tool_preview"; preview: string }
-  | { type: "tool_result"; name: string; result: string; isError: boolean }
+  | { type: "tool_result"; name: string; result: string; isError: boolean; callId?: string }
   | {
       type: "permission_pending";
       toolName: string;
@@ -104,7 +109,7 @@ export type TuiAction =
   | { type: "suggestion_set"; text: string }
   | { type: "suggestion_clear" }
   | { type: "suggestion_dismiss" }
-  | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean }
+  | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean; completed?: { finalText: string; elapsedMs: number } }
   | { type: "usage_recorded"; usage: UsageTotals }
   | { type: "turn_error"; message: string; usage?: UsageTotals }
   | { type: "load_transcript"; entries: Entry[]; nextId: number; usage?: UsageTotals }
@@ -127,37 +132,81 @@ function xmlUnescape(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
+function notificationField(text: string, tag: string): string | undefined {
+  const value = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(text)?.[1];
+  return value === undefined ? undefined : xmlUnescape(value);
+}
+
 export function imageAttachmentLabel(count: number): string {
   return `[${count} ${count === 1 ? "image" : "images"} attached]`;
 }
 
+function foldTurnWork(entries: Entry[], final: Entry | undefined, nextId: () => number, elapsedMs?: number): Entry[] {
+  const isActivity = (entry: Entry) => entry !== final &&
+    (entry.kind === "assistant" || entry.kind === "tool" || entry.kind === "subagent");
+  const first = entries.findIndex(isActivity);
+  if (first < 0) return entries;
+  const id = nextId();
+  return [
+    ...entries.slice(0, first),
+    { id, kind: "work", elapsedMs },
+    ...entries.slice(first).map((entry) => isActivity(entry) ? { ...entry, workId: id } : entry),
+  ];
+}
+
 /** Replay stored session messages as transcript entries (for resume/session switching). */
-export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
+export function entriesFromMessages(messages: Message[], startId = 1, completedTurns?: ReadonlyMap<number, CompletedTurn>): Entry[] {
   let id = startId;
   const out: Entry[] = [];
   const toolIndexByCall = new Map<string, number>();
+  const messageOffsets: number[] = [];
+  const recordedEnds = new Map<number, number>();
+  for (const [end, turn] of completedTurns ?? []) recordedEnds.set(turn.fromMessage, end);
+  let turnStart = 0;
+  let recordedEnd = -1;
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
+    recordedEnd = recordedEnds.get(index) ?? recordedEnd;
+    messageOffsets.push(out.length);
     if (msg.role === "user" && typeof msg.content === "string") {
+      const text = msg.content;
       const imageCount = Array.isArray(msg.images) ? msg.images.length : 0;
-      if (!imageCount && msg.content.startsWith("<task_notification>")) {
-        const field = (tag: string) =>
-          new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(msg.content as string)?.[1];
+      const field = (tag: string) => notificationField(text, tag);
+      if (!imageCount && text.startsWith("<task_notification>")) {
         const statusText = field("status") ?? "done";
-        const summary = xmlUnescape(field("summary") ?? "");
+        const summary = field("summary") ?? "";
         out.push({
           id: id++,
           kind: "subagent",
-          taskId: xmlUnescape(field("task_id") ?? `task-${id}`),
-          subagentType: xmlUnescape(field("subagent_type") ?? "subagent"),
-          description: xmlUnescape(field("description") ?? ""),
+          taskId: field("task_id") ?? `task-${id}`,
+          subagentType: field("subagent_type") ?? "subagent",
+          description: field("description") ?? "",
           status: statusText === "error" || statusText === "cancelled" ? statusText : "done",
           result: summary,
           resultPreview: previewResult(summary),
         });
         continue;
       }
-      out.push({ id: id++, kind: "user", text: msg.content, ...(imageCount ? { imageCount } : {}) });
+      if (!imageCount && text.startsWith("<bash_notification>") && text.endsWith("</bash_notification>")) {
+        const taskId = field("task_id");
+        const command = field("command");
+        const status = field("status");
+        if (taskId && command !== undefined && status) {
+          const result = field("output") ?? "";
+          out.push({
+            id: id++,
+            kind: "tool",
+            name: "bash",
+            argsSummary: `${taskId} · ${status} — ${command}`,
+            status: /^exit 0(?:\s|$)/.test(status) ? "done" : "error",
+            result,
+            resultPreview: previewResult(result),
+          });
+          continue;
+        }
+      }
+      out.push({ id: id++, kind: "user", text, ...(imageCount ? { imageCount } : {}) });
+      turnStart = out.length;
     } else if (msg.role === "assistant") {
       if (typeof msg.content === "string" && msg.content) {
         out.push({ id: id++, kind: "assistant", text: msg.content });
@@ -189,6 +238,19 @@ export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
           });
         }
       }
+      if (completedTurns && !msg.tool_calls?.length && index >= recordedEnd) {
+        const completed = completedTurns.get(index);
+        const start = completed ? messageOffsets[completed.fromMessage] : turnStart;
+        const final = msg.content ? out[out.length - 1] : undefined;
+        const turn = out.slice(start);
+        if (completed || !turn.some((entry) =>
+          (entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running")) {
+          out.length = start;
+          for (const entry of foldTurnWork(turn, final, () => id++, completed?.elapsedMs)) out.push(entry);
+          toolIndexByCall.clear();
+        }
+        turnStart = out.length;
+      }
     } else if (msg.role === "tool") {
       const content = typeof msg.content === "string" ? msg.content : "";
       const status = TOOL_ERROR_RE.test(content) ? ("error" as const) : ("done" as const);
@@ -216,10 +278,11 @@ export function entriesFromMessages(messages: Message[], startId = 1): Entry[] {
   return out;
 }
 
-function latestRunningTool(active: Entry[]): (Extract<Entry, { kind: "tool" }>) | undefined {
+function latestRunningTool(active: Entry[], callId?: string, name?: string): Extract<Entry, { kind: "tool" }> | undefined {
   for (let i = active.length - 1; i >= 0; i--) {
     const e = active[i];
-    if (e.kind === "tool" && e.status === "running") return e;
+    if (e.kind === "tool" && e.status === "running" &&
+      (callId === undefined || e.callId === callId) && (name === undefined || e.name === name)) return e;
   }
   return undefined;
 }
@@ -278,7 +341,11 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         ...state,
         active: [
           ...state.active,
-          { id, kind: "tool", name: action.name, argsSummary: action.argsSummary, status: "running" },
+          {
+            id, kind: "tool", name: action.name, callId: action.callId,
+            detailOnly: action.name === "delegate" || action.name === "ask_question",
+            argsSummary: action.argsSummary, status: "running",
+          },
         ],
       };
     }
@@ -291,20 +358,27 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       };
     }
     case "tool_result": {
-      const tool = latestRunningTool(state.active);
-      if (!tool) return state;
+      const tool = latestRunningTool(state.active, action.callId, action.name);
+      const result = {
+        status: action.isError ? ("error" as const) : ("done" as const),
+        resultPreview: previewResult(action.result),
+        result: action.result,
+      };
+      if (!tool) {
+        if (action.callId === undefined) return state;
+        const id = nextId();
+        return {
+          ...state,
+          active: [...state.active, {
+            id, kind: "tool", name: action.name, callId: action.callId,
+            detailOnly: action.name === "delegate" || action.name === "ask_question",
+            argsSummary: "", ...result,
+          }],
+        };
+      }
       return {
         ...state,
-        active: state.active.map((e) =>
-          e.id === tool.id
-            ? {
-                ...e,
-                status: action.isError ? ("error" as const) : ("done" as const),
-                resultPreview: previewResult(action.result),
-                result: action.result,
-              }
-            : e,
-        ),
+        active: state.active.map((e) => e === tool ? { ...tool, ...result } : e),
       };
     }
     case "permission_pending": {
@@ -393,7 +467,25 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       // completion can still update the card; everything else scrolls off.
       const stillRunning = state.active.filter((e) => e.kind === "subagent" && e.status === "running");
       const finished = state.active.filter((e) => !(e.kind === "subagent" && e.status === "running"));
-      let entries = [...state.entries, ...finished];
+      const completed = action.interrupted ? undefined : action.completed;
+      let turn = finished;
+      if (completed) {
+        const last = finished.map((entry) => entry.kind).lastIndexOf("assistant");
+        const streamed = finished[last];
+        let final: Entry | undefined;
+        if (completed.finalText && streamed?.kind === "assistant" && streamed.text === completed.finalText) {
+          final = streamed;
+        } else if (completed.finalText) {
+          if (streamed?.kind === "assistant" && streamed.text.endsWith(completed.finalText)) {
+            const text = streamed.text.slice(0, -completed.finalText.length);
+            finished[last] = { ...streamed, text };
+          }
+          final = { id: nextId(), kind: "assistant", text: completed.finalText };
+          finished.push(final);
+        }
+        turn = foldTurnWork(finished, final, nextId, completed.elapsedMs);
+      }
+      let entries = [...state.entries, ...turn];
       if (action.interrupted) {
         entries = [...entries, { id: nextId(), kind: "system" as const, text: "Interrupted." }];
       }
@@ -514,6 +606,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/init", description: "generate AGENTS.md for this project" },
   { name: "/theme", description: "list or switch UI theme" },
   { name: "/permissions", description: "permission mode (ask/accept-edits/yolo/plan)" },
+  { name: "/thinking", description: "thinking level: off|low|medium|high (Ctrl+T cycles)" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/mouse", description: "toggle mouse reporting (off = terminal text selection)" },
   { name: "/mcp", description: "list MCP servers, approve/reconnect" },

@@ -240,24 +240,26 @@ function gapBeforeRow(heights: number[], row: number): number {
   return row > 0 && (heights[row] > 1 || heights[row + 1] > 1) ? 1 : 0;
 }
 
-export function estimateMarkdownTableLines(table: MarkdownTableData, width: number): number {
+export function estimateMarkdownTableLines(table: MarkdownTableData, width: number, marginTop = 1): number {
   const layout = tableLayout(table, width, FALLBACK_COLORS);
   const { heights } = layout;
   if (heights) {
-    return 2 + heights.reduce((sum, rows, index) => sum + rows + (index ? gapBeforeRow(heights, index - 1) : 0), 0);
+    return 1 + marginTop + heights.reduce((sum, rows, index) => sum + rows + (index ? gapBeforeRow(heights, index - 1) : 0), 0);
   }
   const labels = layout.header.map((cell, index) => tableTextHeight(cell.text || `Column ${index + 1}`, width));
-  if (!layout.rows.length) return 1 + labels.reduce((sum, rows) => sum + rows, 0);
-  return layout.rows.reduce((sum, row) => sum + 1 + row.reduce(
+  if (!layout.rows.length) return marginTop + labels.reduce((sum, rows) => sum + rows, 0);
+  return layout.rows.reduce((sum, row) => sum + row.reduce(
     (height, cell, index) => height + labels[index] + tableTextHeight(cell.text, width), 0,
-  ), 0);
+  ), marginTop + layout.rows.length - 1);
 }
 
-function MarkdownTable({ table, width, colors }: { table: MarkdownTableData; width: number; colors: ThemeColors }) {
+function MarkdownTable({ table, width, colors, marginTop }: {
+  table: MarkdownTableData; width: number; colors: ThemeColors; marginTop: number;
+}) {
   const { header, rows, widths, heights } = tableLayout(table, width, colors);
   if (!widths || !heights) {
     return (
-      <Box flexDirection="column" marginTop={1} width={width}>
+      <Box flexDirection="column" marginTop={marginTop} width={width}>
         {(rows.length ? rows : [undefined]).map((row, rowIndex) => (
           <Box key={rowIndex} flexDirection="column" marginTop={rowIndex > 0 ? 1 : 0}>
             {header.map((cell, index) => (
@@ -300,7 +302,7 @@ function MarkdownTable({ table, width, colors }: { table: MarkdownTableData; wid
     </Box>
   );
   return (
-    <Box flexDirection="column" marginTop={1}>
+    <Box flexDirection="column" marginTop={marginTop}>
       {renderRow(header, true)}
       <Text color={colors.border}>{widths.map((cell) => "─".repeat(cell)).join("─┼─")}</Text>
       {rows.map((row, index) => (
@@ -327,14 +329,13 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
 
   while (i < lines.length) {
     const line = lines[i];
-    const isLast = i === lines.length - 1;
 
     if (line.trim() === "") {
-      void isLast;
       i++;
       prevWasList = false;
       continue;
     }
+    const marginTop = blocks.length ? 1 : 0;
 
     const fence = FENCE_RE.exec(line);
     if (fence) {
@@ -347,7 +348,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       }
       i++; // closing fence (or EOF while streaming)
       blocks.push(
-        <Box key={key++} flexDirection="column" marginTop={1} backgroundColor={c.codeBg} paddingX={1}>
+        <Box key={key++} flexDirection="column" marginTop={marginTop} backgroundColor={c.codeBg} paddingX={1}>
           {lang && (
             <Text color={c.accent} bold>
               {lang}
@@ -368,7 +369,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
     if (heading) {
       const level = heading[1].length;
       blocks.push(
-        <Box key={key++} marginTop={1}>
+        <Box key={key++} marginTop={marginTop}>
           <Text bold color={level <= 2 ? c.heading : c.info} underline={level === 1}>
             <InlineText text={heading[2]} />
           </Text>
@@ -381,7 +382,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
 
     if (HR_RE.test(line)) {
       blocks.push(
-        <Box key={key++} marginTop={1}>
+        <Box key={key++} marginTop={marginTop}>
           <Text color={c.border}>{"─".repeat(Math.min(width, 60))}</Text>
         </Box>,
       );
@@ -399,7 +400,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
         i++;
       }
       blocks.push(
-        <Box key={key++} flexDirection="column" marginTop={1}>
+        <Box key={key++} flexDirection="column" marginTop={marginTop}>
           {quoted.map((q, j) => (
             <Text key={j} color={c.text}>
               <Text color={c.accent}>│ </Text>
@@ -414,7 +415,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
 
     const table = readMarkdownTable(lines, i);
     if (table) {
-      blocks.push(<MarkdownTable key={key++} table={table} width={width} colors={c} />);
+      blocks.push(<MarkdownTable key={key++} table={table} width={width} colors={c} marginTop={marginTop} />);
       i = table.next;
       prevWasList = false;
       continue;
@@ -464,7 +465,7 @@ export function Markdown({ text, width = 80 }: { text: string; width?: number })
       i++;
     }
     blocks.push(
-      <Box key={key++} marginTop={1}>
+      <Box key={key++} marginTop={marginTop}>
         <Text color={c.text}>
           <InlineText text={para.join(" ")} />
         </Text>

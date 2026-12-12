@@ -125,6 +125,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     };
     const controller = new AbortController();
     abortRef.current = controller;
+    const startedAt = Date.now();
     if (task.trim() || runOpts?.displayText || runOpts?.images?.length) {
       o.dispatch({ type: "submit", text: runOpts?.displayText ?? task, imageCount: runOpts?.images?.length });
     } else {
@@ -243,14 +244,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           }
         },
         onText: (d) => o.dispatch({ type: "stream_delta", text: d }),
-        onToolCall: (name, args) => {
-          if (name === "delegate" || name === "ask_question") return; // their own cards/panels replace the tool card
-          o.dispatch({ type: "tool_start", name, argsSummary: summarizeArgs(name, args) });
+        onToolCall: (name, args, callId) => {
+          o.dispatch({ type: "tool_start", name, callId, argsSummary: summarizeArgs(name, args ?? {}) });
         },
-        onToolResult: (name, resultText, isError) => {
-          if (name === "delegate" || name === "ask_question") return;
+        onToolResult: (name, resultText, isError, callId) => {
           if (name === "todo" && !isError) bumpTodos(todosRef.current);
-          o.dispatch({ type: "tool_result", name, result: resultText, isError });
+          o.dispatch({ type: "tool_result", name, callId, result: resultText, isError });
         },
       });
       if (runOpts?.recordSession === false) o.session.appendUsage(result.usage);
@@ -258,7 +257,16 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         o.dispatch({ type: "system", text: `Stopped after ${result.steps} steps.` });
         o.onStepLimitStop();
       }
-      o.dispatch({ type: "turn_done", usage: result.usage, interrupted: result.interrupted });
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      if (result.completed && runOpts?.recordSession !== false) {
+        o.session.appendCompletedTurn({ fromMessage: history.length, elapsedMs });
+      }
+      o.dispatch({
+        type: "turn_done",
+        usage: result.usage,
+        interrupted: result.interrupted,
+        completed: result.completed ? { finalText: result.text, elapsedMs } : undefined,
+      });
       // Self-learning: record the episode and (detached, serialized) reflect
       // durable lessons into project memory for future sessions.
       if (o.learningEnabled && runOpts?.recordSession !== false && task.trim()) {

@@ -35,6 +35,7 @@ import {
   pickDefaultProviderId,
 } from "./providers/registry.js";
 import { findLatestSessionForProject, listSessionsForProject, SessionStore } from "./session.js";
+import { parseThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "./thinking.js";
 import { CheckpointStore } from "./checkpoint.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "./rewind.js";
 import { clearScratch, formatScratchList, listScratch } from "./scratch.js";
@@ -96,6 +97,7 @@ Options:
   --no-tui            use the plain readline REPL instead of the TUI
   --inline            render TUI inline (terminal scrollback; screen clears on exit)
   --alt-screen        force alternate-screen rendering (default; wheel or PgUp/PgDn to scroll)
+  --thinking <level>  reasoning effort: off|low|medium|high (default off; BIGO_THINKING, persisted by /thinking and Ctrl+T)
   --no-subagents      disable the delegate tool (no subagents)
   --no-mcp            disable MCP servers (see ~/.bigo/mcp.json)
   --no-suggestions    disable ghost follow-up suggestions in the input box
@@ -110,7 +112,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /thinking [level] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /exit`;
 
 interface Args {
   task?: string;
@@ -119,6 +121,7 @@ interface Args {
   model?: string;
   instructions?: string;
   theme?: string;
+  thinking?: string;
   yolo: boolean;
   permissionMode?: string;
   init: boolean;
@@ -177,6 +180,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--instructions") args.instructions = argv[++i];
     else if (a === "--init") args.init = true;
     else if (a === "--theme") args.theme = argv[++i];
+    else if (a === "--thinking") args.thinking = argv[++i];
     else if (a === "--yolo") args.yolo = true;
     else if (a === "--permission-mode") args.permissionMode = argv[++i];
     else if (a === "--fallback-model") args.fallbackModel = argv[++i];
@@ -346,6 +350,17 @@ async function main(): Promise<void> {
     initialDef.staticModels[0] ??
     "";
 
+  const parsedFlagThinking = args.thinking ? parseThinkingLevel(args.thinking) : undefined;
+  if (args.thinking && !parsedFlagThinking) {
+    console.error(`Unknown thinking level: ${args.thinking}. Available: ${THINKING_LEVELS.join(", ")}`);
+    process.exit(2);
+  }
+  let currentThinkingLevel: ThinkingLevel =
+    parsedFlagThinking ??
+    parseThinkingLevel(env.thinkingLevel ?? "") ??
+    parseThinkingLevel(saved.thinkingLevel ?? "") ??
+    "off";
+
   const providerCache = new Map<string, Provider>();
   const getProvider = (id: string): Provider => {
     let p = providerCache.get(id);
@@ -355,9 +370,15 @@ async function main(): Promise<void> {
         maxRetries: args.retries,
         fallbackModel: id === initialProviderId ? (args.fallbackModel ?? env.fallbackModel) : undefined,
       });
+      p.setThinkingLevel?.(currentThinkingLevel);
       providerCache.set(id, p);
     }
     return p;
+  };
+  const applyThinkingLevel = (level: ThinkingLevel): void => {
+    currentThinkingLevel = level;
+    for (const p of providerCache.values()) p.setThinkingLevel?.(level);
+    saveSelection({ thinkingLevel: level });
   };
   let provider = getProvider(initialProviderId);
   const subagentManager = args.noSubagents ? undefined : new SubagentManager({ cwd });
@@ -409,7 +430,8 @@ async function main(): Promise<void> {
   }
   let session = new SessionStore(initialSessionId);
   if (resumedExisting || args.sessionId) session.ensureMeta(cwd);
-  const startupHistory = resumedExisting || args.sessionId ? session.loadMessages() : [];
+  const startupTranscript = resumedExisting || args.sessionId ? session.loadTranscript() : undefined;
+  const startupHistory = startupTranscript?.messages ?? [];
   let sessionTodos: TodoStore = deriveTodos(startupHistory);
   const resetTodosFromSession = () => {
     sessionTodos = deriveTodos(session.loadContextMessages());
@@ -676,12 +698,14 @@ async function main(): Promise<void> {
         }),
       initialCustomInstructions: effectiveCustom(),
       session,
-      initialEntries: entriesFromMessages(startupHistory),
+      initialEntries: entriesFromMessages(startupHistory, 1, startupTranscript?.completedTurns),
       initialModel: model,
       suggestionsEnabled:
         !args.noSuggestions && !["0", "false", "no"].includes((env.suggestions ?? "").toLowerCase()),
       learningEnabled,
       initialPermissionMode: preferredPermissionMode ?? DEFAULT_PERMISSION_MODE,
+      initialThinkingLevel: currentThinkingLevel,
+      onThinkingLevelChange: applyThinkingLevel,
       alternateScreen: useAltScreen,
       maxSteps: args.maxSteps,
       maxCostUsd: args.maxCostUsd,
@@ -693,13 +717,14 @@ async function main(): Promise<void> {
     const wasRaw = stdin.isRaw;
     // Ink probes the keyboard protocol before mounting its input handlers.
     if (!wasRaw) stdin.setRawMode(true);
+    let exitSummary: unknown;
     try {
       const app = render(screen, {
         exitOnCtrlC: false,
         alternateScreen: useAltScreen,
         kittyKeyboard: { mode: "auto" },
       });
-      await app.waitUntilExit();
+      exitSummary = await app.waitUntilExit();
     } finally {
       if (!wasRaw && stdin.isRaw) stdin.setRawMode(false);
     }
@@ -708,6 +733,7 @@ async function main(): Promise<void> {
       // clean, while the transcript remains in terminal scrollback.
       process.stdout.write("\x1b[2J\x1b[H");
     }
+    if (typeof exitSummary === "string") process.stdout.write(`${exitSummary}\n`);
     return;
   }
 
@@ -780,6 +806,26 @@ async function main(): Promise<void> {
           savedInstructions = arg;
           saveSelection({ instructions: arg });
           console.log("custom instructions saved");
+        }
+        continue;
+      }
+      if (line.startsWith("/thinking")) {
+        const arg = line.slice("/thinking".length).trim();
+        if (!arg) {
+          console.log(`thinking level: ${currentThinkingLevel} (levels: ${THINKING_LEVELS.join(" | ")})`);
+        } else {
+          const parsed = parseThinkingLevel(arg);
+          if (!parsed) {
+            console.log(`unknown thinking level: ${arg}. Available: ${THINKING_LEVELS.join(", ")}`);
+          } else {
+            applyThinkingLevel(parsed);
+            const style = getProviderDef(currentProviderId)?.reasoningStyle;
+            console.log(
+              !style || style === "none"
+                ? `thinking level set to ${parsed} (saved; provider ${currentProviderId} does not accept thinking levels, nothing will be sent)`
+                : `thinking level set to ${parsed}`,
+            );
+          }
         }
         continue;
       }

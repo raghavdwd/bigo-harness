@@ -189,7 +189,15 @@ describe("tool result expansion", () => {
   it("hints Ctrl+B on a running bash card only", () => {
     const runningBash = { ...entry, name: "bash", argsSummary: "sleep 10", status: "running" as const, result: undefined, resultPreview: undefined };
     const out = renderStripped(createElement(EntryView, { spinner: "⠋", width: 80, entry: runningBash }));
+    expect(out).toContain("⠋ $ bash");
     expect(out).toContain("Ctrl+B to background");
+
+    const narrowOut = renderToString(
+      createElement(EntryView, { spinner: "⠋", width: 26, entry: runningBash }),
+      { columns: 26 },
+    );
+    expect(narrowOut.trim().split("\n")).toHaveLength(1);
+    expect(narrowOut).toContain("Ctrl+B");
 
     const doneBash = { ...runningBash, status: "done" as const, result: "ok", resultPreview: "ok" };
     const doneOut = renderStripped(createElement(EntryView, { spinner: "⠋", width: 80, entry: doneBash }));
@@ -231,17 +239,25 @@ describe("tool result expansion", () => {
   });
 });
 
-describe("no background strips", () => {
-  it("user entry, input box and status bar render without background colors", () => {
+describe("message backgrounds", () => {
+  it("tints user messages with the theme color and leaves the input and status bar unfilled", async () => {
+    const { default: chalk } = await import("chalk");
+    const previousLevel = chalk.level;
     const theme = getTheme("dracula", cwd, env)!;
-    const wrap = (el: ReturnType<typeof createElement>) =>
-      renderToString(createElement(ThemeProvider, { theme }, el), { columns: 100 });
+    const wrap = (el: ReturnType<typeof createElement>) => {
+      chalk.level = 3;
+      try {
+        return renderToString(createElement(ThemeProvider, { theme }, el), { columns: 100 });
+      } finally {
+        chalk.level = previousLevel;
+      }
+    };
 
     const user = wrap(
       createElement(EntryView, {
         spinner: "⠋",
         width: 80,
-        entry: { id: 1, kind: "user", text: "hello" },
+        entry: { id: 1, kind: "user", text: "hello\nsecond line" },
       }),
     );
     const input = wrap(
@@ -264,13 +280,41 @@ describe("no background strips", () => {
         width: 100,
       }),
     );
+    const tintedRows = user.split("\n").filter((line) => line.includes("\x1b[48;2;52;46;72m"));
+    expect(tintedRows).toHaveLength(2);
+    expect(tintedRows[0]).toContain("hello");
+    expect(tintedRows[1]).toContain("second line");
+    expect(tintedRows[0].replace(/\x1b\[[0-9;]*m/g, "").length).toBeLessThan(20);
     for (const [label, out] of [
-      ["user", user],
       ["input", input],
       ["status", status],
     ] as const) {
       expect(out, label).not.toMatch(/\x1b\[48[;0-9]*m/);
     }
+  });
+});
+
+describe("status bar thinking indicator", () => {
+  const bar = (thinkingLevel?: "off" | "low" | "medium" | "high") =>
+    renderStripped(
+      createElement(StatusBar, {
+        running: false,
+        elapsedMs: 0,
+        tick: 0,
+        model: "m",
+        providerId: "openrouter",
+        usage: { promptTokens: 0, completionTokens: 0 },
+        permissionMode: "ask",
+        thinkingLevel,
+        width: 100,
+      }),
+    );
+
+  it("shows think:<level> only when thinking is not off", () => {
+    expect(bar("high")).toContain("think:high");
+    expect(bar("low")).toContain("think:low");
+    expect(bar("off")).not.toContain("think:");
+    expect(bar()).not.toContain("think:");
   });
 });
 

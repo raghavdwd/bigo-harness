@@ -14,6 +14,7 @@ export const ENV_KEYS = {
   harnessHome: "BIGO_HOME",
   instructions: "BIGO_INSTRUCTIONS",
   theme: "BIGO_THEME",
+  thinkingLevel: "BIGO_THINKING",
   permissionMode: "BIGO_PERMISSION_MODE",
   altScreen: "BIGO_ALT_SCREEN",
   suggestions: "BIGO_SUGGESTIONS",
@@ -31,6 +32,7 @@ export const ENV_KEYS = {
     harnessHome: "AI_HARNESS_HOME",
     instructions: "AI_HARNESS_INSTRUCTIONS",
     theme: "AI_HARNESS_THEME",
+    thinkingLevel: "AI_HARNESS_THINKING",
     permissionMode: "AI_HARNESS_PERMISSION_MODE",
     altScreen: "AI_HARNESS_ALT_SCREEN",
     suggestions: "AI_HARNESS_SUGGESTIONS",
@@ -79,6 +81,7 @@ export interface AppEnv {
   customApiKey?: string;
   instructions?: string;
   theme?: string;
+  thinkingLevel?: string;
   permissionMode?: string;
   altScreen?: string;
   suggestions?: string;
@@ -103,6 +106,7 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
     customApiKey: pick(env, ENV_KEYS.customApiKey, legacy.customApiKey),
     instructions: pick(env, ENV_KEYS.instructions, legacy.instructions),
     theme: pick(env, ENV_KEYS.theme, legacy.theme),
+    thinkingLevel: pick(env, ENV_KEYS.thinkingLevel, legacy.thinkingLevel),
     permissionMode: pick(env, ENV_KEYS.permissionMode, legacy.permissionMode),
     altScreen: pick(env, ENV_KEYS.altScreen, legacy.altScreen),
     suggestions: pick(env, ENV_KEYS.suggestions, legacy.suggestions),

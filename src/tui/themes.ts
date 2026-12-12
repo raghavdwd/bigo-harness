@@ -15,6 +15,7 @@ export interface ThemeColors {
   code: string;
   codeBg: string;
   heading: string;
+  userBg: string;
   selectionBg: string;
   diffAdd: string;
   diffAddBg: string;
@@ -47,6 +48,7 @@ const midnight: ThemeColors = {
   code: "#97d3a0",
   codeBg: "#141a16",
   heading: "#f0925f",
+  userBg: "#272e29",
   selectionBg: "#2b2118",
   diffAdd: "#7ee08a",
   diffAddBg: "#10251a",
@@ -66,28 +68,28 @@ export const BUILTIN_THEMES: Theme[] = [
     accent: "#ff9e57", text: "#f4e9dc", muted: "#b09a83", border: "#5a4230",
     success: "#a8d46f", error: "#ff7a66", warning: "#ffc857", info: "#6fc3df",
     link: "#ff9e57", code: "#ffd479", codeBg: "#241610", heading: "#ffb26b",
-    selectionBg: "#3a2413", diffAdd: "#a5e08f", diffAddBg: "#1c2b10",
+    userBg: "#35271f", selectionBg: "#3a2413", diffAdd: "#a5e08f", diffAddBg: "#1c2b10",
     diffRemove: "#ffa08a", diffRemoveBg: "#33150f", diffHeader: "#8fc7dd", diffHeaderBg: "#1d2830",
   }),
   builtin("dracula", "Dracula", "Purple, pink and cyan on dark violet", {
     accent: "#bd93f9", text: "#f8f8f2", muted: "#a79fc0", border: "#4a3f66",
     success: "#50fa7b", error: "#ff5555", warning: "#f1fa8c", info: "#8be9fd",
     link: "#ff79c6", code: "#50fa7b", codeBg: "#1e1b2e", heading: "#ff79c6",
-    selectionBg: "#33254d", diffAdd: "#7dff9a", diffAddBg: "#12291c",
+    userBg: "#342e48", selectionBg: "#33254d", diffAdd: "#7dff9a", diffAddBg: "#12291c",
     diffRemove: "#ff8585", diffRemoveBg: "#33141c", diffHeader: "#8be9fd", diffHeaderBg: "#1d2438",
   }),
   builtin("matrix", "Matrix", "Green-on-black terminal", {
     accent: "#33ff66", text: "#c9ffd1", muted: "#5f9c6e", border: "#1e4d2a",
     success: "#33ff66", error: "#ff5555", warning: "#ffff66", info: "#66ffcc",
     link: "#33ff66", code: "#99ffaa", codeBg: "#04150a", heading: "#66ff99",
-    selectionBg: "#0c2b16", diffAdd: "#66ff88", diffAddBg: "#062b14",
+    userBg: "#13291b", selectionBg: "#0c2b16", diffAdd: "#66ff88", diffAddBg: "#062b14",
     diffRemove: "#ff7777", diffRemoveBg: "#2b0608", diffHeader: "#66ffcc", diffHeaderBg: "#06231a",
   }),
   builtin("mono", "Mono", "High-contrast minimal grayscale", {
     accent: "#ffffff", text: "#ffffff", muted: "#9a9a9a", border: "#555555",
     success: "#d9d9d9", error: "#ff8888", warning: "#cccccc", info: "#bbbbbb",
     link: "#ffffff", code: "#eeeeee", codeBg: "#111111", heading: "#ffffff",
-    selectionBg: "#2b2b2b", diffAdd: "#e8e8e8", diffAddBg: "#222222",
+    userBg: "#272727", selectionBg: "#2b2b2b", diffAdd: "#e8e8e8", diffAddBg: "#222222",
     diffRemove: "#ff9999", diffRemoveBg: "#2b1111", diffHeader: "#bbbbbb", diffHeaderBg: "#1c1c1c",
   }),
 ];

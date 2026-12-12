@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import { MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage } from "../images.js";
 import { readClipboardImage } from "./clipboard.js";
+import { ICONS } from "./icons.js";
 import { useTheme } from "./theme.js";
 import {
   addToHistory,
@@ -322,7 +323,7 @@ export function InputBox({
             return (
               <Box key={cmd.name} backgroundColor={i === selected ? col.selectionBg : undefined} paddingX={1}>
                 <Text color={i === selected ? col.text : col.muted}>
-                  {i === selected ? <Text color={col.accent}>❯ </Text> : "  "}
+                  {i === selected ? <Text color={col.accent} aria-label="Selected">{ICONS.prompt} </Text> : "  "}
                   <Text bold={i === selected}>{cmd.name}</Text>{" "}
                   <Text color={col.muted}>{cmd.description}</Text>
                 </Text>
@@ -344,7 +345,7 @@ export function InputBox({
                 const row = firstLine + index;
                 return (
                   <Text key={row} color={col.text}>
-                    <Text color={col.accent} bold>{row === 0 ? "❯ " : "  "}</Text>
+                    <Text color={col.accent} bold aria-hidden>{row === 0 ? `${ICONS.prompt} ` : "  "}</Text>
                     {row === cursorLine ? (
                       <>
                         {line.slice(0, column)}
@@ -359,7 +360,7 @@ export function InputBox({
             </>
           ) : (
             <Text color={col.text}>
-              <Text color={col.accent} bold>❯ </Text>
+              <Text color={col.accent} bold aria-hidden>{ICONS.prompt} </Text>
               <CursorGlyph char={"\u00A0"} />
               {suggestionVisible ? (
                 <Text color={col.muted}> <Text italic>{suggestionText}</Text> (tab to accept)</Text>
@@ -368,7 +369,9 @@ export function InputBox({
           )}
           {(images.length > 0 || clipboardStatus) && (
             <Text color={col.muted}>
-              {images.length > 0 && imageAttachmentLabel(images.length)}
+              {images.length > 0 && (
+                <><Text aria-hidden>{ICONS.attachment} </Text>{imageAttachmentLabel(images.length)}</>
+              )}
               {images.length > 0 && clipboardStatus ? " " : ""}{clipboardStatus}
             </Text>
           )}
