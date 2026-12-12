@@ -18,6 +18,7 @@ import type { BackgroundTaskManager } from "../tools/background.js";
 import { cleanSuggestion, SUGGESTION_SYSTEM_PROMPT } from "./suggestion.js";
 import type { SessionStore } from "../session.js";
 import { summarizeArgs, type TuiAction } from "./state.js";
+import { createPermissionQueue, type PermissionQueue } from "./permissionQueue.js";
 
 export interface AgentRunnerOptions {
   getProvider: () => Provider;
@@ -42,11 +43,7 @@ export interface AgentRunnerOptions {
 /** Bridges the agent loop's callbacks into TUI reducer actions, incl. keypress permissions. */
 export function useAgentRun(opts: AgentRunnerOptions) {
   const abortRef = useRef<AbortController | null>(null);
-  const resolverRef = useRef<{
-    resolve: (allow: boolean) => void;
-    toolName: string;
-    args: Record<string, unknown>;
-  } | null>(null);
+  const queueRef = useRef<PermissionQueue | null>(null);
   const sessionAllowRef = useRef(new Set<string>());
   const readFilesRef = useRef(new Set<string>());
   const todosRef = useRef<TodoStore>(createTodoStore());
@@ -90,17 +87,16 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   const resolvePermission = useCallback(
     (allow: boolean, always?: "session" | "persistent") => {
-      const pending = resolverRef.current;
-      if (!pending) return;
-      resolverRef.current = null;
+      const queue = queueRef.current;
+      const pending = queue?.active();
+      if (!queue || !pending) return;
       if (allow && always) {
         sessionAllowRef.current.add(permissionCategory(pending.toolName, pending.args));
         if (always === "persistent" && pending.toolName === "bash" && typeof pending.args.command === "string") {
           addBashAllowRule(pending.args.command);
         }
       }
-      optsRef.current.dispatch({ type: "permission_resolved" });
-      pending.resolve(allow);
+      queue.answer(allow);
     },
     [],
   );
@@ -133,9 +129,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       o.dispatch({ type: "turn_start" });
     }
 
+    const permissionQueue = createPermissionQueue(controller.signal, o.dispatch);
+    queueRef.current = permissionQueue;
     const permission: PermissionFn = ({ toolName, args, preview, subagent, signal = controller.signal }) => {
-      if (signal.aborted) return Promise.resolve(false);
-      const argsSummary = summarizeArgs(toolName, args);
       if (preview) o.dispatch({ type: "tool_preview", preview });
       const persistent =
         toolName === "bash" ? new Set(loadBashAllowlist()) : new Set<string>();
@@ -148,25 +144,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       );
       if (decision === "allow") return Promise.resolve(true);
       if (decision === "deny") return Promise.resolve(false);
-      o.dispatch({
-        type: "permission_pending",
-        toolName,
-        argsSummary,
-        preview,
-        subagentLabel: subagent ? `${subagent.type} subagent ${subagent.id}` : undefined,
-      });
-      return new Promise<boolean>((resolve) => {
-        const finish = (allowed: boolean) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(allowed);
-        };
-        const onAbort = () => {
-          if (resolverRef.current?.resolve === finish) resolvePermission(false);
-          else finish(false);
-        };
-        resolverRef.current = { resolve: finish, toolName, args };
-        signal.addEventListener("abort", onAbort, { once: true });
-      });
+      return permissionQueue.enqueue({ toolName, args, preview, subagent, signal });
     };
 
     const askQuestion: AskQuestionFn = (request) => {
@@ -383,7 +361,8 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       o.dispatch({ type: "turn_error", message: (err as Error).message, usage: o.session.loadUsage() });
     } finally {
       abortRef.current = null;
-      resolverRef.current = null;
+      queueRef.current?.close();
+      queueRef.current = null;
       questionResolverRef.current = null;
       // A background task may have finished while this turn was wrapping up:
       // if we're idle now, wake a turn so the agent sees the notification.
