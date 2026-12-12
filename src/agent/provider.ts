@@ -221,12 +221,36 @@ export class OpenAICompatibleProvider implements Provider {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    this.modelsCache ??= this.fetchModels();
+    if (!this.modelsCache) {
+      const pending = this.fetchModels();
+      this.modelsCache = pending;
+      pending.catch(() => {
+        if (this.modelsCache === pending) this.modelsCache = undefined;
+      });
+    }
     return this.modelsCache;
   }
 
   private async fetchModels(): Promise<ModelInfo[]> {
-    const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: this.authHeaders() });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      return await this.fetchModelsPage(controller.signal);
+    } catch (err) {
+      if (err instanceof ProviderError) throw err;
+      const timedOut = controller.signal.aborted;
+      throw new ProviderError(
+        timedOut ? `${this.name} models request timed out after ${this.timeoutMs}ms` : (err as Error).message,
+        undefined,
+        true,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async fetchModelsPage(signal: AbortSignal): Promise<ModelInfo[]> {
+    const res = await this.fetchFn(`${this.baseUrl}/models`, { headers: this.authHeaders(), signal });
     if (!res.ok) {
       throw new ProviderError(
         `${this.name} models request failed (${res.status})`,
@@ -297,7 +321,7 @@ export class OpenAICompatibleProvider implements Provider {
     try {
       pricing = (await this.listModels()).find((m) => m.id === model)?.pricing;
     } catch {
-      pricing = undefined;
+      return undefined;
     }
     this.pricingCache.set(model, pricing);
     return pricing;
