@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { BASH_OUTPUT_BUFFER_CHARS } from "../config/constants.js";
-import { truncate } from "../util.js";
+import { killProcessTree, truncate } from "../util.js";
 
 export interface BackgroundTaskInfo {
   id: string;
@@ -27,6 +27,7 @@ interface RunningExec {
   timer?: ReturnType<typeof setTimeout>;
   onAbort?: () => void;
   signal?: AbortSignal;
+  termination?: NodeJS.Signals;
   resolveForeground?: (text: string) => void;
   done: Promise<void>;
   finishDone: () => void;
@@ -98,7 +99,8 @@ export class BackgroundTaskManager {
     const exec = this.execs.get(id);
     if (!exec || exec.info.status !== "running") return false;
     try {
-      exec.child.kill("SIGTERM");
+      exec.termination = "SIGTERM";
+      killProcessTree(exec.child, "SIGTERM");
       return true;
     } catch {
       return false;
@@ -160,20 +162,14 @@ export class BackgroundTaskManager {
 
     if (opts.timeoutMs !== null) {
       exec.timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // already gone
-        }
+        exec.termination = "SIGKILL";
+        killProcessTree(child, "SIGKILL");
       }, opts.timeoutMs);
     }
     if (opts.signal && !opts.background) {
       exec.onAbort = () => {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // already gone
-        }
+        exec.termination = "SIGTERM";
+        killProcessTree(child, "SIGTERM");
       };
       opts.signal.addEventListener("abort", exec.onAbort, { once: true });
     }
@@ -204,8 +200,9 @@ export class BackgroundTaskManager {
       finishDone();
       this.emit();
     });
-    child.on("close", (code, signal) => {
+    child.on("close", (code, rawSignal) => {
       cleanup();
+      const signal = rawSignal ?? exec.termination ?? null;
       info.exitCode = code;
       info.signal = signal;
       info.endedAt = Date.now();
@@ -245,11 +242,8 @@ export class BackgroundTaskManager {
     for (const exec of this.execs.values()) {
       if (exec.info.status !== "running") continue;
       if (exec.timer) clearTimeout(exec.timer);
-      try {
-        exec.child.kill("SIGKILL");
-      } catch {
-        // already gone
-      }
+      exec.termination = "SIGKILL";
+      killProcessTree(exec.child, "SIGKILL");
     }
   }
 }

@@ -1,4 +1,28 @@
+import { execFileSync, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import { MAX_TOOL_OUTPUT_CHARS } from "./config/constants.js";
+
+/** Display form of a relative path: forward slashes on every platform (no-op on POSIX). */
+export function toPosixPath(p: string): string {
+  return p.split(path.sep).join("/");
+}
+
+/** Kill a child and its whole process tree; plain kill() leaves grandchildren alive on Windows. */
+export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): void {
+  if (process.platform === "win32" && child.pid) {
+    try {
+      execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      return;
+    } catch {
+      // fall through to kill()
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // already gone
+  }
+}
 
 export const MAX_OUTPUT_CHARS = MAX_TOOL_OUTPUT_CHARS;
 

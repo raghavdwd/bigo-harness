@@ -7,7 +7,7 @@ import {
   listScratch,
   resolveScratchPath,
 } from "../scratch.js";
-import { truncate } from "../util.js";
+import { toPosixPath, truncate } from "../util.js";
 import type { ToolContext, ToolSpec } from "./registry.js";
 
 const scratchpadSchema = z.object({
@@ -47,7 +47,7 @@ export const scratchpad: ToolSpec = {
       if (!fs.statSync(dir).isDirectory()) throw new Error(`Not a directory in scratchpad: ${args.path}`);
       const entries = listScratch(dir).map((e) => ({
         ...e,
-        path: args.path ? path.relative(root, path.join(dir, e.path)) : e.path,
+        path: args.path ? toPosixPath(path.relative(root, path.join(dir, e.path))) : e.path,
       }));
       return truncate(formatScratchList(entries));
     }

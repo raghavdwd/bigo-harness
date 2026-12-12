@@ -22,8 +22,10 @@ describe("credential store", () => {
     saveCredential("openai", "sk-stored", env);
     expect(getStoredApiKey("openai", env)).toBe("sk-stored");
     expect(loadCredentials(env)).toEqual({ openai: "sk-stored" });
-    const mode = fs.statSync(credentialsFile(env)).mode & 0o777;
-    expect(mode).toBe(0o600);
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(credentialsFile(env)).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
   });
 
   it("merges providers and ignores blank keys", () => {

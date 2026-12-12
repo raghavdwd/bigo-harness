@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
 import { SECRET_ENV_KEYS } from "../config/env.js";
+import { killProcessTree } from "../util.js";
 import type { McpTokenProvider } from "./oauth.js";
 
 export type JsonRpcMessage = {
@@ -148,21 +149,25 @@ export class StdioTransport extends JsonRpcPeer {
     this.rejectAll(new Error("MCP server closed"));
     try {
       this.child.stdin?.end();
-      this.child.kill("SIGTERM");
-      const timer = setTimeout(() => this.child.kill("SIGKILL"), 2000);
-      timer.unref?.();
     } catch {
       // already gone
     }
+    killProcessTree(this.child, "SIGTERM");
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      this.child.once("exit", done);
+      this.child.once("close", done);
+      const timer = setTimeout(() => {
+        killProcessTree(this.child, "SIGKILL");
+        resolve();
+      }, 2000);
+      timer.unref?.();
+    });
   }
 
   /** Synchronous kill for process-exit cleanup. */
   terminateSync(): void {
-    try {
-      this.child.kill("SIGKILL");
-    } catch {
-      // already gone
-    }
+    killProcessTree(this.child, "SIGKILL");
   }
 }
 

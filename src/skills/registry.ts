@@ -4,7 +4,7 @@ import path from "node:path";
 import { readEnv, resolveHarnessHome } from "../config/env.js";
 import { parseFrontmatter } from "../subagents/registry.js";
 import { resolveWithin } from "../tools/paths.js";
-import { truncate } from "../util.js";
+import { toPosixPath, truncate } from "../util.js";
 
 export interface SkillDef {
   /** Directory name (canonical id). */
@@ -153,7 +153,7 @@ function listResources(dir: string): string[] {
       const full = path.join(d, e.name);
       if (e.isDirectory()) visit(full, depth + 1);
       else if (e.isFile() && full !== path.join(dir, "SKILL.md")) {
-        out.push(path.relative(dir, full));
+        out.push(toPosixPath(path.relative(dir, full)));
       }
     }
   };

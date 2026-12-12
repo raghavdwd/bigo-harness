@@ -37,7 +37,7 @@ const ctx = () => ({ cwd, scratchDir });
 
 describe("scratch helpers", () => {
   it("confines paths to the scratch directory", () => {
-    expect(resolveScratchPath(scratchDir, "notes/todo.md")).toBe(path.join(scratchDir, "notes", "todo.md"));
+    expect(resolveScratchPath(scratchDir, "notes/todo.md")).toBe(path.join(fs.realpathSync(scratchDir), "notes", "todo.md"));
     expect(() => resolveScratchPath(scratchDir, "../escape.txt")).toThrow(/escapes/);
     expect(() => resolveScratchPath(scratchDir, "/etc/passwd")).toThrow(/escapes/);
     expect(() => resolveScratchPath(scratchDir, "a/../../escape.txt")).toThrow(/escapes/);

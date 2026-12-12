@@ -18,8 +18,10 @@ function fakeProject(withTsconfig = true) {
   const binDir = path.join(dir, "node_modules", ".bin");
   fs.mkdirSync(binDir, { recursive: true });
   const bin = path.join(binDir, "tsc");
+  // On Windows the shebang is ignored; the .cmd shim runs it under node (diagnostics launches via node).
+  if (process.platform === "win32") fs.writeFileSync(path.join(binDir, "tsc.cmd"), `@node "%~dp0\\tsc" %*\r\n`);
   fs.writeFileSync(bin, FAKE_TSC);
-  fs.chmodSync(bin, 0o755);
+  if (process.platform !== "win32") fs.chmodSync(bin, 0o755);
 }
 
 beforeEach(() => {
