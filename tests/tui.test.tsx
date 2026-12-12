@@ -165,7 +165,7 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("hello")).toEqual([]);
     expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
     expect(filterSlashCommands("/u").map((c) => c.name)).toEqual(["/usage", "/undo"]);
-    expect(filterSlashCommands("/")).toHaveLength(27);
+    expect(filterSlashCommands("/")).toHaveLength(28);
   });
 
   it("hides skill commands on bare '/', shows them once a prefix is typed", () => {
@@ -848,5 +848,22 @@ describe("component smoke renders", () => {
     expect(frame).toContain("(1.9k)");
     expect(frame).toContain("+240 write");
     expect(frame).toContain("$0.001200");
+  });
+
+  it("renders the ctx meter from the last step's prompt tokens", async () => {
+    const frame = await renderFrame(
+      createElement(StatusBar, {
+        running: false,
+        elapsedMs: 0,
+        tick: 0,
+        model: "gpt-5.5",
+        usage: { promptTokens: 4900, completionTokens: 300 },
+        lastPromptTokens: 60_000,
+        contextWindow: 200_000,
+        permissionMode: "ask",
+        width: 160,
+      }),
+    );
+    expect(frame).toContain("ctx 30%");
   });
 });

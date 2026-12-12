@@ -64,6 +64,8 @@ export interface TuiState {
   pendingPermission: PendingPermission | null;
   pendingQuestion: PendingQuestion | null;
   usage: UsageTotals;
+  /** Prompt tokens of the most recent single provider request (ctx meter). */
+  lastPromptTokens?: number;
   nextId: number;
   /** Ghost follow-up suggestion shown in the empty input box. */
   suggestion: string | null;
@@ -111,6 +113,7 @@ export type TuiAction =
   | { type: "suggestion_dismiss" }
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean; completed?: { finalText: string; elapsedMs: number } }
   | { type: "usage_recorded"; usage: UsageTotals }
+  | { type: "step_usage"; usage: UsageTotals }
   | { type: "turn_error"; message: string; usage?: UsageTotals }
   | { type: "load_transcript"; entries: Entry[]; nextId: number; usage?: UsageTotals }
   | { type: "clear_context" };
@@ -498,12 +501,19 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         pendingPermission: null,
         pendingQuestion: null,
         usage: addUsage(state.usage, action.usage),
+        lastPromptTokens: action.usage.lastPromptTokens ?? state.lastPromptTokens,
         suggestion: null,
         suggestionDismissed: false,
       };
     }
     case "usage_recorded":
       return { ...state, usage: addUsage(state.usage, action.usage) };
+    case "step_usage":
+      return {
+        ...state,
+        usage: addUsage(state.usage, action.usage),
+        lastPromptTokens: action.usage.lastPromptTokens ?? action.usage.promptTokens ?? state.lastPromptTokens,
+      };
     case "turn_error": {
       const id = nextId();
       const stillRunning = state.active.filter((e) => e.kind === "subagent" && e.status === "running");
@@ -628,6 +638,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/rewind", description: "list checkpoints or rewind files+context to one" },
   { name: "/undo", description: "rewind the most recent checkpoint" },
   { name: "/clear", description: "clear context for next task" },
+  { name: "/compact", description: "summarize older context to free space" },
   { name: "/exit", description: "quit" },
 ];
 

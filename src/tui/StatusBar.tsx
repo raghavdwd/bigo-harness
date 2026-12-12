@@ -3,6 +3,7 @@ import type { PermissionMode } from "../permissions.js";
 import type { ThinkingLevel } from "../thinking.js";
 import { ICONS } from "./icons.js";
 import { cachedPercent, formatCost, formatTokens, type UsageTotals } from "./state.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../config/constants.js";
 import { useTheme } from "./theme.js";
 
 export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -35,6 +36,8 @@ export function StatusBar({
   scrolled,
   bashRunning,
   width,
+  lastPromptTokens,
+  contextWindow,
 }: {
   running: boolean;
   reviewingSteps?: boolean;
@@ -43,6 +46,10 @@ export function StatusBar({
   model: string;
   providerId?: string;
   usage: UsageTotals;
+  /** Prompt tokens of the last provider request (ctx meter); falls back to cumulative usage. */
+  lastPromptTokens?: number;
+  /** Model context window in tokens; defaults to 200k. */
+  contextWindow?: number;
   permissionMode: PermissionMode;
   thinkingLevel?: ThinkingLevel;
   keyMissing?: boolean;
@@ -56,6 +63,10 @@ export function StatusBar({
   const c = theme.colors;
   const frame = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const tokens = usage.promptTokens + usage.completionTokens;
+  const ctxUsed = lastPromptTokens ?? usage.lastPromptTokens;
+  const ctxWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
+  const ctxPct = ctxUsed !== undefined && ctxWindow > 0 ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100)) : undefined;
+  const ctxColor = ctxPct === undefined ? c.muted : ctxPct >= 85 ? c.error : ctxPct >= 60 ? c.warning : c.muted;
   const cachePct = cachedPercent(usage.cacheAccountedPromptTokens ?? usage.promptTokens, usage.cachedTokens);
   const cacheWrites = usage.cacheCreationTokens ?? 0;
   const modeColor = permissionMode === "yolo" ? c.warning
@@ -97,6 +108,9 @@ export function StatusBar({
           {providerId && width >= 68 && <Text>{providerId} · </Text>}
           <Text color={c.text}>{model}</Text>
           {tokens > 0 && width >= 60 && <Text> · {formatTokens(tokens)} tok</Text>}
+          {ctxPct !== undefined && width >= 100 && (
+            <Text> · ctx <Text color={ctxColor}>{ctxPct}%</Text></Text>
+          )}
           {cachePct !== undefined && width >= 80 && (
             <>
               <Text> · cache </Text>

@@ -9,13 +9,24 @@ import {
 } from "./types.js";
 import type { Message } from "./types.js";
 import {
+  AUTO_COMPACT_PROMPT_FRACTION,
+  CHARS_PER_TOKEN_ESTIMATE,
   COMPACT_KEEP_RECENT_TOOL_RESULTS,
   COMPACT_OLD_TOOL_RESULT_CHARS,
   CONTEXT_BUDGET_CHARS,
   CONTEXT_CHECKPOINT_TARGET_CHARS,
   DEFAULT_MAX_STEPS,
   DENIED_ARGS_PREVIEW_CHARS,
+  SUMMARY_KEEP_RECENT_CHARS,
 } from "../config/constants.js";
+import {
+  buildSummaryPromptInstruction,
+  compactionBoundary,
+  estimatePromptTokens,
+  makeSummaryMessage,
+  messageChars,
+  totalChars,
+} from "./compact.js";
 import { DEFAULT_PERMISSION_MODE, type PermissionMode } from "../permissions.js";
 import { CheckpointStore, type CheckpointMeta } from "../checkpoint.js";
 import type { SubagentEvent, SubagentManager } from "../subagents/manager.js";
@@ -31,12 +42,6 @@ import { prepareImageMessages } from "./imageMessages.js";
 import { limitToolResultForContext } from "./context.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
-
-function messageChars(m: Message): number {
-  let n = typeof m.content === "string" ? m.content.length : 0;
-  for (const tc of m.tool_calls ?? []) n += tc.function.arguments.length;
-  return n;
-}
 
 /**
  * Mechanically shrink old tool results (and long old assistant turns) when
@@ -83,6 +88,74 @@ export function compactMessagesForContext(
   return compacted;
 }
 
+/** Mechanical (no-model) summary of a dropped span, used when the summarizer call fails. */
+export function mechanicalSummary(span: readonly Message[]): string {
+  const lines: string[] = [];
+  for (const m of span) {
+    if (typeof m.content !== "string" || !m.content) continue;
+    const head = m.content.split("\n")[0].slice(0, 240);
+    if (m.role === "user") lines.push(`- User: ${head}`);
+    else if (m.role === "assistant") lines.push(`- Assistant: ${head}`);
+    else if (m.role === "tool") lines.push(`- Tool result (${m.name ?? "tool"}): ${head}`);
+  }
+  return lines.join("\n").slice(0, 16_000);
+}
+
+export interface CompactResult {
+  /** Messages after compaction (no system message). */
+  messages: Message[];
+  /** Chars dropped from the request. */
+  savedChars: number;
+  /** True when the summary came from the model. */
+  summarized: boolean;
+  usage?: Usage;
+}
+
+/**
+ * Replace everything before the recent tail with one summary message. The
+ * model summarizes when available (callers may abort/timeout-guard it);
+ * falls back to a mechanical extract. `keepRecentChars` bounds the verbatim tail.
+ */
+export async function compactConversation(
+  messages: readonly Message[],
+  opts: {
+    provider?: Provider;
+    model?: string;
+    signal?: AbortSignal;
+    keepRecentChars?: number;
+  } = {},
+): Promise<CompactResult> {
+  const boundary = compactionBoundary(messages, opts.keepRecentChars ?? SUMMARY_KEEP_RECENT_CHARS);
+  const span = messages.slice(0, boundary);
+  const tail = messages.slice(boundary);
+  const beforeChars = totalChars(messages);
+  let summary = "";
+  let usage: Usage | undefined;
+  if (opts.provider && opts.model && span.length) {
+    try {
+      const res = await opts.provider.stream(
+        opts.model,
+        [
+          { role: "system", content: "You summarize coding-agent conversations concisely and faithfully." },
+          ...span.map((m) => ({ ...m })),
+          { role: "user", content: buildSummaryPromptInstruction() },
+        ],
+        [],
+        () => {},
+        opts.signal,
+      );
+      usage = res.usage;
+      summary = res.content.trim();
+    } catch {
+      summary = "";
+    }
+  }
+  if (!summary) summary = mechanicalSummary(span);
+  const summarized = Boolean(usage);
+  const out = span.length ? [makeSummaryMessage(summary), ...tail] : [...tail];
+  return { messages: out, savedChars: Math.max(0, beforeChars - totalChars(out)), summarized, usage };
+}
+
 interface CallTracker {
   lastKey: string | null;
   count: number;
@@ -95,6 +168,8 @@ export interface RunAgentOptions {
   task: string;
   images?: readonly DraftImage[];
   systemPrompt: string;
+  /** Fresh volatile section (todos/scratchpad/memory) re-injected as a trailing reminder each step; never persisted, never in the cache-keyed prefix. */
+  getVolatileSection?: () => string;
   memorySnapshot?: string;
   history?: Message[];
   maxSteps?: number;
@@ -130,6 +205,8 @@ export interface RunAgentOptions {
   /** Parent-supplied capture callback (subagents only; depth >= 1). */
   captureForCheckpoint?: (toolName: string, validated: unknown, cwd: string) => void;
   onText?: (delta: string) => void;
+  /** Fired after each provider step with that step's usage (live ctx meter). */
+  onStepUsage?: (usage: Usage) => void;
   onImageWarning?: (message: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>, callId: string) => void;
   onToolResult?: (name: string, result: string, isError: boolean, callId: string) => void;
@@ -146,6 +223,8 @@ export interface RunAgentResult {
   stoppedAtStepLimit?: boolean;
   /** Full message list for this run (used to resume subagents later). */
   messages: Message[];
+  /** Prompt tokens of the last provider request (ctx meter). */
+  lastPromptTokens?: number;
 }
 
 /**
@@ -173,6 +252,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   ];
 
   let usage: Usage = { promptTokens: 0, completionTokens: 0 };
+  let lastPromptTokens: number | undefined;
   // Set when the turn settles: capture stops so late background subagents
   // can't resurrect a pruned/finished parent checkpoint. Declared here so
   // `result` (every exit path) can flip it.
@@ -185,6 +265,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       usage,
       costUsd: usage.costUsd,
       ...(interrupted ? { interrupted: true } : {}),
+      ...(lastPromptTokens !== undefined ? { lastPromptTokens } : {}),
       messages: [...messages],
     };
   };
@@ -272,13 +353,50 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         session?.appendMessage(m);
       }
     }
-    if (messages.reduce((total, message) => total + messageChars(message), 0) > CONTEXT_BUDGET_CHARS) {
+    // Turn-boundary auto-compaction: only at step 1 (no pending tool calls),
+    // summarizing history into one pinned message instead of mutating old
+    // bytes mid-conversation (which destroys prefix-cache hits downstream).
+    const promptEstimate = estimatePromptTokens(messages);
+    if (
+      step === 1 &&
+      promptEstimate * CHARS_PER_TOKEN_ESTIMATE > CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION &&
+      compactionBoundary(messages.slice(1)) > 0
+    ) {
+      const historyOnly = messages.slice(1);
+      const compacted = await compactConversation(historyOnly, {
+        provider: opts.provider,
+        model: opts.model,
+        signal: opts.signal,
+      });
+      if (compacted.usage) {
+        usage = addUsage(usage, compacted.usage);
+        lastPromptTokens = compacted.usage.promptTokens;
+      }
+      const boundary = compactionBoundary(historyOnly);
+      session?.appendCompaction(boundary, compacted.messages[0], compacted.messages.slice(1));
+      messages.length = 1;
+      messages.push(...compacted.messages);
+    }
+    if (totalChars(messages) > CONTEXT_BUDGET_CHARS) {
       const before = session ? messages.slice(1) : undefined;
       if (compactMessagesForContext(messages, CONTEXT_CHECKPOINT_TARGET_CHARS) && before) {
         session?.appendContextCheckpoint(before, messages.slice(1));
       }
     }
-    const { outgoing, missing, omitted } = prepareImageMessages(messages, opts.session);
+    // Trailing volatile reminder (todos/scratchpad/memory): appended only to
+    // the provider-bound copy, never persisted, so the stable system prefix
+    // (and its prompt_cache_key) survives the whole session.
+    const volatile = opts.getVolatileSection?.().trim();
+    const requestMessages: Message[] = volatile
+      ? [...messages, { role: "user" as const, content: volatile }]
+      : messages;
+    const { outgoing, missing, omitted } = prepareImageMessages(requestMessages, opts.session);
+    // Rolling breakpoint on the last persisted message so prefix caching
+    // covers system + tools + history; the trailing reminder stays uncached.
+    if (outgoing.length > 1) {
+      const historyIdx = volatile ? outgoing.length - 2 : outgoing.length - 1;
+      if (historyIdx > 0) outgoing[historyIdx] = { ...outgoing[historyIdx], cacheBreakpoint: true };
+    }
     const warning = [
       missing && `Unavailable image attachments: ${missing}.`,
       omitted && `Older image attachments skipped to fit the request limit: ${omitted}.`,
@@ -294,6 +412,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     }
     const stepUsage = priceUsage(response.usage, opts.pricing);
     usage = addUsage(usage, stepUsage);
+    lastPromptTokens = stepUsage.promptTokens || lastPromptTokens;
+    opts.onStepUsage?.({ ...stepUsage, lastPromptTokens });
     session?.appendUsage(stepUsage);
     lastText = response.content;
 

@@ -324,6 +324,16 @@ export class SessionStore {
     return total;
   }
 
+  appendCompaction(beforeCount: number, summary: Message, tail: Message[]): void {
+    this.append({
+      type: "compaction",
+      beforeCount,
+      summary,
+      fingerprint: createHash("sha256").update(JSON.stringify(summary)).digest("hex"),
+      tail,
+    });
+  }
+
   appendContextCheckpoint(before: Message[], after: Message[]): void {
     const updates: ContextUpdate[] = [];
     for (const [index, message] of before.entries()) {
@@ -343,6 +353,14 @@ export class SessionStore {
         if (ev.type === "clear") {
           messages.length = 0;
           completedTurns?.clear();
+        } else if (ev.type === "compaction" && ev.summary && Array.isArray(ev.tail)) {
+          if (forContext) {
+            messages.length = 0;
+            completedTurns?.clear();
+            messages.push(ev.summary as Message, ...(ev.tail as Message[]).map(limitToolResultForContext));
+          }
+          // loadMessages (non-context) keeps the full transcript: the summary
+          // and tail are already represented by their original message events.
         } else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
           messages.length = Math.min(messages.length, Math.max(0, ev.toMessageCount));
           for (const index of completedTurns?.keys() ?? []) {

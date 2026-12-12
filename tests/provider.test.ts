@@ -120,6 +120,33 @@ describe("prompt caching markers", () => {
     await plain.stream("m", messages, [], () => {});
     expect(bodies[1].messages[0].content).toBe("SYS");
   });
+
+  it("marks the rolling last-history message and strips the marker field", async () => {
+    const bodies: any[] = [];
+    const fetchFn = (async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+
+    const messages = [
+      { role: "system" as const, content: "SYS" },
+      { role: "user" as const, content: "first" },
+      { role: "assistant" as const, content: "ok", cacheBreakpoint: true },
+      { role: "user" as const, content: "<todos>volatile</todos>" },
+    ];
+    const cached = new OpenRouterProvider("k", { fetchFn, cachePrompt: true });
+    await cached.stream("m", messages, [], () => {});
+    expect(bodies[0].messages[2].content).toEqual([
+      { type: "text", text: "ok", cache_control: { type: "ephemeral" } },
+    ]);
+    // marker is internal only — never sent, and the volatile tail stays plain
+    expect(JSON.stringify(bodies[0])).not.toContain("cacheBreakpoint");
+    expect(bodies[0].messages[3].content).toBe("<todos>volatile</todos>");
+
+    const plain = new OpenRouterProvider("k", { fetchFn });
+    await plain.stream("m", messages, [], () => {});
+    expect(bodies[1].messages[2].content).toBe("ok");
+  });
 });
 
 describe("prompt_cache_key", () => {

@@ -191,7 +191,7 @@ export class OpenAICompatibleProvider implements Provider {
   }
 
   private requestMessages(messages: ProviderMessage[]): unknown[] {
-    return messages.map(({ imageUrls, ...message }, index) => {
+    return messages.map(({ imageUrls, cacheBreakpoint, ...message }, index) => {
       if (message.role === "user" && imageUrls?.length) {
         return {
           ...message,
@@ -201,7 +201,11 @@ export class OpenAICompatibleProvider implements Provider {
           ],
         };
       }
-      if (this.cachePrompt && index === 0 && message.role === "system" && message.content) {
+      // Layered breakpoints: stable system prompt + the loop's explicit
+      // rolling last-history marker. Image content arrays are never marked.
+      const isSystemBreakpoint = this.cachePrompt && index === 0 && message.role === "system";
+      const isRollingBreakpoint = this.cachePrompt && cacheBreakpoint === true && index > 0;
+      if ((isSystemBreakpoint || isRollingBreakpoint) && typeof message.content === "string" && message.content) {
         return { ...message, content: [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }] };
       }
       return message;

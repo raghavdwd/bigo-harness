@@ -18,7 +18,8 @@ import { saveCredential } from "./config/credentials.js";
 import { readEnv } from "./config/env.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
-import { buildSystemPrompt, joinInstructions } from "./prompt.js";
+import { buildSystemPrompt, joinInstructions, scratchpadSection, todoSection } from "./prompt.js";
+import { compactSession } from "./agent/compact.js";
 import {
   createPermissionFn,
   DEFAULT_PERMISSION_MODE,
@@ -114,7 +115,7 @@ Options:
 Env: <PROVIDER>_API_KEY e.g. OPENROUTER_API_KEY, BIGO_PROVIDER, BIGO_MODEL,
      BIGO_FALLBACK_MODEL, BIGO_BASE_URL (custom provider), BIGO_HOME (legacy AI_HARNESS_* also accepted)
 
-REPL commands: /help /init /theme [name] /permissions [mode] /thinking [level] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /exit`;
+REPL commands: /help /init /theme [name] /permissions [mode] /thinking [level] /model [id] /providers /provider <id> /setkey [providerId] /new /sessions /instructions [text|clear] /remember <text> /memory /learning [on|off] /learn skill|refine <name> /skills /tasks [cancel <id>] /tools /usage /session [id] /scratch [clear] /mouse /mcp [approve|reconnect <server>|<server>] /rewind [<n>] /undo /clear /compact /exit`;
 
 interface Args {
   task?: string;
@@ -502,9 +503,9 @@ async function main(): Promise<void> {
         permissionMode: currentPermissionMode,
         memorySnapshot,
         promptAddendum: loadActivePromptAddendum(cwd),
-        scratchDir: session.scratchDir,
-        todos: sessionTodos.items,
       }),
+      getVolatileSection: () =>
+        `${scratchpadSection(session.scratchDir)}${todoSection(sessionTodos.items)}`,
       memorySnapshot,
       history,
       maxSteps: args.maxSteps,
@@ -1068,6 +1069,18 @@ async function main(): Promise<void> {
       }
       if (line === "/usage") {
         console.log(formatUsageReport(session.loadUsage()));
+        continue;
+      }
+      if (line === "/compact") {
+        const result = await compactSession(session, { provider, model }).catch((err) => {
+          console.log(`compact failed: ${(err as Error).message}`);
+          return null;
+        });
+        if (!result) console.log("(nothing to compact yet — context is still small)");
+        else
+          console.log(
+            `context compacted · freed ~${Math.round(result.savedChars / 4).toLocaleString()} tokens${result.summarized ? " (model summary)" : " (mechanical fallback)"}`,
+          );
         continue;
       }
       if (line === "/sessions") {

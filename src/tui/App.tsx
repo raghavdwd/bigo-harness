@@ -10,6 +10,7 @@ import { nextThinkingLevel, parseThinkingLevel, THINKING_LEVELS, type ThinkingLe
 import { listSessionsForProject, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { CheckpointStore } from "../checkpoint.js";
+import { compactSession } from "../agent/compact.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "../rewind.js";
 import { formatTodos } from "../todo.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
@@ -118,6 +119,9 @@ export function App(props: AppProps) {
   const [model, setModel] = useState(props.initialModel);
   const modelRef = useRef(model);
   modelRef.current = model;
+
+  // Per-model context window for the ctx meter (undefined = 200k fallback).
+  const [contextLength, setContextLength] = useState<number | undefined>(undefined);
 
   const [providerId, setProviderId] = useState(props.initialProviderId);
   const providerRef = useRef(providerId);
@@ -259,6 +263,22 @@ export function App(props: AppProps) {
     setPickerOpen(false);
     dispatch({ type: "system", text: `Model set to ${nextProviderId} · ${nextModel}` });
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const models = await loadModels(providerId);
+        const found = models.find((m) => m.id === model);
+        if (!cancelled) setContextLength(found?.contextLength);
+      } catch {
+        if (!cancelled) setContextLength(undefined);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [providerId, model, loadModels]);
 
   const setProviderOnly = (id: string): boolean => {
     const status = providerStatuses.find((s) => s.def.id === id);
@@ -823,6 +843,24 @@ export function App(props: AppProps) {
           }
           return;
         }
+        case "/compact": {
+          dispatch({ type: "system", text: "Compacting context…" });
+          void compactSession(activeSession, {
+            provider: props.getProvider(providerRef.current),
+            model: modelRef.current,
+          })
+            .then((result) => {
+              dispatch({
+                type: "system",
+                text: !result
+                  ? "(nothing to compact yet — context is still small)"
+                  : `Context compacted · freed ~${Math.round(result.savedChars / 4).toLocaleString()} tokens${result.summarized ? " (model summary)" : " (mechanical fallback)"}`,
+              });
+              if (result?.usage) dispatch({ type: "usage_recorded", usage: result.usage });
+            })
+            .catch((err) => dispatch({ type: "system", text: `Compact failed: ${(err as Error).message}` }));
+          return;
+        }
         case "/clear":
           activeSession.append({ type: "clear" });
           runner.resetTodos();
@@ -1140,6 +1178,8 @@ export function App(props: AppProps) {
         model={model}
         providerId={providerId}
         usage={state.usage}
+        lastPromptTokens={state.lastPromptTokens}
+        contextWindow={contextLength}
         permissionMode={permissionMode}
         thinkingLevel={thinkingLevel}
         keyMissing={keyMissing}

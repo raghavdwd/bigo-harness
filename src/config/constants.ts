@@ -21,6 +21,16 @@ export const CONTEXT_CHECKPOINT_TARGET_CHARS = 90_000;
 export const MODEL_TOOL_RESULT_CHARS = 8_000;
 export const COMPACT_KEEP_RECENT_TOOL_RESULTS = 6;
 export const COMPACT_OLD_TOOL_RESULT_CHARS = 1_000;
+/** Chars per message kept verbatim when a summarized compaction boundary keeps recent turns. */
+export const SUMMARY_KEEP_RECENT_CHARS = 80_000;
+/** Summaries longer than this are truncated (the full text stays in the session file). */
+export const SUMMARY_MAX_CHARS = 16_000;
+/** Approx chars per prompt token, for budgeting when a provider doesn't report usage. */
+export const CHARS_PER_TOKEN_ESTIMATE = 4;
+/** Auto-compact at a turn boundary once the estimated prompt size passes this fraction of the budget. */
+export const AUTO_COMPACT_PROMPT_FRACTION = 0.8;
+/** Fallback context window (tokens) for the ctx meter when the model doesn't report one. */
+export const DEFAULT_CONTEXT_TOKENS = 200_000;
 export const PERMISSION_PREVIEW_CHARS = 6_000;
 export const ARG_SUMMARY_CHARS = 160;
 export const DENIED_ARGS_PREVIEW_CHARS = 300;

@@ -16,7 +16,11 @@ export interface Message {
   name?: string;
 }
 
-export type ProviderMessage = Omit<Message, "images"> & { imageUrls?: string[] };
+export type ProviderMessage = Omit<Message, "images"> & {
+  imageUrls?: string[];
+  /** Explicit cache breakpoint: provider marks this message ephemeral (rolling last-history). */
+  cacheBreakpoint?: boolean;
+};
 
 export interface ToolDefinition {
   type: "function";
@@ -30,6 +34,8 @@ export interface ToolDefinition {
 export interface Usage {
   promptTokens: number;
   completionTokens: number;
+  /** Prompt tokens of the most recent single provider request (context-meter input). */
+  lastPromptTokens?: number;
   /** Prompt tokens served from the provider's prefix cache (subset of promptTokens), when reported. */
   cachedTokens?: number;
   uncachedTokens?: number;

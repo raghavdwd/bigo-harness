@@ -203,7 +203,10 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         cwd: o.cwd,
         task,
         images: runOpts?.images,
-        systemPrompt: `${o.getSystemPrompt()}${scratchpadSection(o.session.scratchDir)}${todoSection(todosRef.current.items)}`,
+        systemPrompt: o.getSystemPrompt(),
+        getVolatileSection: () =>
+          `${scratchpadSection(o.session.scratchDir)}${todoSection(todosRef.current.items)}`,
+        onStepUsage: (usage) => o.dispatch({ type: "step_usage", usage }),
         memorySnapshot: o.memorySnapshot,
         history,
         maxSteps: o.maxSteps,
