@@ -110,9 +110,10 @@ export function decidePermission(
  * so `/permissions` can switch it mid-session). The `a` answer allowlists the
  * call's category for the rest of the session.
  */
-export function createPermissionFn(getMode: () => PermissionMode): PermissionFn {
+export function createPermissionFn(getMode: () => PermissionMode, onInterrupt?: () => void): PermissionFn {
   const sessionAllow = new Set<string>();
-  return async ({ toolName, args, preview }) => {
+  return async ({ toolName, args, preview, signal }) => {
+    if (signal?.aborted) return false;
     const tool = getTool(toolName);
     if (!tool?.requiresPermission) return true;
 
@@ -131,10 +132,17 @@ export function createPermissionFn(getMode: () => PermissionMode): PermissionFn 
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
     const label = preview ? toolName : `${toolName} ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}`;
     const answer: string = await new Promise((resolve) => {
+      const onAbort = () => rl.close();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      rl.once("SIGINT", () => {
+        onInterrupt?.();
+        rl.close();
+      });
       let settled = false;
       const done = (v: string) => {
         if (!settled) {
           settled = true;
+          signal?.removeEventListener("abort", onAbort);
           resolve(v);
         }
       };
@@ -147,6 +155,7 @@ export function createPermissionFn(getMode: () => PermissionMode): PermissionFn 
       rl.on("close", () => done("n")); // EOF on stdin = deny, never hang
     });
     rl.close();
+    if (signal?.aborted) return false;
     const raw = answer.trim();
     if (raw === "A" && toolName === "bash" && typeof args.command === "string") {
       addBashAllowRule(args.command);

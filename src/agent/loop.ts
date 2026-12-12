@@ -3,6 +3,7 @@ import {
   priceUsage,
   type AskQuestionFn,
   type PermissionFn,
+  type PermissionRequest,
   type Pricing,
   type Provider,
   type Usage,
@@ -567,6 +568,26 @@ export function formatInvalidArgs(name: string, err: unknown): string {
   return `Error in ${name}: ${(err as Error).message}`;
 }
 
+async function requestPermission(opts: RunAgentOptions, request: PermissionRequest): Promise<boolean> {
+  const { signal } = opts;
+  if (!signal) return opts.permission(request);
+  if (signal.aborted) return false;
+
+  let onAbort: () => void;
+  const aborted = new Promise<false>((resolve) => {
+    onAbort = () => resolve(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([aborted, opts.permission({ ...request, signal })]);
+  } catch (err) {
+    if (signal.aborted) return false;
+    throw err;
+  } finally {
+    signal.removeEventListener("abort", onAbort!);
+  }
+}
+
 async function executeToolCall(
   rawArgs: string,
   name: string,
@@ -581,6 +602,7 @@ async function executeToolCall(
     return { content, isError };
   };
 
+  if (opts.signal?.aborted) return done("[interrupted]", true);
   let args: Record<string, unknown>;
   try {
     args = JSON.parse(rawArgs || "{}");
@@ -709,7 +731,9 @@ async function executeToolCall(
     preview = undefined; // preview is best-effort; execute() surfaces the real error
   }
 
-  if (tool.requiresPermission && !(await opts.permission({ toolName: name, args, preview }))) {
+  const allowed = !tool.requiresPermission || await requestPermission(opts, { toolName: name, args, preview });
+  if (opts.signal?.aborted) return done("[interrupted]", true);
+  if (!allowed) {
     return done(`Permission denied for ${name} with args ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}.`, true);
   }
 

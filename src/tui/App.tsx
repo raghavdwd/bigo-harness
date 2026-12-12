@@ -1051,16 +1051,16 @@ export function App(props: AppProps) {
       setSearchOpen(true);
       return;
     }
-    if (state.pendingPermission) {
+    if (state.pendingPermission && !key.escape) {
       if (input === "y" || input === "Y") runner.resolvePermission(true);
       else if (input === "A" && state.pendingPermission.toolName === "bash")
         runner.resolvePermission(true, "persistent");
       else if (input === "a") runner.resolvePermission(true, "session");
-      else if (input === "n" || input === "N" || key.escape) runner.resolvePermission(false);
-      else if (key.ctrl && input === "c") runner.resolvePermission(false);
+      else if (input === "n" || input === "N") runner.resolvePermission(false);
+      else if (key.ctrl && input === "c") runner.abort();
       return;
     }
-    if (subagentBarFocused && !modalOpen && subagents.length) {
+    if (!state.pendingPermission && subagentBarFocused && !modalOpen && subagents.length) {
       const selected = subagents.find((t) => t.id === selectedSubagentId) ?? subagents[0];
       if (key.escape) {
         if (openedSubagentId) setOpenedSubagentId(null);
@@ -1085,7 +1085,7 @@ export function App(props: AppProps) {
       return;
     }
     // Press Esc twice quickly to stop the run (like Ctrl-C, but without exiting).
-    if (!modalOpen && state.running && key.escape) {
+    if ((!modalOpen || state.pendingPermission) && state.running && key.escape) {
       if (escapeArmedRef.current) {
         clearEscapeArm();
         runner.abort();

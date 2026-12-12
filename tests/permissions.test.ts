@@ -1,11 +1,14 @@
 import { createElement } from "react";
 import fs from "node:fs";
+import readline from "node:readline";
+import { PassThrough } from "node:stream";
 import os from "node:os";
 import path from "node:path";
 import { renderToString } from "ink";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addBashAllowRule,
+  createPermissionFn,
   decidePermission,
   DEFAULT_PERMISSION_MODE,
   loadBashAllowlist,
@@ -17,6 +20,26 @@ import {
 import { PermissionsPicker } from "../src/tui/PermissionsPicker.js";
 
 const none = new Set<string>();
+
+it.each(["abort", "SIGINT"])("closes a pending readline permission on %s", async (event) => {
+  const controller = new AbortController();
+  const rl = readline.createInterface({ input: new PassThrough(), output: new PassThrough() });
+  const closed = vi.fn();
+  rl.on("close", closed);
+  const create = vi.spyOn(readline, "createInterface").mockReturnValue(rl);
+  try {
+    const permission = createPermissionFn(() => "ask", () => controller.abort());
+    const pending = permission({ toolName: "write_file", args: {}, signal: controller.signal });
+    if (event === "SIGINT") rl.emit("SIGINT");
+    else controller.abort();
+    expect(await pending).toBe(false);
+    expect(controller.signal.aborted).toBe(true);
+    expect(closed).toHaveBeenCalledOnce();
+  } finally {
+    create.mockRestore();
+    rl.close();
+  }
+});
 
 describe("DEFAULT_PERMISSION_MODE", () => {
   it("is yolo (startup default in every interface)", () => {

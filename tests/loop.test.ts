@@ -29,6 +29,29 @@ const base = () => ({
   systemPrompt: "test system prompt",
 });
 
+describe("permission interruption", () => {
+  it.each(["pending", "approved"])("stops before executing a %s write or prompting again", async (state) => {
+    const controller = new AbortController();
+    const provider = new FakeProvider([{
+      content: "",
+      toolCalls: ["one", "two"].map((id) => ({
+        id, type: "function" as const,
+        function: { name: "write_file", arguments: JSON.stringify({ path: id, content: id }) },
+      })),
+    }]);
+    const permission = vi.fn(() => {
+      queueMicrotask(() => controller.abort());
+      return state === "pending" ? new Promise<boolean>(() => {}) : Promise.resolve(true);
+    });
+    const result = await runAgent({ ...base(), provider, task: "write", permission, signal: controller.signal });
+    expect(permission).toHaveBeenCalledTimes(1);
+    expect(result.interrupted).toBe(true);
+    expect(result.messages.filter((m) => m.role === "tool").map((m) => m.content))
+      .toEqual(["[interrupted]", "[interrupted]"]);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  }, 1000);
+});
+
 describe("step limit checkpoints", () => {
   const unfinished = (step: number): ProviderResponse => ({
     content: "",

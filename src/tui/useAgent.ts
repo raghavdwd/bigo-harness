@@ -133,7 +133,8 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       o.dispatch({ type: "turn_start" });
     }
 
-    const permission: PermissionFn = ({ toolName, args, preview, subagent }) => {
+    const permission: PermissionFn = ({ toolName, args, preview, subagent, signal = controller.signal }) => {
+      if (signal.aborted) return Promise.resolve(false);
       const argsSummary = summarizeArgs(toolName, args);
       if (preview) o.dispatch({ type: "tool_preview", preview });
       const persistent =
@@ -155,7 +156,16 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         subagentLabel: subagent ? `${subagent.type} subagent ${subagent.id}` : undefined,
       });
       return new Promise<boolean>((resolve) => {
-        resolverRef.current = { resolve, toolName, args };
+        const finish = (allowed: boolean) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(allowed);
+        };
+        const onAbort = () => {
+          if (resolverRef.current?.resolve === finish) resolvePermission(false);
+          else finish(false);
+        };
+        resolverRef.current = { resolve: finish, toolName, args };
+        signal.addEventListener("abort", onAbort, { once: true });
       });
     };
 

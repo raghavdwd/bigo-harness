@@ -127,6 +127,7 @@ export interface Provider {
 
 export type PermissionRequest = {
   toolName: string;
+  signal?: AbortSignal;
   args: Record<string, unknown>;
   /** Human-readable preview (e.g. a diff) shown before the prompt. */
   preview?: string;

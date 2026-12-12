@@ -432,7 +432,8 @@ async function main(): Promise<void> {
     parsePermissionMode(env.permissionMode ?? "") ??
     (savedParsedMode && savedParsedMode !== "yolo" ? savedParsedMode : undefined);
   let currentPermissionMode: PermissionMode = preferredPermissionMode ?? DEFAULT_PERMISSION_MODE;
-  const permission = createPermissionFn(() => currentPermissionMode);
+  let activeRun: AbortController | undefined;
+  const permission = createPermissionFn(() => currentPermissionMode, () => activeRun?.abort());
   let initialSessionId = args.sessionId;
   let resumedExisting = false;
   if (!initialSessionId && args.continue) {
@@ -496,8 +497,10 @@ async function main(): Promise<void> {
     const askQuestion = createReadlineAskQuestion();
     const confirmContinuation = !args.print && process.stdin.isTTY && process.stdout.isTTY ? askQuestion : undefined;
     let result;
+    activeRun = new AbortController();
     try {
       result = await runAgent({
+      signal: activeRun.signal,
       provider,
       model,
       cwd,
@@ -560,6 +563,8 @@ async function main(): Promise<void> {
         );
       }
       throw err;
+    } finally {
+      activeRun = undefined;
     }
     if (learningEnabled) {
       const turnMessages = result.messages.slice(history.length + 2);
@@ -766,6 +771,11 @@ async function main(): Promise<void> {
     console.log(`⚠ No API key for ${initialDef.id} — set ${initialDef.envKey}, or use /setkey [providerId]`);
   }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  // The REPL shares stdin with the temporary permission prompt.
+  rl.on("SIGINT", () => {
+    if (activeRun) activeRun.abort();
+    else rl.close();
+  });
   // readline keeps history newest-first internally; the types don't expose it.
   const setReadlineHistory = (entries: string[]) => {
     (rl as unknown as { history: string[] }).history = entries;
