@@ -28,10 +28,23 @@ export function resolveWithin(cwd: string, userPath: string): string {
 }
 
 function assertInside(realCwd: string, target: string, original: string): void {
-  const rel = path.relative(realCwd, target);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (isOutside(realCwd, target)) {
     throw new Error(`Path escapes working directory: ${original}`);
   }
+}
+
+/**
+ * True when `target` lies outside `cwd`. Bounded by a path separator so that
+ * in-project names merely starting with `..` (e.g. `..foo.txt`) stay inside.
+ */
+export function isOutside(cwd: string, target: string): boolean {
+  const rel = path.relative(cwd, target);
+  if (path.isAbsolute(rel)) return true;
+  if (rel === "..") return true;
+  // `altsep` exists at runtime on Windows but is missing from @types/node.
+  const altsep = (path as { altsep?: string | null }).altsep;
+  const separators = altsep ? [path.sep, altsep] : [path.sep];
+  return separators.some((sep) => rel.startsWith(`..${sep}`));
 }
 
 const REGEXP_SPECIALS = new Set(".+^${}()|[]\\".split(""));

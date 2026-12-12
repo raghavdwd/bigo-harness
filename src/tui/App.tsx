@@ -23,6 +23,7 @@ import {
   type PermissionMode,
 } from "../permissions.js";
 import { TOOLS } from "../tools/registry.js";
+import { isOutside } from "../tools/paths.js";
 import { ApiKeyPrompt } from "./ApiKeyPrompt.js";
 import { renderExitSummary } from "./ExitSummary.js";
 import { InputBox } from "./InputBox.js";
@@ -610,7 +611,7 @@ export function App(props: AppProps) {
                 type: "system",
                 text: `Unknown skill: ${name || "(none given)"}. Available: ${loadSkills(props.cwd).map((s) => s.name).join(", ") || "none"}`,
               });
-            } else if (path.relative(props.cwd, def.dir).startsWith("..")) {
+            } else if (isOutside(props.cwd, def.dir)) {
               dispatch({
                 type: "system",
                 text: `Only project skills inside the working directory can be refined in place (${def.dir} is outside it).`,

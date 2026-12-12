@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import path from "node:path";
 import { createElement } from "react";
 import readline from "node:readline";
 import { render } from "ink";
@@ -45,6 +44,7 @@ import { createTodoStore, deriveTodos, formatTodos, type TodoStore } from "./tod
 import { SubagentManager } from "./subagents/manager.js";
 import { McpManager, formatMcpServerDetail, formatMcpServers } from "./mcp/manager.js";
 import { BackgroundTaskManager } from "./tools/background.js";
+import { isOutside } from "./tools/paths.js";
 import { buildLearnSkillTask, buildRefineSkillTask } from "./learning/distill.js";
 import { appendEpisode, loadEpisodes } from "./learning/episodes.js";
 import {
@@ -1062,7 +1062,7 @@ async function main(): Promise<void> {
           const def = loadSkills(cwd).find((s) => s.name === name);
           if (!def) {
             console.log(`unknown skill: ${name || "(none given)"}. Available: ${loadSkills(cwd).map((s) => s.name).join(", ") || "none"}`);
-          } else if (path.relative(cwd, def.dir).startsWith("..")) {
+          } else if (isOutside(cwd, def.dir)) {
             console.log(`only project skills inside the working directory can be refined in place (${def.dir} is outside it)`);
           } else {
             rl.pause();

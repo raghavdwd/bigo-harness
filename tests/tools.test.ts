@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { editFile, grep, listFiles, multiEditFile, readFile, writeFile } from "../src/tools/files.js";
-import { resolveWithin } from "../src/tools/paths.js";
+import { isOutside, resolveWithin } from "../src/tools/paths.js";
 
 let dir: string;
 let outside: string;
@@ -28,6 +28,36 @@ describe("path safety", () => {
     fs.writeFileSync(path.join(outside, "secret.txt"), "nope");
     fs.symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "link.txt"));
     expect(() => resolveWithin(dir, "link.txt")).toThrow(/escapes/);
+  });
+
+  it("allows in-project names that merely start with two dots", async () => {
+    expect(resolveWithin(dir, "..foo.txt")).toBe(path.join(fs.realpathSync(dir), "..foo.txt"));
+    expect(resolveWithin(dir, "..hidden/config")).toBe(path.join(fs.realpathSync(dir), "..hidden/config"));
+    expect(resolveWithin(dir, "..foo/../x.txt")).toBe(path.join(fs.realpathSync(dir), "x.txt"));
+
+    await writeFile.execute({ path: "..foo.txt", content: "dotted" }, { cwd: dir });
+    expect(await readFile.execute({ path: "..foo.txt" }, { cwd: dir })).toContain("dotted");
+    await writeFile.execute({ path: "..hidden/config", content: "nested" }, { cwd: dir });
+    expect(fs.readFileSync(path.join(dir, "..hidden/config"), "utf8")).toBe("nested");
+  });
+
+  it("still rejects real parent traversal", () => {
+    expect(() => resolveWithin(dir, "..")).toThrow(/escapes/);
+    expect(() => resolveWithin(dir, "..foo/../../outside.txt")).toThrow(/escapes/);
+  });
+});
+
+describe("isOutside", () => {
+  const cwd = path.resolve("/tmp/proj");
+
+  it("only treats separator-bounded parents as outside", () => {
+    expect(isOutside(cwd, path.join(cwd, "..foo.txt"))).toBe(false);
+    expect(isOutside(cwd, path.join(cwd, "..foo/bar"))).toBe(false);
+    expect(isOutside(cwd, path.join(cwd, "a/b"))).toBe(false);
+    expect(isOutside(cwd, cwd)).toBe(false);
+    expect(isOutside(cwd, path.resolve(cwd, ".."))).toBe(true);
+    expect(isOutside(cwd, path.resolve(cwd, "../sibling"))).toBe(true);
+    expect(isOutside(cwd, path.resolve("/tmp/elsewhere"))).toBe(true);
   });
 });
 
