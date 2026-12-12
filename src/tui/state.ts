@@ -639,8 +639,22 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/undo", description: "rewind the most recent checkpoint" },
   { name: "/clear", description: "clear context for next task" },
   { name: "/compact", description: "summarize older context to free space" },
+  { name: "/max", description: "step cap: /max to show, /max <n> to set, /max inf to reset" },
   { name: "/exit", description: "quit" },
 ];
+
+/** Parse a /max argument: positive int caps steps; inf/unlimited/off/0 resets to unlimited. */
+export function parseMaxStepsArg(arg: string): number | null {
+  const a = arg.trim().toLowerCase();
+  if (a === "inf" || a === "infinity" || a === "unlimited" || a === "off" || a === "0") return Infinity;
+  if (!/^\d+$/.test(a)) return null;
+  const n = Number(a);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+export function formatMaxSteps(maxSteps: number): string {
+  return Number.isFinite(maxSteps) ? `${Math.floor(maxSteps)} steps per task` : "unlimited steps";
+}
 
 export function filterSlashCommands(input: string, extra: SlashCommand[] = []): SlashCommand[] {
   if (!input.startsWith("/") || /\s/.test(input)) return [];

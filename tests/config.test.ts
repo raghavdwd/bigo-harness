@@ -80,7 +80,7 @@ describe("resolveHarnessHome", () => {
 describe("central constants", () => {
   it("exposes the shared tunables", () => {
     expect(DEFAULT_MODEL).toBe("meta/muse-ember-1.1:free");
-    expect(DEFAULT_MAX_STEPS).toBe(25);
+    expect(DEFAULT_MAX_STEPS).toBe(Infinity);
     expect(MAX_TOOL_OUTPUT_CHARS).toBe(12_000);
     expect(ACCENT_COLOR).toBe("#d97757");
     expect(SECRET_ENV_KEYS).toContain("OPENROUTER_API_KEY");

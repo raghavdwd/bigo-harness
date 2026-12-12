@@ -25,6 +25,8 @@ import {
   createInitialState,
   filterSlashCommands,
   formatCost,
+  formatMaxSteps,
+  parseMaxStepsArg,
   formatTokens,
   historyNext,
   historyPrevious,
@@ -160,12 +162,23 @@ describe("follow-up suggestions", () => {
 
 describe("slash menu + history helpers", () => {
   it("filters slash commands only for a bare command prefix", () => {
-    expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model", "/mouse", "/mcp", "/memory"]);
+    expect(filterSlashCommands("/m").map((c) => c.name)).toEqual(["/model", "/mouse", "/mcp", "/memory", "/max"]);
     expect(filterSlashCommands("/model x")).toEqual([]);
     expect(filterSlashCommands("hello")).toEqual([]);
     expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
     expect(filterSlashCommands("/u").map((c) => c.name)).toEqual(["/usage", "/undo"]);
-    expect(filterSlashCommands("/")).toHaveLength(28);
+    expect(filterSlashCommands("/")).toHaveLength(29);
+  });
+
+  it("parses /max arguments", () => {
+    expect(parseMaxStepsArg("10")).toBe(10);
+    expect(parseMaxStepsArg("inf")).toBe(Infinity);
+    expect(parseMaxStepsArg("0")).toBe(Infinity);
+    expect(parseMaxStepsArg("unlimited")).toBe(Infinity);
+    expect(parseMaxStepsArg("abc")).toBeNull();
+    expect(parseMaxStepsArg("-3")).toBeNull();
+    expect(formatMaxSteps(Infinity)).toBe("unlimited steps");
+    expect(formatMaxSteps(10)).toBe("10 steps per task");
   });
 
   it("hides skill commands on bare '/', shows them once a prefix is typed", () => {

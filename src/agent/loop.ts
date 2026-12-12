@@ -17,6 +17,7 @@ import {
   CONTEXT_CHECKPOINT_TARGET_CHARS,
   DEFAULT_MAX_STEPS,
   DENIED_ARGS_PREVIEW_CHARS,
+  STEP_CONTINUE_BATCH,
   SUMMARY_KEEP_RECENT_CHARS,
 } from "../config/constants.js";
 import {
@@ -172,6 +173,7 @@ export interface RunAgentOptions {
   getVolatileSection?: () => string;
   memorySnapshot?: string;
   history?: Message[];
+  /** Step cap for this run; undefined, 0, or Infinity = unlimited. */
   maxSteps?: number;
   /** Stop (without executing pending tools) once estimated spend exceeds this USD budget. */
   maxCostUsd?: number;
@@ -234,6 +236,8 @@ export interface RunAgentResult {
  */
 export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
+  // 0 / negative / NaN all mean unlimited; batch grants use a sane default.
+  const stepBatch = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : STEP_CONTINUE_BATCH;
   const tools = getToolDefinitions({
     allowedTools: opts.allowedTools,
     agentDepth: opts.agentDepth ?? 0,
@@ -272,7 +276,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let lastText = "";
   const callTracker: CallTracker = { lastKey: null, count: 0 };
   let previousImageWarning = "";
-  let stepLimit = maxSteps;
+  let stepLimit = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : Infinity;
 
   // One file checkpoint per user turn: the meta is minted up front but only
   // persisted on the first mutation, so a read-only or denied turn leaves no
@@ -511,7 +515,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     });
     if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
     if (answer !== "Yes") break;
-    stepLimit += maxSteps;
+    stepLimit += stepBatch;
   }
 
   if ((opts.agentDepth ?? 0) === 0) opts.subagentManager?.cancelAll();

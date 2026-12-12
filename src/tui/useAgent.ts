@@ -29,7 +29,8 @@ export interface AgentRunnerOptions {
   backgroundTasks?: BackgroundTaskManager;
   session: SessionStore;
   getPermissionMode: () => PermissionMode;
-  maxSteps: number;
+  /** Current step cap (Infinity = unlimited); read live per run so /max applies to the next task. */
+  getMaxSteps: () => number;
   maxCostUsd?: number;
   suggestionsEnabled?: boolean;
   learningEnabled?: boolean;
@@ -209,7 +210,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         onStepUsage: (usage) => o.dispatch({ type: "step_usage", usage }),
         memorySnapshot: o.memorySnapshot,
         history,
-        maxSteps: o.maxSteps,
+        maxSteps: o.getMaxSteps(),
         maxCostUsd: o.maxCostUsd,
         pricing,
         permission,
