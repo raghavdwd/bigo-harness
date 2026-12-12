@@ -156,6 +156,52 @@ describe("provider resilience", () => {
     await provider.getPricing("m1");
     expect(calls).toBe(1);
   });
+
+  it("retries listModels after a failed fetch instead of caching the rejection", async () => {
+    let calls = 0;
+    const fetchFn = (async () =>
+      (calls++, calls === 1
+        ? new Response("down", { status: 503 })
+        : Response.json({ data: [{ id: "m1" }] }))) as unknown as typeof fetch;
+    const provider = new OpenRouterProvider("k", { fetchFn });
+    await expect(provider.listModels!()).rejects.toThrow("models request failed (503)");
+    await expect(provider.listModels!()).resolves.toEqual([{ id: "m1" }]);
+    expect(calls).toBe(2);
+    await provider.listModels!();
+    expect(calls).toBe(2);
+  });
+
+  it("does not cache pricing as undefined after a failed models fetch", async () => {
+    let calls = 0;
+    const fetchFn = (async () =>
+      (calls++, calls === 1
+        ? new Response("down", { status: 503 })
+        : Response.json({ data: [{ id: "m1", pricing: { prompt: "0.000001", completion: "0.000002" } }] }))) as unknown as typeof fetch;
+    const provider = new OpenRouterProvider("k", { fetchFn });
+    expect(await provider.getPricing("m1")).toBeUndefined();
+    expect(await provider.getPricing("m1")).toEqual({ promptPerToken: 1e-6, completionPerToken: 2e-6 });
+    expect(calls).toBe(2);
+  });
+
+  it("passes a timeout signal to the models fetch and retries after it fires", async () => {
+    let calls = 0;
+    let sawSignal = false;
+    const fetchFn = (async (_url: string, init: { signal?: AbortSignal }) => {
+      calls++;
+      sawSignal = init.signal instanceof AbortSignal;
+      if (calls === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      return Response.json({ data: [{ id: "m1" }] });
+    }) as unknown as typeof fetch;
+    const provider = new OpenRouterProvider("k", { fetchFn, timeoutMs: 10 });
+    await expect(provider.listModels!()).rejects.toThrow("models request timed out");
+    expect(sawSignal).toBe(true);
+    await expect(provider.listModels!()).resolves.toEqual([{ id: "m1" }]);
+    expect(calls).toBe(2);
+  });
 });
 
 describe("ripgrep output", () => {
