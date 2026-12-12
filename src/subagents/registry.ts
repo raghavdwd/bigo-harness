@@ -33,7 +33,7 @@ export const BUILTIN_SUBAGENTS: SubagentDef[] = [
   {
     id: "explore",
     description:
-      "Fast read-only exploration of the codebase and web (search files, read code, web search). Use for research, mapping architecture, and gathering evidence without changing anything.",
+      "Fast read-only exploration of the codebase and web (search files, read code, web search). Use for research, mapping architecture, and gathering evidence without changing anything — prefer delegating broad, multi-area research here instead of reading everything in the main context.",
     tools: [...READONLY_TOOL_NAMES],
     maxSteps: 12,
     backgroundDefault: true,
@@ -43,7 +43,7 @@ export const BUILTIN_SUBAGENTS: SubagentDef[] = [
   {
     id: "general",
     description:
-      "General-purpose worker for multi-step tasks including edits and shell commands. Use when a bounded piece of implementation or investigation can proceed independently.",
+      "General-purpose worker for multi-step tasks including edits and shell commands. Use when a bounded piece of implementation or investigation can proceed independently — delegate the slice instead of doing every step in the main context.",
     tools: [...ALL_TOOL_NAMES],
     maxSteps: 25,
     backgroundDefault: false,

@@ -153,6 +153,11 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
           "- For feature work, bug fixes, or any task with 3+ steps, create a todo checklist first and keep it updated as you go (add items as discovered, one in_progress at a time, complete items immediately).",
         ]
       : []),
+    ...(opts.includeSubagents !== false
+      ? [
+          "- When a task needs broad research across many files or areas before you can act, or splits into 2+ independent facets, delegate to subagents (one per facet, all in the same turn) instead of reading everything yourself. Do not delegate trivial lookups, single-file changes, or steps whose result the next step needs right away — do those directly.",
+        ]
+      : []),
     "- If a tool call is denied or fails, read the error and adapt; do not retry the identical failing call, and never report it as successful.",
     "<grounding>",
     "Never speculate about code or files you have not opened with a tool in this session; read/search first — do NOT guess or make up an answer. If you are unsure or evidence is missing, say \"I don't have enough information to confidently assess this\" and ask or check with a tool; do not guess even if pressed.",
@@ -180,7 +185,11 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
       parts.push(
         "",
         "Available subagents (delegate tool; give each a complete, self-contained prompt):",
-        ...defs.map((d) => `- ${d.id}: ${d.description} (tools: ${d.tools.join(", ")})`),
+        ...defs.map(
+          (d) =>
+            `- ${d.id}: ${d.description} (tools: ${d.tools.join(", ")}; ${d.backgroundDefault ? "background" : "foreground"} by default)`,
+        ),
+        "Batch independent delegates in the same turn, one facet per delegate. Prefer background subagents for read-only research that can run alongside your own work; use a foreground subagent for a bounded independent slice you will build on, not a micro-step. State each delegate's objective, output format, and boundaries — it cannot see this conversation.",
       );
     }
   }

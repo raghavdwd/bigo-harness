@@ -123,6 +123,22 @@ describe("instruction discovery", () => {
     expect(subagentPrompt).not.toContain("create a todo checklist first");
   });
 
+  it("tells the main agent when to delegate, and states each subagent's default mode", () => {
+    const prompt = buildSystemPrompt(home, { env });
+    expect(prompt).toContain("broad research across many files or areas");
+    expect(prompt).toContain("2+ independent facets");
+    expect(prompt).toContain("Do not delegate trivial lookups, single-file changes");
+    expect(prompt).toContain("explore: Fast read-only exploration");
+    expect(prompt).toContain("background by default");
+    expect(prompt).toContain("general: General-purpose worker");
+    expect(prompt).toContain("foreground by default");
+    expect(prompt).toContain("Batch independent delegates in the same turn");
+
+    const subagentPrompt = buildSystemPrompt(home, { env, includeSubagents: false });
+    expect(subagentPrompt).not.toContain("instead of reading everything yourself");
+    expect(subagentPrompt).not.toContain("Available subagents");
+  });
+
   it("custom instructions are appended last, after local files", () => {
     const repo = path.join(home, "repo");
     fs.mkdirSync(path.join(repo, ".git"), { recursive: true });

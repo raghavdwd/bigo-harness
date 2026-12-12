@@ -6,6 +6,7 @@ import { runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
 import { SubagentManager, type SpawnContext } from "../src/subagents/manager.js";
 import { subagentStatus } from "../src/tools/subagentStatus.js";
+import { delegate } from "../src/tools/delegate.js";
 import { getToolDefinitions } from "../src/tools/registry.js";
 import { getSubagentDefs, parseSubagentFile } from "../src/subagents/registry.js";
 import { createInitialState, tuiReducer } from "../src/tui/state.js";
@@ -320,6 +321,13 @@ describe("subagent step limits, status, and steering", () => {
     expect(depth1).not.toContain("subagent_status");
     const depth0 = getToolDefinitions({ agentDepth: 0 }).map((t) => t.function.name);
     expect(depth0).toContain("subagent_status");
+  });
+
+  it("delegate tool description states when to delegate (and when not to)", () => {
+    expect(delegate.description).toContain("Use delegate instead of exploring everything yourself");
+    expect(delegate.description).toContain("broad research across many files or areas");
+    expect(delegate.description).toContain("2+ independent facets");
+    expect(delegate.description).toContain("Do not delegate trivial lookups, single-file changes");
   });
 
   it("loop injects steering messages typed mid-turn at the next step", async () => {
