@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { GREP_MAX_MATCHES, MAX_GLOB_MATCHES, MAX_GREP_FILE_BYTES, MULTI_EDIT_MAX_EDITS } from "../config/constants.js";
-import { countOccurrences, truncate } from "../util.js";
+import { countOccurrences, toPosixPath, truncate } from "../util.js";
 import { createUnifiedDiff } from "./diff.js";
 import { globMatch, resolveWithin, walkFiles } from "./paths.js";
 import type { ToolContext, ToolSpec } from "./registry.js";
@@ -105,11 +105,12 @@ export const glob: ToolSpec = {
 
 /** `rg` prints absolute paths when given an absolute root; make them cwd-relative. */
 export function relativizeRgLine(line: string, cwd: string): string {
-  const i = line.indexOf(":");
+  // On Windows the drive letter's colon comes first (C:\path:12:text) — skip it.
+  const i = /^[A-Za-z]:[\\/]/.test(line) ? line.indexOf(":", 2) : line.indexOf(":");
   if (i <= 0) return line;
   const p = line.slice(0, i);
   if (!path.isAbsolute(p)) return line;
-  return `${path.relative(cwd, p)}:${line.slice(i + 1)}`;
+  return `${toPosixPath(path.relative(cwd, p))}:${line.slice(i + 1)}`;
 }
 
 /** Run ripgrep if available. Returns null when rg is missing (caller falls back to the JS walker). */
@@ -167,7 +168,7 @@ export const grep: ToolSpec = {
     if (rgOut !== null) return truncate(rgOut || "(no matches)");
 
     const candidates = fs.statSync(root).isFile()
-      ? [path.relative(ctx.cwd, root)]
+      ? [toPosixPath(path.relative(ctx.cwd, root))]
       : walkFiles(root);
     const matches: string[] = [];
     for (const rel of candidates) {

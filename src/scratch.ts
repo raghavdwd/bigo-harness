@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveWithin } from "./tools/paths.js";
+import { toPosixPath } from "./util.js";
 
 export const SCRATCH_MAX_WRITE_BYTES = 1_000_000;
 
 export function ensureScratchDir(dir: string): string {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+  return fs.realpathSync(dir);
 }
 
 /** Resolve a scratch-relative path, confined to the scratch directory. */
@@ -33,7 +34,7 @@ export function listScratch(dir: string): ScratchEntry[] {
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const e of entries) {
       const full = path.join(current, e.name);
-      const rel = path.relative(dir, full);
+      const rel = toPosixPath(path.relative(dir, full));
       if (e.isDirectory()) {
         out.push({ path: rel, size: 0, directory: true });
         visit(full);

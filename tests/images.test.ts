@@ -54,8 +54,10 @@ describe("session images", () => {
     const attachments = path.join(home, "sessions", "attachments");
     const [directory] = fs.readdirSync(attachments);
     const stored = path.join(attachments, directory, reference.id);
-    expect(fs.statSync(path.dirname(stored)).mode & 0o777).toBe(0o700);
-    expect(fs.statSync(stored).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.dirname(stored)).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(stored).mode & 0o777).toBe(0o600);
+    }
     expect(new SessionStore("different").readImage(reference)).toBeUndefined();
     await runAgent({ ...runOptions(resumed, fetchFn), task: "follow up", history });
 

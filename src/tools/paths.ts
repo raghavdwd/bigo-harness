@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { IGNORED_DIRS, MAX_WALK_DEPTH, MAX_WALK_FILES } from "../config/constants.js";
+import { toPosixPath } from "../util.js";
 
 export { IGNORED_DIRS };
 
@@ -81,7 +82,7 @@ export function walkFiles(root: string, maxDepth = MAX_WALK_DEPTH): string[] {
       if (e.isDirectory() && IGNORED_DIRS.has(e.name)) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) visit(full, depth + 1);
-      else if (e.isFile()) out.push(path.relative(root, full));
+      else if (e.isFile()) out.push(toPosixPath(path.relative(root, full)));
     }
   };
   visit(root, 0);
