@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { GREP_MAX_MATCHES, MAX_GLOB_MATCHES, MAX_GREP_FILE_BYTES } from "../config/constants.js";
+import { GREP_MAX_MATCHES, MAX_GLOB_MATCHES, MAX_GREP_FILE_BYTES, MULTI_EDIT_MAX_EDITS } from "../config/constants.js";
 import { countOccurrences, truncate } from "../util.js";
 import { createUnifiedDiff } from "./diff.js";
 import { globMatch, resolveWithin, walkFiles } from "./paths.js";
@@ -267,5 +267,100 @@ export const editFile: ToolSpec = {
     }
     fs.writeFileSync(target, text.replace(args.oldString, args.newString), "utf8");
     return `Edited ${args.path}`;
+  },
+};
+
+interface ExactEdit {
+  oldString: string;
+  newString: string;
+}
+
+/** Validate every edit against the original text, then apply back-to-front. Throws before returning anything writable. */
+function applyExactEdits(text: string, edits: ExactEdit[], filePath: string): string {
+  const located = edits.map((edit, i) => {
+    const label = `edit ${i + 1}`;
+    if (edit.oldString === edit.newString) {
+      throw new Error(`multi_edit_file: ${label} oldString and newString are identical`);
+    }
+    const n = countOccurrences(text, edit.oldString);
+    if (n === 0) {
+      throw new Error(
+        `multi_edit_file: ${label} oldString not found in ${filePath}. Copy it verbatim from a recent read_file (watch whitespace/indentation), or re-read and retry.`,
+      );
+    }
+    if (n > 1) {
+      throw new Error(
+        `multi_edit_file: ${label} oldString occurs ${n} times in ${filePath}; include more surrounding context to make it unique, then retry.`,
+      );
+    }
+    const start = text.indexOf(edit.oldString);
+    return { ...edit, start, end: start + edit.oldString.length, index: i + 1 };
+  });
+  const byStart = [...located].sort((a, b) => a.start - b.start);
+  for (let i = 1; i < byStart.length; i++) {
+    if (byStart[i].start < byStart[i - 1].end) {
+      throw new Error(
+        `multi_edit_file: edits ${byStart[i - 1].index} and ${byStart[i].index} overlap in ${filePath}; merge them into one edit or make their ranges disjoint.`,
+      );
+    }
+  }
+  let out = text;
+  for (const edit of [...located].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, edit.start) + edit.newString + out.slice(edit.end);
+  }
+  return out;
+}
+
+const multiEditSchema = z.object({
+  path: z.string().min(1),
+  edits: z
+    .array(z.object({ oldString: z.string().min(1), newString: z.string() }))
+    .min(1)
+    .max(MULTI_EDIT_MAX_EDITS),
+});
+
+export const multiEditFile: ToolSpec = {
+  name: "multi_edit_file",
+  description: `Apply several exact-string replacements to one file atomically (1-${MULTI_EDIT_MAX_EDITS} edits). Every oldString must occur exactly once and edits must not overlap; if any edit fails validation, nothing is written. Prefer this over repeated edit_file calls when changing multiple hunks in one file; copy each oldString verbatim from a recent read_file. Requires permission.`,
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      edits: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { oldString: { type: "string" }, newString: { type: "string" } },
+          required: ["oldString", "newString"],
+        },
+      },
+    },
+    required: ["path", "edits"],
+  },
+  schema: multiEditSchema,
+  requiresPermission: true,
+  checkpointPaths: (raw) => [multiEditSchema.parse(raw).path],
+  preview(raw, ctx: ToolContext) {
+    const args = multiEditSchema.parse(raw);
+    const target = resolveWithin(ctx.cwd, args.path);
+    const text = fs.readFileSync(target, "utf8");
+    try {
+      return createUnifiedDiff(text, applyExactEdits(text, args.edits, args.path), args.path) || undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  async execute(raw, ctx: ToolContext) {
+    const args = multiEditSchema.parse(raw);
+    const target = resolveWithin(ctx.cwd, args.path);
+    if (ctx.readFiles && !ctx.readFiles.has(target)) {
+      throw new Error(
+        `multi_edit_file requires reading ${args.path} first in this session; call read_file on it, then retry.`,
+      );
+    }
+    const text = fs.readFileSync(target, "utf8");
+    const updated = applyExactEdits(text, args.edits, args.path);
+    fs.writeFileSync(target, updated, "utf8");
+    return `Edited ${args.path} (${args.edits.length} edits)`;
   },
 };

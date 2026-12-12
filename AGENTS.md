@@ -56,8 +56,8 @@ and system prompt, then either runs one task, a readline REPL, or the Ink TUI
   OpenAI-compatible endpoint via `BIGO_BASE_URL`); all use the one provider class.
 - `src/tools/` — every tool is a `ToolSpec` in `src/tools/registry.ts`
   (zod `schema`, JSON `parameters`, `execute`, optional `preview`,
-  `requiresPermission`, `parallelSafe`): `files.ts` (read/list/grep/write/edit),
-  `bash.ts`, `web.ts` (`web_search`, via Exa), `ask.ts` (`ask_question`),
+  `requiresPermission`, `parallelSafe`): `files.ts` (read/list/grep/write/edit/multi-edit),
+  `bash.ts`, `diagnostics.ts` (`tsc --noEmit`), `web.ts` (`web_search`, via Exa), `ask.ts` (`ask_question`),
   `delegate.ts` (subagents), `skill.ts`, `todo.ts` (session checklist; core state
   in `src/todo.ts`, main-agent only, replayed from the session transcript on
   resume). `paths.ts` confines file tools to cwd;

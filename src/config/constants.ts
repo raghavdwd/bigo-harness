@@ -35,6 +35,8 @@ export const DEFAULT_BASH_TIMEOUT_SEC = 60;
 export const MAX_BASH_TIMEOUT_SEC = 600;
 export const BASH_OUTPUT_BUFFER_CHARS = 200_000;
 
+export const MULTI_EDIT_MAX_EDITS = 20;
+
 export const GREP_MAX_MATCHES = 100;
 export const MAX_GREP_FILE_BYTES = 1_000_000;
 export const MAX_WALK_FILES = 2_000;

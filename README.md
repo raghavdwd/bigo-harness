@@ -244,6 +244,8 @@ you ──► CLI (REPL / one-shot)
 | `grep` | — | `rg` fast path when available, pure-JS fallback; 100-match cap |
 | `write_file` | ✓ | creates parent dirs; unified-diff preview at prompt |
 | `edit_file` | ✓ | exact-once string replace; unified-diff preview at prompt |
+| `multi_edit_file` | ✓ | several exact-once replacements in one file, applied atomically (all validated before any write; overlapping edits rejected); combined diff preview |
+| `diagnostics` | — | runs `tsc --noEmit` for TypeScript projects and returns type errors; optional `path` filters to one file. No tsconfig/typescript installed → error directing you to `bash` |
 | `bash` | ✓ | `bash -c`, timeout (default 60s), output truncated. `run_in_background: true` starts it detached and returns a task id immediately; completion arrives as `<bash_notification>`. In the TUI, **Ctrl+B** moves a running foreground command to the background the same way (tmux users: Ctrl+B is the tmux prefix — send it through or double-tap). Background tasks list under the status bar and in `/tasks` (with `cancel <id>`) |
 | `web_search` | — | Exa web search (titles, URLs, highlights). With `EXA_API_KEY` uses the REST API (free Starter credits); without a key it uses Exa's keyless MCP free tier. `numResults` caps at 10 |
 | `web_fetch` | — | read a URL's full text via Exa (REST with `EXA_API_KEY`, else keyless MCP, else direct fetch); public http(s) only, local/private refused |

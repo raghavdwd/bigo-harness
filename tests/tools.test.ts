@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { editFile, grep, listFiles, readFile, writeFile } from "../src/tools/files.js";
+import { editFile, grep, listFiles, multiEditFile, readFile, writeFile } from "../src/tools/files.js";
 import { resolveWithin } from "../src/tools/paths.js";
 
 let dir: string;
@@ -54,5 +54,69 @@ describe("file tools", () => {
     await expect(
       editFile.execute({ path: "f.txt", oldString: "missing", newString: "x" }, { cwd: dir }),
     ).rejects.toThrow(/not found/);
+  });
+
+  it("multi_edit_file applies several hunks in one call", async () => {
+    fs.writeFileSync(path.join(dir, "f.txt"), "alpha\nbeta\ngamma\n");
+    const out = await multiEditFile.execute(
+      {
+        path: "f.txt",
+        edits: [
+          { oldString: "alpha", newString: "ALPHA" },
+          { oldString: "gamma", newString: "GAMMA" },
+        ],
+      },
+      { cwd: dir },
+    );
+    expect(out).toContain("2 edits");
+    expect(fs.readFileSync(path.join(dir, "f.txt"), "utf8")).toBe("ALPHA\nbeta\nGAMMA\n");
+  });
+
+  it("multi_edit_file is atomic: a failing edit writes nothing", async () => {
+    const original = "alpha\nbeta\n";
+    fs.writeFileSync(path.join(dir, "f.txt"), original);
+    await expect(
+      multiEditFile.execute(
+        {
+          path: "f.txt",
+          edits: [
+            { oldString: "alpha", newString: "ALPHA" },
+            { oldString: "missing", newString: "x" },
+          ],
+        },
+        { cwd: dir },
+      ),
+    ).rejects.toThrow(/edit 2 oldString not found/);
+    expect(fs.readFileSync(path.join(dir, "f.txt"), "utf8")).toBe(original);
+  });
+
+  it("multi_edit_file rejects overlapping and ambiguous edits without writing", async () => {
+    const original = "dup dup\nabcdef\n";
+    fs.writeFileSync(path.join(dir, "f.txt"), original);
+    await expect(
+      multiEditFile.execute(
+        {
+          path: "f.txt",
+          edits: [
+            { oldString: "abc", newString: "x" },
+            { oldString: "cde", newString: "y" },
+          ],
+        },
+        { cwd: dir },
+      ),
+    ).rejects.toThrow(/overlap/);
+    await expect(
+      multiEditFile.execute(
+        { path: "f.txt", edits: [{ oldString: "dup", newString: "x" }] },
+        { cwd: dir },
+      ),
+    ).rejects.toThrow(/occurs 2 times/);
+    await expect(
+      multiEditFile.execute(
+        { path: "f.txt", edits: [{ oldString: "abc", newString: "abc" }] },
+        { cwd: dir },
+      ),
+    ).rejects.toThrow(/identical/);
+    expect(fs.readFileSync(path.join(dir, "f.txt"), "utf8")).toBe(original);
   });
 });

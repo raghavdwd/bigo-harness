@@ -186,6 +186,33 @@ describe("read-before-edit enforcement", () => {
     expect(fs.readFileSync(path.join(dir, "seed.txt"), "utf8")).toBe("b\n");
   });
 
+  it("blocks multi_edit_file until the file was read this session", async () => {
+    fs.writeFileSync(path.join(dir, "seed.txt"), "a\n");
+    const toolCall = (id: string, name: string, args: unknown) => ({
+      content: "",
+      toolCalls: [
+        { id, type: "function" as const, function: { name, arguments: JSON.stringify(args) } },
+      ],
+    });
+    const provider = new FakeProvider([
+      toolCall("c1", "multi_edit_file", {
+        path: "seed.txt",
+        edits: [{ oldString: "a", newString: "b" }],
+      }),
+      { content: "blocked", toolCalls: [] },
+    ]);
+    const result = await runAgent({
+      ...base(),
+      provider,
+      task: "edit seed",
+      permission: async () => true,
+      readFiles: new Set(),
+    });
+    const firstTool = result.messages.find((m) => m.role === "tool");
+    expect(firstTool?.content).toContain("multi_edit_file requires reading seed.txt first");
+    expect(fs.readFileSync(path.join(dir, "seed.txt"), "utf8")).toBe("a\n");
+  });
+
   it("formats schema errors instructively instead of dumping Zod JSON", async () => {
     const seen: string[] = [];
     let calls = 0;

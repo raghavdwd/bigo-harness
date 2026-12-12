@@ -53,7 +53,7 @@ export function parsePermissionMode(input: string): PermissionMode | undefined {
 
 /** Session-allow category for "always this session": all edits, or one exact bash command. */
 export function permissionCategory(toolName: string, args: Record<string, unknown>): string {
-  if (toolName === "write_file" || toolName === "edit_file") return "edits";
+  if (toolName === "write_file" || toolName === "edit_file" || toolName === "multi_edit_file") return "edits";
   if (toolName === "bash") {
     const cmd = typeof args.command === "string" ? args.command.trim() : "";
     return cmd ? `bash:${cmd}` : "bash";

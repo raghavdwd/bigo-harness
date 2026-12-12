@@ -465,7 +465,7 @@ async function executeToolCall(
     return done(formatInvalidArgs(name, err), true);
   }
 
-  if (name === "edit_file" && opts.readFiles) {
+  if ((name === "edit_file" || name === "multi_edit_file") && opts.readFiles) {
     const p = (validated as { path?: unknown }).path;
     if (typeof p === "string") {
       let target = "";
@@ -476,7 +476,7 @@ async function executeToolCall(
       }
       if (target && !opts.readFiles.has(target)) {
         return done(
-          `edit_file requires reading ${p} first in this session; call read_file on it, then retry.`,
+          `${name} requires reading ${p} first in this session; call read_file on it, then retry.`,
           true,
         );
       }

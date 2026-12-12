@@ -69,6 +69,8 @@ describe("decidePermission", () => {
 
   it("accept-edits allows edits but still prompts for bash", () => {
     expect(decidePermission("accept-edits", "edit_file", {}, none)).toBe("allow");
+    expect(decidePermission("accept-edits", "multi_edit_file", {}, none)).toBe("allow");
+    expect(decidePermission("accept-edits", "diagnostics", {}, none)).toBe("allow");
     expect(decidePermission("accept-edits", "bash", { command: "npm test" }, none)).toBe("prompt");
   });
 

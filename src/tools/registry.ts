@@ -7,7 +7,8 @@ import type { SubagentManager, SpawnContext } from "../subagents/manager.js";
 import { askQuestion } from "./ask.js";
 import { bash } from "./bash.js";
 import { delegate } from "./delegate.js";
-import { editFile, glob, grep, listFiles, readFile, writeFile } from "./files.js";
+import { diagnostics } from "./diagnostics.js";
+import { editFile, glob, grep, listFiles, multiEditFile, readFile, writeFile } from "./files.js";
 import { scratchpad } from "./scratchpad.js";
 import { subagentStatus } from "./subagentStatus.js";
 import { skill } from "./skill.js";
@@ -51,7 +52,7 @@ export interface ToolSpec {
   preview?: (validatedArgs: never, ctx: ToolContext) => string | undefined;
 }
 
-export const TOOLS: ToolSpec[] = [readFile, listFiles, glob, grep, writeFile, editFile, bash, webSearch, webFetch, delegate, subagentStatus, askQuestion, skill, scratchpad, todo];
+export const TOOLS: ToolSpec[] = [readFile, listFiles, glob, grep, writeFile, editFile, multiEditFile, bash, diagnostics, webSearch, webFetch, delegate, subagentStatus, askQuestion, skill, scratchpad, todo];
 
 /** Runtime-registered tools (MCP); replaced wholesale on connect/disconnect. */
 let dynamicTools: ToolSpec[] = [];
