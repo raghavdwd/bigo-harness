@@ -44,7 +44,7 @@ In a terminal, the Ink TUI opens with a five-row BIGO wordmark and the current p
 - **Exit summary** — when you leave the TUI, BigO prints the active session’s first prompt and its `bigo --session <id>` resume command in your terminal.
 - **Inline permissions** — a pending write/edit/shell shows its diff/command in the tool card and asks `Allow? [y/n]`; answer with a keypress.
 - **Completed turn activity** — after a turn completes, a `Worked for …` line sits above the final reply. Click it in fullscreen mode with mouse reporting on, or press **Ctrl+O** to toggle the latest turn’s tool calls and output. In inline mode, **Ctrl+O** opens the details below the transcript. **Ctrl+F** can still find text inside folded tool output.
-- **Interrupt** — Ctrl-C cancels the current run (provider request abort + running shell commands are killed via a threaded `AbortSignal`); Ctrl-C again / Ctrl-D exits when idle.
+- **Interrupt** — press **Esc twice** while a run is active (the first press shows a confirmation hint) or Ctrl-C to cancel it (provider request abort + running shell commands are killed via a threaded `AbortSignal`); Ctrl-C again / Ctrl-D exits when idle.
 
 Non-TTY stdin/stdout (pipes, CI) transparently falls back to the readline REPL; one-shot and `--print` modes are unchanged. `--tui` forces the TUI, `--no-tui` forces the REPL.
 
