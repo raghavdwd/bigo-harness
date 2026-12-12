@@ -8,7 +8,7 @@ import { SubagentManager, type SpawnContext } from "../src/subagents/manager.js"
 import { subagentStatus } from "../src/tools/subagentStatus.js";
 import { delegate } from "../src/tools/delegate.js";
 import { getToolDefinitions } from "../src/tools/registry.js";
-import { getSubagentDefs, parseSubagentFile } from "../src/subagents/registry.js";
+import { getSubagentDefs, parseFrontmatter, parseSubagentFile } from "../src/subagents/registry.js";
 import { createInitialState, tuiReducer } from "../src/tui/state.js";
 
 interface CapturedCall {
@@ -371,6 +371,51 @@ describe("subagent step limits, status, and steering", () => {
     });
     expect(result.text).toBe("steered ok");
     expect(result.messages.some((m) => m.content?.includes("STEER-ME"))).toBe(true);
+  });
+});
+
+describe("parseFrontmatter block scalars (#33)", () => {
+  it("folds a >- description and preserves body", () => {
+    const { fields, body } = parseFrontmatter(
+      ["---", "name: abc", "description: >-", "  Useful for UI", "  design", "---", "Body"].join("\n"),
+    );
+    expect(fields.description).toBe("Useful for UI design");
+    expect(fields.name).toBe("abc");
+    expect(body).toBe("Body");
+  });
+
+  it("supports >, | and |- with following fields", () => {
+    for (const [marker, expected] of [
+      [">", "Useful for UI design"],
+      ["|", "Useful for UI\ndesign"],
+      ["|-", "Useful for UI\ndesign"],
+    ] as const) {
+      const { fields, body } = parseFrontmatter(
+        ["---", `description: ${marker}`, "  Useful for UI", "  design", "name: after", "---", "Body text", "second line"].join("\n"),
+      );
+      expect(fields.description).toBe(expected);
+      expect(fields.name).toBe("after");
+      expect(body).toBe("Body text\nsecond line");
+    }
+  });
+
+  it("keeps single-line values and list fields working", () => {
+    const { fields, body } = parseFrontmatter(
+      ["---", "description: One line", "tools:", "  - read_file", "  - grep", "---", "B"].join("\n"),
+    );
+    expect(fields.description).toBe("One line");
+    expect(fields.tools).toBe(",read_file,grep");
+    expect(body).toBe("B");
+  });
+
+  it("block scalar does not advertise a YAML marker for skills/subagents", () => {
+    const def = parseSubagentFile(
+      ["---", "description: >-", "  Reviews code", "  carefully", "---", "System body"].join("\n"),
+      "reviewer",
+      "project",
+    );
+    expect(def.description).toBe("Reviews code carefully");
+    expect(def.systemPrompt).toBe("System body");
   });
 });
 

@@ -52,6 +52,28 @@ export const BUILTIN_SUBAGENTS: SubagentDef[] = [
   },
 ];
 
+function foldBlockScalar(blockLines: string[]): string {
+  const paragraphs: string[][] = [];
+  let current: string[] = [];
+  for (const line of blockLines) {
+    if (line.trim() === "") {
+      if (current.length) paragraphs.push(current);
+      current = [];
+    } else {
+      current.push(line.trim());
+    }
+  }
+  if (current.length) paragraphs.push(current);
+  return paragraphs.map((p) => p.join(" ")).join("\n");
+}
+
+function literalBlockScalar(blockLines: string[]): string {
+  const trimmed = [...blockLines];
+  while (trimmed.length && trimmed[0].trim() === "") trimmed.shift();
+  while (trimmed.length && trimmed[trimmed.length - 1].trim() === "") trimmed.pop();
+  return trimmed.join("\n");
+}
+
 export function parseFrontmatter(content: string): { fields: Record<string, string>; body: string } {
   const lines = content.split("\n");
   if (lines[0]?.trim() !== "---") return { fields: {}, body: content.trim() };
@@ -73,11 +95,34 @@ export function parseFrontmatter(content: string): { fields: Record<string, stri
     const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
     if (!kv) continue;
     const [, key, value] = kv;
-    if (value.trim() === "") {
+    const trimmed = value.trim();
+    // YAML block scalar: `>` folded / `|` literal, optional chomping or indent indicator (e.g. >-, |+, >2)
+    const block = /^([>|])(?:[+-]?\d*|\d*[+-]?)\s*(?:#.*)?$/.exec(trimmed);
+    if (block) {
+      const blockLines: string[] = [];
+      let indent: number | null = null;
+      i++;
+      for (; i < lines.length; i++) {
+        const blockLine = lines[i];
+        if (blockLine.trim() === "") {
+          if (indent !== null) blockLines.push("");
+          continue;
+        }
+        if (blockLine.trim() === "---") break;
+        const lineIndent = blockLine.length - blockLine.trimStart().length;
+        if (indent === null) indent = lineIndent;
+        if (lineIndent < indent) break;
+        blockLines.push(blockLine.slice(indent));
+      }
+      i--; // outer loop's i++ lands on the first line after the block
+      fields[key] = block[1] === ">" ? foldBlockScalar(blockLines) : literalBlockScalar(blockLines);
+      continue;
+    }
+    if (trimmed === "") {
       listKey = key;
       fields[key] = "";
     } else {
-      fields[key] = value.trim().replace(/^["']|["']$/g, "");
+      fields[key] = trimmed.replace(/^["']|["']$/g, "");
     }
   }
   return { fields, body: lines.slice(i).join("\n").trim() };
