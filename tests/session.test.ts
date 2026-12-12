@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listSessionsForProject, SessionStore } from "../src/session.js";
+import { listSessions, listSessionsForProject, SessionStore } from "../src/session.js";
 import { runAgent } from "../src/agent/loop.js";
 import type { Provider, ProviderMessage } from "../src/agent/types.js";
 import { MODEL_TOOL_RESULT_CHARS } from "../src/config/constants.js";
@@ -149,6 +149,33 @@ describe("session store", () => {
     expect(listSessionsForProject("/work/alpha").map((s) => s.id).sort()).toEqual(["proj-a-1", "proj-a-2"]);
     expect(listSessionsForProject("/work/beta").map((s) => s.id)).toEqual(["proj-b-1"]);
     expect(listSessionsForProject("/work/gamma")).toEqual([]);
+  });
+
+  it("global resume picks the most recently active session, not the lexicographically last filename (#32)", () => {
+    const write = (id: string, mtime: Date) => {
+      const store = new SessionStore(id);
+      fs.mkdirSync(path.dirname(store.file), { recursive: true });
+      fs.writeFileSync(store.file, `${JSON.stringify({ type: "message", message: { role: "user", content: `hi from ${id}` } })}\n`);
+      fs.utimesSync(store.file, mtime, mtime);
+    };
+    // Filename order: a-session < z-session. Activity order is the reverse:
+    // a-session was reopened most recently, so global --resume must pick it.
+    write("z-session", new Date("2026-01-01T00:00:00Z"));
+    write("a-session", new Date("2026-06-01T00:00:00Z"));
+
+    expect(listSessions().map((s) => s.id)).toEqual(["a-session", "z-session"]);
+    expect(SessionStore.latestId()).toBe("a-session");
+  });
+
+  it("global resume is undefined with empty history, and explicit ids still load (#32)", () => {
+    expect(SessionStore.latestId()).toBeUndefined();
+    expect(listSessions()).toEqual([]);
+
+    const explicit = new SessionStore("chosen-session");
+    explicit.appendMessage({ role: "user", content: "explicit" });
+    expect(new SessionStore("chosen-session").loadMessages()).toEqual([{ role: "user", content: "explicit" }]);
+    // A single session is trivially the most recently active one.
+    expect(SessionStore.latestId()).toBe("chosen-session");
   });
 });
 

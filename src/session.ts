@@ -390,10 +390,6 @@ export class SessionStore {
   }
 
   static latestId(env: NodeJS.ProcessEnv = process.env): string | undefined {
-    const dir = sessionsDir(env);
-    if (!fs.existsSync(dir)) return undefined;
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).sort();
-    const last = files[files.length - 1];
-    return last ? last.replace(/\.jsonl$/, "") : undefined;
+    return listSessions(env)[0]?.id;
   }
 }
