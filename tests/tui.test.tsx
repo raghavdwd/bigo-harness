@@ -757,6 +757,61 @@ describe("thinking level controls", () => {
   });
 });
 
+describe("double Esc interrupt", () => {
+  it("first Esc arms, second Esc aborts the running agent", async () => {
+    const home = `/tmp/bigo-double-esc-${Date.now()}`;
+    vi.stubEnv("BIGO_HOME", home);
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let frame = "";
+    stdout.on("data", (chunk) => {
+      const output = stripVTControlCharacters(chunk.toString());
+      if (output.trim()) frame = output;
+    });
+    const provider: Provider = {
+      stream: async (_model, _messages, _tools, _onText, signal) => {
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+        });
+        return { content: "", toolCalls: [] };
+      },
+    };
+    const cwd = "/tmp/double-esc-project";
+    const instance = render(createElement(App, {
+      getProvider: () => provider,
+      providerStatuses: [],
+      initialProviderId: "custom",
+      initialTheme: getTheme("midnight", cwd)!,
+      cwd,
+      buildPrompt: () => "test system prompt",
+      session: new SessionStore("double-esc-test"),
+      initialModel: "test-model",
+      initialPermissionMode: "plan",
+      alternateScreen: true,
+      maxSteps: 1,
+      suggestionsEnabled: false,
+      learningEnabled: false,
+      resumed: false,
+    }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+
+    try {
+      await vi.waitFor(() => expect(frame).toContain("Type a message"));
+      stdin.write("hang forever");
+      await vi.waitFor(() => expect(frame).toContain("hang forever"));
+      stdin.write("\r");
+      await vi.waitFor(() => expect(frame).toContain("Esc twice"));
+      stdin.write("\x1b");
+      await vi.waitFor(() => expect(frame).toContain("Press Esc again"));
+      stdin.write("\x1b");
+      await vi.waitFor(() => expect(frame).toContain("Interrupted."));
+      await vi.waitFor(() => expect(frame).toContain("Type a message"));
+    } finally {
+      instance.unmount();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("component smoke renders", () => {
   it("renders a tool entry with a colored diff preview", async () => {
     const frame = await renderFrame(

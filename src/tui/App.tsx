@@ -92,13 +92,15 @@ export interface AppProps {
   backgroundTasks?: BackgroundTaskManager;
 }
 
+const ESCAPE_ARM_MS = 1500;
+
 const HELP = `BigO help
 
 Keyboard shortcuts
   Enter · Send                  Shift+Enter or Ctrl+J · New line
   ↑/↓ · Move or browse history  Tab · Complete or accept a suggestion
   Ctrl+F · Find in transcript   Ctrl+O · Expand or collapse turn activity
-  Ctrl+V · Attach image         Esc · Close or remove draft image
+  Ctrl+V · Attach image         Esc · Close / remove image; 2×Esc stops run
   Shift+Tab · Permissions       Ctrl+C · Interrupt or exit
   Ctrl+D · Exit an empty prompt  Ctrl+B · Move running bash to background
   Ctrl+T · Cycle thinking level (off → low → medium → high)
@@ -166,6 +168,19 @@ export function App(props: AppProps) {
   );
   const [fgBashRunning, setFgBashRunning] = useState(false);
   const announcedBgRef = useRef(new Set<string>());
+  const [escapeArmed, setEscapeArmed] = useState(false);
+  const escapeArmedRef = useRef(false);
+  const escapeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearEscapeArm = useCallback(() => {
+    if (escapeTimerRef.current) {
+      clearTimeout(escapeTimerRef.current);
+      escapeTimerRef.current = null;
+    }
+    if (!escapeArmedRef.current) return;
+    escapeArmedRef.current = false;
+    setEscapeArmed(false);
+  }, []);
+  useEffect(() => () => { if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current); }, []);
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [memorySnapshot, setMemorySnapshot] = useState(() => memoryIndexForPrompt(props.cwd));
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
@@ -195,6 +210,9 @@ export function App(props: AppProps) {
     ...createInitialStateWithWelcome(project, props.resumed, props.initialEntries ?? []),
     usage: props.session.loadUsage(),
   }));
+
+  // The double-Esc arm never outlives the turn it was pressed in.
+  useEffect(() => { if (!state.running) clearEscapeArm(); }, [state.running, clearEscapeArm]);
   const [tick, setTick] = useState(0);
 
   const applyThinkingLevel = (level: ThinkingLevel) => {
@@ -983,6 +1001,7 @@ export function App(props: AppProps) {
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
     if (searchVisible || key.eventType === "release" || (modalOpen && !reviewingSteps)) return;
+    if (!key.escape) clearEscapeArm();
     if (!modalOpen && key.ctrl && input === "t") {
       applyThinkingLevel(nextThinkingLevel(thinkingLevelRef.current));
       return;
@@ -1010,6 +1029,18 @@ export function App(props: AppProps) {
       else if (input === "a") runner.resolvePermission(true, "session");
       else if (input === "n" || input === "N" || key.escape) runner.resolvePermission(false);
       else if (key.ctrl && input === "c") runner.resolvePermission(false);
+      return;
+    }
+    // Press Esc twice quickly to stop the run (like Ctrl-C, but without exiting).
+    if (!modalOpen && state.running && key.escape) {
+      if (escapeArmedRef.current) {
+        clearEscapeArm();
+        runner.abort();
+      } else {
+        escapeArmedRef.current = true;
+        setEscapeArmed(true);
+        escapeTimerRef.current = setTimeout(clearEscapeArm, ESCAPE_ARM_MS);
+      }
       return;
     }
     if ((props.alternateScreen || inlineWork.length > 0) && canScrollTranscript) {
@@ -1170,13 +1201,14 @@ export function App(props: AppProps) {
                 : state.pendingPermission
                   ? "Waiting for permission…"
                   : state.running
-                    ? "Agent is running… type to steer it · Ctrl-C to interrupt"
+                    ? "Agent is running… type to steer · Esc twice or Ctrl-C to stop"
                     : showStartupHints ? "Type a message" : "Type a message, / for commands"
           }
           showStartupHints={showStartupHints}
           onSubmit={handleSubmit}
           onExit={exitApp}
           onCyclePermissionMode={cyclePermissionMode}
+          interruptFeedback={escapeArmed && state.running ? "Press Esc again to stop the agent (or Ctrl-C)" : null}
           extraSlashCommands={skillCommands}
           historyScopeKey={activeSession.id}
           seedHistory={sessionSeedHistory}

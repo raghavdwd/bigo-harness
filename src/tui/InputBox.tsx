@@ -31,6 +31,7 @@ export function InputBox({
   onSubmit,
   onExit,
   onCyclePermissionMode,
+  interruptFeedback,
   suggestionText,
   onAcceptSuggestion,
   onDismissSuggestion,
@@ -44,6 +45,8 @@ export function InputBox({
   onSubmit: (text: string, images: readonly DraftImage[]) => void;
   onExit: () => void;
   onCyclePermissionMode?: () => void;
+  /** Transient hint under the input (e.g. double-Esc armed); null hides it. */
+  interruptFeedback?: string | null;
   /** Ghost follow-up suggestion shown in the empty input; Tab accepts it. */
   suggestionText?: string | null;
   onAcceptSuggestion?: () => void;
@@ -376,6 +379,11 @@ export function InputBox({
             </Text>
           )}
       </Box>
+      {interruptFeedback && (
+        <Box paddingX={1}>
+          <Text color={col.warning} wrap="truncate-end">{interruptFeedback}</Text>
+        </Box>
+      )}
       {showStartupHints && !disabled && !value && !images.length && !clipboardStatus && !suggestionVisible && (
         <Box paddingX={1}>
           <Text color={col.muted} wrap="truncate-end">
