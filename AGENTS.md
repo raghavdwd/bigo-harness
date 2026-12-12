@@ -19,6 +19,10 @@ timeouts).
   `@types/node` ^22, `@types/react` ^19
 - No database or native deps: sessions are JSONL files, path walking is pure JS
   (with an `rg` fast path for grep when available)
+- Supported platforms: Linux, macOS, and Windows (Node 22; Ubuntu also Node 24).
+  The bash tool still spawns `bash` (`spawn("bash", ["-c", …])` in
+  `src/tools/background.ts`), so Windows needs Git Bash/WSL/a `bash` on `PATH`
+  — do not claim native cmd/PowerShell shell support.
 
 ## Commands
 
@@ -85,7 +89,17 @@ and system prompt, then either runs one task, a readline REPL, or the Ink TUI
   into skills, evals, model routing suggestions.
 - `src/tui/` — Ink/React UI: `App.tsx` root, `state.ts` pure reducer (unit-tested),
   `useAgent.ts` bridges loop callbacks/permissions to state, `Transcript.tsx`,
-  `InputBox.tsx`, `StatusBar.tsx`, `ModelPicker.tsx`, themes.
+  `InputBox.tsx`, `StatusBar.tsx`, `SubagentBar.tsx` (subagent list rendered
+  below the status bar, above `BackgroundBar`), `ModelPicker.tsx`, themes.
+  `App.tsx` polls `runner.listSubagentStatuses()` every 250ms; `InputBox`
+  jumps focus to the bar with ↓ at the newest history entry
+  (`onJumpToSubagents`); ↑/↓ select, Enter opens detail, Esc returns focus,
+  `x`/Ctrl-C cancels via `runner.cancelSubagent(id)`.
+- `src/util.ts` — shared helpers: `truncate()`, `toPosixPath(p)` (display
+  form of a relative path: `/` on every platform), and `killProcessTree()`
+  (`taskkill /T /F` on win32, `child.kill()` fallback elsewhere).
+  `src/scratch.ts` — per-session scratchpad dir/list/resolve helpers;
+  `ensureScratchDir()` returns the realpath (macOS `/var` → `/private/var`).
 - `src/config/` — `constants.ts` (all tunables: step/timeout/retry limits, char
   budgets, colors), `env.ts` (the one typed `readEnv()` + `ENV_KEYS` +
   `SECRET_ENV_KEYS`), `userConfig.ts`, `credentials.ts`.
@@ -111,6 +125,10 @@ Observed in the code — follow it:
   reads go through `src/config/env.ts`, not ad-hoc `process.env` access.
 - Tool output is bounded: pass through `truncate()` (`src/util.ts`) /
   `MAX_TOOL_OUTPUT_CHARS` so results never blow the context budget.
+- Cross-platform paths: model/user-facing relative paths must use
+  `toPosixPath()` from `src/util.ts` (never raw `\` separators on Windows).
+  Use native `path.join`/`path.relative` for filesystem operations, and
+  `fs.realpathSync` before comparing/filtering paths (macOS tmp symlinks).
 - Errors inside tools/loop become observation strings (see `formatInvalidArgs`
   in `loop.ts` for human-readable Zod errors), not exceptions escaping `runAgent`.
 - Comments are sparse: short JSDoc on exported/core functions, single-line
@@ -122,6 +140,14 @@ Observed in the code — follow it:
 - Tests live in `tests/*.test.ts(x)`, use `describe/it/expect` from `vitest`,
   and create temp dirs via `fs.mkdtempSync(os.tmpdir())` in `beforeEach` /
   `rmSync` in `afterEach` (never touch the repo tree; see `tests/tools.test.ts`).
+  CI (`.github/workflows/ci.yml`) runs Ubuntu Node 22/24, macOS Node 22, and
+  Windows Node 22; the workflow sets `continue-on-error` for non-Ubuntu jobs,
+  so treat macOS/Windows failures as bugs to fix, not noise. POSIX-only
+  assertions (e.g. `0600`/`0700` mode bits) must be gated with
+  `process.platform !== "win32"`; Windows reports different modes.
+- Ad-hoc temp scripts/logs/notes go in the harness scratchpad (scratchpad
+  tool / session scratch dir), never as new files in the repo tree. Tests
+  use `os.tmpdir()` mkdtemp dirs instead.
 - The loop is tested end-to-end with a scripted `FakeProvider` implementing the
   `Provider` interface (`tests/loop.test.ts`) — no API key, no network. Extend
   that pattern for loop changes instead of hitting a real provider.
@@ -150,3 +176,21 @@ Observed in the code — follow it:
   otherwise); image attachments are stored via the session store.
 - One stray `eslint-disable` comment exists (`src/tui/ModelPicker.tsx`) despite
   there being no ESLint setup — don't add lint tooling without being asked.
+- Diagnostics (`src/tools/diagnostics.ts`): `tsc` is launched via Node
+  (`node_modules/typescript/bin/tsc` first, then local `.bin/tsc` through
+  `process.execPath`) because the extensionless shim can't exec on Windows;
+  the `npx.cmd` + `shell: true` fallback is win32-only (POSIX stays
+  shell-free). It canonicalizes cwd with `realpathSync` and normalizes `\`
+  → `/` in `tsc` output before filtering/display.
+- Process cleanup: never rely on plain `child.kill()` on Windows — it leaves
+  grandchildren alive holding stdio (hangs + `EBUSY` temp-dir removal). Use
+  `killProcessTree()` (`src/util.ts`) for background bash and MCP stdio
+  (`src/mcp/client.ts` `close()` also waits for exit, escalating to SIGKILL).
+  Background tasks record the requested termination signal because Windows
+  reports no signal on `close`.
+- Scratch paths: `ensureScratchDir()`/`resolveScratchPath()` return
+  realpaths — callers/tests must not expect the caller-spelled (possibly
+  symlinked, e.g. macOS `/var/...`) prefix back.
+- `rg` output on Windows: drive-letter paths (`C:\…:12:text`) put a colon
+  first — `relativizeRgLine()` in `src/tools/files.ts` skips it before
+  relativizing; keep that logic when touching grep.
