@@ -6,6 +6,17 @@ Built as a portfolio project for AI-engineer/backend interviews: the interesting
 
 ## Quick start
 
+Install with Node.js 22 or newer:
+
+```bash
+npm install -g bigo-harness@latest
+bigo
+```
+
+Starting with 0.27.0, run `bigo update` from your shell to install the latest published npm release globally.
+
+From a source checkout:
+
 ```bash
 npm install
 export OPENROUTER_API_KEY=sk-or-...        # https://openrouter.ai/keys
@@ -336,11 +347,11 @@ CI (`.github/workflows/ci.yml`) runs on every PR and push to `main`: typecheck +
 
 Releases are tag-triggered (`.github/workflows/release.yml`). The source repo stays private; only the published npm tarball is public, under a proprietary license (see `LICENSE`).
 
-1. Open a PR bumping `version` in `package.json` (e.g. `0.25.3 → 0.26.0`) and merge it once CI is green.
-2. Tag and push: `git tag v0.26.0 && git push origin v0.26.0`. The tag **must** equal `package.json`'s version — the workflow fails fast on a mismatch.
+1. Run `npm version minor --no-git-tag-version` for a minor release to update `package.json` and the lockfile. Open a PR and merge it once CI is green.
+2. Tag the merged commit and push it with `git tag v0.27.0 && git push origin v0.27.0`, substituting the version you are releasing. The workflow checks that the tag matches `package.json`.
 3. The workflow re-runs typecheck/tests/build, smoke-tests `node dist/cli.js --help`, publishes the `npm pack` tarball to npm (`--access public`, no provenance — provenance requires a public source repo), then creates a GitHub Release with auto-generated notes and the tarball attached.
 
-Prerequisites (one-time, owner): an npm automation token stored as the repo secret `NPM_TOKEN` (Settings → Secrets and variables → Actions). Until the first successful publish, `npm i -g bigo-harness` will not work; from the first tagged release onward it will.
+Publishing requires an npm token with package publish access in the repo’s `NPM_TOKEN` Actions secret.
 
 **Hardening (optional, needs GitHub Pro):** on Free+private, GitHub cannot enforce branch protection server-side, so merging is gated by convention (PR-only + green Linux checks). After upgrading to Pro, create a ruleset targeting `main`: require a pull request before merging, require the status checks `ci (ubuntu-latest, 22)` and `ci (ubuntu-latest, 24)`, block force pushes. Add the macOS/Windows checks only once their advisory jobs are consistently green.
 
