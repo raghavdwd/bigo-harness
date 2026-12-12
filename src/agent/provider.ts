@@ -445,6 +445,24 @@ export class OpenAICompatibleProvider implements Provider {
       const decoder = new TextDecoder();
       let buffer = "";
 
+      // Returns a response when the line terminates the stream ([DONE]).
+      const handleLine = (line: string): ProviderResponse | undefined => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) return undefined;
+        const data = trimmed.slice(5).trim();
+        if (data === "[DONE]") return assembler.build();
+        try {
+          const chunk = JSON.parse(data) as StreamChunk;
+          if (hasImages && chunk?.error?.message && IMAGE_ERROR_RE.test(chunk.error.message)) {
+            throw new ProviderError(imageRejection(), undefined, false, emitted);
+          }
+          assembler.apply(chunk, emit);
+        } catch (err) {
+          if (err instanceof ProviderError) throw err;
+        }
+        return undefined;
+      };
+
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -452,20 +470,15 @@ export class OpenAICompatibleProvider implements Provider {
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith("data:")) continue;
-          const data = trimmed.slice(5).trim();
-          if (data === "[DONE]") return assembler.build();
-          try {
-            const chunk = JSON.parse(data) as StreamChunk;
-            if (hasImages && chunk?.error?.message && IMAGE_ERROR_RE.test(chunk.error.message)) {
-              throw new ProviderError(imageRejection(), undefined, false, emitted);
-            }
-            assembler.apply(chunk, emit);
-          } catch (err) {
-            if (err instanceof ProviderError) throw err;
-          }
+          const finished = handleLine(line);
+          if (finished) return finished;
         }
+      }
+      // Gateways may close right after the last chunk, leaving it unterminated.
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const finished = handleLine(buffer);
+        if (finished) return finished;
       }
       return assembler.build();
     } catch (err) {

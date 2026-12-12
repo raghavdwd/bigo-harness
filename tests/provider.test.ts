@@ -311,3 +311,64 @@ describe("prompt_cache_key", () => {
     expect(bodies[0].messages.at(-1)?.tool_call_id).toBe("call_kept");
   });
 });
+
+describe("SSE stream termination", () => {
+  const streamOf = (body: string) =>
+    (async () =>
+      new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } })) as unknown as typeof fetch;
+
+  it("keeps a final content chunk that ends without a trailing newline", async () => {
+    const body = 'data: {"choices":[{"delta":{"content":"hi"}}]}';
+    const p = new OpenRouterProvider("k", { fetchFn: streamOf(body) });
+    const res = await p.stream("m", [{ role: "user", content: "hi" }], [], () => {});
+    expect(res.content).toBe("hi");
+  });
+
+  it("counts a final usage chunk that ends without a trailing newline", async () => {
+    const body =
+      'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n' +
+      'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}';
+    const p = new OpenRouterProvider("k", { fetchFn: streamOf(body) });
+    const res = await p.stream("m", [{ role: "user", content: "hi" }], [], () => {});
+    expect(res.content).toBe("hi");
+    expect(res.usage?.promptTokens).toBe(10);
+    expect(res.usage?.completionTokens).toBe(2);
+  });
+
+  it("accumulates a final tool-call delta that ends without a trailing newline", async () => {
+    const first = {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: "call_1", type: "function", function: { name: "read_file", arguments: '{"path":' } },
+            ],
+          },
+        },
+      ],
+    };
+    const second = {
+      choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"a.ts"}' } }] } }],
+    };
+    const body = `data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(second)}`;
+    const p = new OpenRouterProvider("k", { fetchFn: streamOf(body) });
+    const res = await p.stream("m", [{ role: "user", content: "hi" }], [], () => {});
+    expect(res.toolCalls).toHaveLength(1);
+    expect(res.toolCalls[0]?.function.name).toBe("read_file");
+    expect(JSON.parse(res.toolCalls[0]!.function.arguments)).toEqual({ path: "a.ts" });
+  });
+
+  it("accepts an unterminated [DONE] terminator", async () => {
+    const body = 'data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]';
+    const p = new OpenRouterProvider("k", { fetchFn: streamOf(body) });
+    const res = await p.stream("m", [{ role: "user", content: "hi" }], [], () => {});
+    expect(res.content).toBe("done");
+  });
+
+  it("still ignores a trailing blank line and CRLF separators", async () => {
+    const body = 'data: {"choices":[{"delta":{"content":"x"}}]}\r\n\r\ndata: [DONE]\r\n';
+    const p = new OpenRouterProvider("k", { fetchFn: streamOf(body) });
+    const res = await p.stream("m", [{ role: "user", content: "hi" }], [], () => {});
+    expect(res.content).toBe("x");
+  });
+});
