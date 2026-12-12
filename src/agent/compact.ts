@@ -26,11 +26,16 @@ export function estimatePromptTokens(messages: readonly Message[]): number {
 /** First index whose suffix (to end of array) fits within `budgetChars`; earlier messages get summarized. */
 export function compactionBoundary(messages: readonly Message[], budgetChars = SUMMARY_KEEP_RECENT_CHARS): number {
   let total = 0;
+  let boundary = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     total += messageChars(messages[i]);
-    if (total > budgetChars) return i + 1;
+    if (total > budgetChars) {
+      boundary = i + 1;
+      break;
+    }
   }
-  return 0;
+  while (boundary > 0 && messages[boundary]?.role === "tool") boundary--;
+  return boundary;
 }
 
 export function buildSummaryPromptInstruction(): string {

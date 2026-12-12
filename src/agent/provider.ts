@@ -9,6 +9,7 @@ import {
 } from "../config/constants.js";
 import type { ModelInfo, Pricing, Provider, ProviderMessage, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
 import type { ReasoningStyle, ThinkingLevel } from "../thinking.js";
+import { repairOrphanedToolMessages } from "./context.js";
 
 type DeltaToolCall = {
   index?: number;
@@ -191,7 +192,7 @@ export class OpenAICompatibleProvider implements Provider {
   }
 
   private requestMessages(messages: ProviderMessage[]): unknown[] {
-    return messages.map(({ imageUrls, cacheBreakpoint, ...message }, index) => {
+    return repairOrphanedToolMessages(messages).map(({ imageUrls, cacheBreakpoint, ...message }, index) => {
       if (message.role === "user" && imageUrls?.length) {
         return {
           ...message,

@@ -31,6 +31,24 @@ describe("compactionBoundary", () => {
     expect(compactionBoundary(msgs, 10_000)).toBe(0);
   });
 
+  it("never splits an assistant tool call from its tool results", () => {
+    const call = (id: string): Message => ({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id, type: "function", function: { name: "read_file", arguments: "{}" } }],
+    });
+    const result = (id: string, n: number): Message => ({ role: "tool", content: "x".repeat(n), tool_call_id: id, name: "read_file" });
+    const single: Message[] = [spam(100), call("c1"), result("c1", 200), spam(100)];
+    expect(compactionBoundary(single, 300)).toBe(1);
+    const parallelAssistant: Message = {
+      role: "assistant",
+      content: null,
+      tool_calls: ["c1", "c2"].map((id) => ({ id, type: "function" as const, function: { name: "read_file", arguments: "{}" } })),
+    };
+    const parallel: Message[] = [spam(100), parallelAssistant, result("c1", 200), result("c2", 200), spam(100)];
+    expect(compactionBoundary(parallel, 499)).toBe(1);
+  });
+
   it("estimatePromptTokens divides chars by 4", () => {
     expect(estimatePromptTokens([spam(400)])).toBe(100);
   });

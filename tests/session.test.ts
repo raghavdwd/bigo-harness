@@ -112,6 +112,25 @@ describe("session store", () => {
     expect(resumed.loadUsage().costUsd).toBe(0.004);
   });
 
+  it("drops orphaned tool results from compacted context replay", () => {
+    const session = new SessionStore("orphan-compaction");
+    session.appendMessage({ role: "user", content: "inspect files" });
+    session.appendCompaction(1, { role: "user", content: "summary" }, [
+      { role: "tool", content: "orphan result", tool_call_id: "call_orphan", name: "read_file" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_kept", type: "function", function: { name: "read_file", arguments: "{}" } }],
+      },
+      { role: "tool", content: "kept result", tool_call_id: "call_kept", name: "read_file" },
+    ]);
+
+    const context = session.loadContextMessages();
+    expect(context.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+    expect(context.some((m) => m.tool_call_id === "call_orphan")).toBe(false);
+    expect(context.at(-1)?.tool_call_id).toBe("call_kept");
+  });
+
   it("lists only sessions recorded for the given directory", () => {
     const writeSession = (id: string, cwd?: string) => {
       const store = new SessionStore(id);

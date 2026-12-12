@@ -40,7 +40,7 @@ import type { SessionStore } from "../session.js";
 import { createTodoStore, type TodoStore } from "../todo.js";
 import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
-import { limitToolResultForContext } from "./context.js";
+import { limitToolResultForContext, repairOrphanedToolMessages } from "./context.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
 
@@ -251,7 +251,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     : undefined;
   const messages: Message[] = [
     { role: "system", content: opts.systemPrompt },
-    ...history.map(limitToolResultForContext),
+    ...repairOrphanedToolMessages(history.map(limitToolResultForContext)),
     ...(userMessage ? [userMessage] : []),
   ];
 
