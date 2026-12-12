@@ -1,5 +1,6 @@
 import { Box, Static, Text, type DOMElement } from "ink";
 import { memo, type Ref } from "react";
+import stringWidth from "string-width";
 import { DIFF_PREVIEW_LINES } from "../config/constants.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./logo.js";
 import { Markdown, estimateMarkdownTableLines, readMarkdownTable } from "./markdown.js";
@@ -41,21 +42,47 @@ export function DiffText({ text, maxLines = DIFF_PREVIEW_LINES }: { text: string
   );
 }
 
+/** Truncate to a display width, ending with an ellipsis. */
+export function truncateLine(text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return "";
+  if (stringWidth(text) <= maxWidth) return text;
+  let out = "";
+  let w = 0;
+  for (const ch of text) {
+    const cw = stringWidth(ch);
+    if (w + cw > maxWidth - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return `${out}…`;
+}
+
 function ToolCard({
   entry,
   spinner,
   expanded,
   showExpandHint = false,
+  width = 80,
 }: {
   entry: Extract<Entry, { kind: "tool" }>;
   spinner: string;
   expanded: boolean;
   showExpandHint?: boolean;
+  width?: number;
 }) {
   const theme = useTheme();
   const c = theme.colors;
   const icon = entry.status === "running" ? spinner : entry.status === "done" ? "✓" : "✗";
   const color = entry.status === "done" ? c.success : entry.status === "error" ? c.error : c.accent;
+  const isBash = entry.name === "bash";
+  const showHint = isBash && entry.status === "running";
+  // Collapsed bash cards are one line: flattened, width-truncated command. The full
+  // command and output appear only when expanded (Ctrl+O), via preview + result.
+  const flatSummary = entry.argsSummary.replace(/\s*\n\s*/g, " ");
+  const summary =
+    isBash && !expanded
+      ? truncateLine(flatSummary, Math.max(4, width - 11 - (showHint ? " · Ctrl+B to background".length : 0)))
+      : flatSummary;
   return (
     <Box
       flexDirection="column"
@@ -65,12 +92,12 @@ function ToolCard({
     >
       <Text>
         <Text color={color} bold>{icon}</Text> <Text bold color={c.text}>{entry.name}</Text>{" "}
-        <Text color={c.muted}>{entry.argsSummary}</Text>
-        {entry.name === "bash" && entry.status === "running" && (
+        <Text color={c.muted}>{summary}</Text>
+        {showHint && (
           <Text color={c.muted}> · Ctrl+B to background</Text>
         )}
       </Text>
-      {entry.preview && <DiffText text={entry.preview} maxLines={expanded ? Infinity : DIFF_PREVIEW_LINES} />}
+      {entry.preview && (!isBash || expanded) && <DiffText text={entry.preview} maxLines={expanded ? Infinity : DIFF_PREVIEW_LINES} />}
       {entry.status !== "running" &&
         (entry.result ?? entry.resultPreview) &&
         (expanded ? (
@@ -261,7 +288,7 @@ export function EntryView({
     case "tool":
       return (
         <Box marginTop={1}>
-          <ToolCard entry={entry} spinner={spinner} expanded={showFullResults} showExpandHint={showExpandHint} />
+          <ToolCard entry={entry} spinner={spinner} expanded={showFullResults} showExpandHint={showExpandHint} width={width} />
         </Box>
       );
     case "system":
@@ -377,9 +404,13 @@ export function estimateEntryLines(entry: Entry, width: number, expanded: boolea
     }
     case "tool": {
       let lines = 2;
-      if (entry.preview) {
-        const n = entry.preview.split("\n").length;
-        lines += Math.min(n, DIFF_PREVIEW_LINES) + (n > DIFF_PREVIEW_LINES ? 1 : 0);
+      if (entry.preview && !(entry.name === "bash" && !expanded)) {
+        if (entry.name === "bash") {
+          lines += wrappedLines(entry.preview, width - 6);
+        } else {
+          const n = entry.preview.split("\n").length;
+          lines += Math.min(n, DIFF_PREVIEW_LINES) + (n > DIFF_PREVIEW_LINES ? 1 : 0);
+        }
       }
       if (entry.status !== "running" && (entry.result ?? entry.resultPreview)) {
         lines += expanded ? wrappedLines(entry.result ?? entry.resultPreview ?? "", width - 6) : 1;

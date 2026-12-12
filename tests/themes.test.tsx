@@ -196,6 +196,31 @@ describe("tool result expansion", () => {
     expect(doneOut).not.toContain("Ctrl+B to background");
   });
 
+  it("shows a collapsed bash card as one truncated line; expanded reveals command and output", () => {
+    const command = `git status ${"x".repeat(180)} TAILMARKER`;
+    const bashDone = {
+      ...entry,
+      name: "bash",
+      argsSummary: command,
+      status: "done" as const,
+      preview: `$ ${command}`,
+      result: `$ ${command}\nbash-output-marker`,
+      resultPreview: `$ ${command}`,
+    };
+    const collapsed = renderStripped(createElement(EntryView, { spinner: "⠋", width: 40, entry: bashDone }));
+    expect(collapsed.split("\n").filter((l) => l.trim())).toHaveLength(1);
+    expect(collapsed).toContain("bash");
+    expect(collapsed).toContain("…");
+    expect(collapsed).not.toContain("TAILMARKER");
+    expect(collapsed).not.toContain("bash-output-marker");
+
+    const expandedOut = renderStripped(
+      createElement(EntryView, { spinner: "⠋", width: 40, entry: bashDone, showFullResults: true }),
+    );
+    expect(expandedOut).toContain("TAILMARKER");
+    expect(expandedOut).toContain("bash-output-marker");
+  });
+
   it("shows the full result when expanded", () => {
     const out = renderStripped(
       createElement(EntryView, { spinner: "⠋", width: 80, entry, showFullResults: true }),
