@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compactMessagesForContext, runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
+import { SessionStore } from "../src/session.js";
 import { createTodoStore, formatTodos } from "../src/todo.js";
 import { bash, bashReadPaths, isReadOnlyBashCommand } from "../src/tools/bash.js";
 
@@ -132,6 +133,106 @@ describe("step limit checkpoints", () => {
     });
     expect(zero).toMatchObject({ steps: 2, text: "Done" });
     expect(zero.stoppedAtStepLimit).toBeFalsy();
+  });
+});
+
+describe("cost budget stop", () => {
+  const calls = (ids: string[]): ProviderResponse => ({
+    content: "working",
+    toolCalls: ids.map((id) => ({
+      id,
+      type: "function" as const,
+      function: { name: "list_files", arguments: "{}" },
+    })),
+    usage: { promptTokens: 10, completionTokens: 5, costUsd: 0.02 },
+  });
+
+  // Every assistant tool call must be followed by exactly one result, in order.
+  const expectPaired = (messages: Message[]) => {
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role !== "assistant") continue;
+      for (const call of messages[i].tool_calls ?? []) {
+        const result = messages.slice(i + 1).find((m) => m.role === "tool" && m.tool_call_id === call.id);
+        expect(result, `no result for ${call.id}`).toBeDefined();
+      }
+    }
+    const results = messages.filter((m) => m.role === "tool");
+    expect(results).toHaveLength(messages.flatMap((m) => m.tool_calls ?? []).length);
+  };
+
+  it("answers every skipped call instead of leaving it unanswered", async () => {
+    const provider = new FakeProvider([calls(["A"])]);
+    const result = await runAgent({
+      ...base(), provider, task: "list", permission: async () => true, maxCostUsd: 0.01,
+    });
+
+    expect(result.text).toContain("cost budget");
+    expect(result.text).toContain("pending tool calls not executed");
+    const skipped = result.messages.filter((m) => m.role === "tool");
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0].tool_call_id).toBe("A");
+    expect(skipped[0].content).toContain("skipped");
+    expectPaired(result.messages);
+  });
+
+  it("does not execute any of the skipped calls", async () => {
+    const marker = path.join(dir, "executed.txt");
+    const provider = new FakeProvider([{
+      content: "",
+      toolCalls: ["A", "B"].map((id) => ({
+        id,
+        type: "function" as const,
+        function: { name: "write_file", arguments: JSON.stringify({ path: marker, content: id }) },
+      })),
+      usage: { promptTokens: 10, completionTokens: 5, costUsd: 0.02 },
+    }]);
+    const permission = vi.fn(async () => true);
+    const result = await runAgent({ ...base(), provider, task: "write", permission, maxCostUsd: 0.01 });
+
+    expect(permission).not.toHaveBeenCalled();
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(result.messages.filter((m) => m.role === "tool")).toHaveLength(2);
+    expectPaired(result.messages);
+  });
+
+  it("keeps the pairing for a direct continuation of the returned history", async () => {
+    const first = await runAgent({
+      ...base(), provider: new FakeProvider([calls(["A", "B"])]),
+      task: "list", permission: async () => true, maxCostUsd: 0.01,
+    });
+    expectPaired(first.messages);
+
+    const next = await runAgent({
+      ...base(),
+      provider: new FakeProvider([{ content: "recovered", toolCalls: [] }]),
+      task: "continue",
+      permission: async () => true,
+      history: first.messages.slice(1),
+    });
+    expect(next.text).toBe("recovered");
+    expectPaired(next.messages);
+  });
+
+  it("keeps the pairing when the session is persisted and reopened", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "harness-cost-home-"));
+    const previousHome = process.env.BIGO_HOME;
+    process.env.BIGO_HOME = home;
+    try {
+      const session = new SessionStore("cost-budget");
+      const first = await runAgent({
+        ...base(), provider: new FakeProvider([calls(["A", "B"])]),
+        task: "list", permission: async () => true, maxCostUsd: 0.01, session,
+      });
+      expect(first.messages.filter((m) => m.role === "tool")).toHaveLength(2);
+
+      const reopened = new SessionStore("cost-budget").loadContextMessages();
+      expectPaired(reopened);
+      expect(reopened.filter((m) => m.role === "tool").map((m) => m.tool_call_id)).toEqual(["A", "B"]);
+    } finally {
+      if (previousHome === undefined) delete process.env.BIGO_HOME;
+      else process.env.BIGO_HOME = previousHome;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

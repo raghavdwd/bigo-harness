@@ -462,6 +462,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     session?.appendMessage(assistant);
 
     if (opts.maxCostUsd !== undefined && usage.costUsd !== undefined && usage.costUsd > opts.maxCostUsd) {
+      // Answer every skipped call so the next request keeps call/result pairing.
+      for (const call of response.toolCalls) {
+        const skipped: Message = {
+          role: "tool",
+          content: `[skipped: cost budget ${opts.maxCostUsd} exceeded before this call ran]`,
+          tool_call_id: call.id,
+          name: call.function.name,
+        };
+        messages.push(limitToolResultForContext(skipped));
+        session?.appendMessage(skipped);
+      }
       return result(
         `${lastText}\n[stopped: cost budget $${opts.maxCostUsd} exceeded ($${usage.costUsd.toFixed(6)} spent); pending tool calls not executed]`.trim(),
         step,
