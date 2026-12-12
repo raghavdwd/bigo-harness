@@ -17,6 +17,8 @@ import {
   CONTEXT_CHECKPOINT_TARGET_CHARS,
   DEFAULT_MAX_STEPS,
   DENIED_ARGS_PREVIEW_CHARS,
+  PROGRESS_GUARD_BLOCK_READS,
+  PROGRESS_GUARD_WARN_READS,
   STEP_CONTINUE_BATCH,
   SUMMARY_KEEP_RECENT_CHARS,
 } from "../config/constants.js";
@@ -41,6 +43,7 @@ import { createTodoStore, type TodoStore } from "../todo.js";
 import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
 import { limitToolResultForContext, repairOrphanedToolMessages } from "./context.js";
+import { isReadOnlyBashCommand } from "../tools/bash.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
 
@@ -162,6 +165,26 @@ interface CallTracker {
   count: number;
 }
 
+const READ_ONLY_TOOLS = new Set(["read_file", "list_files", "glob", "grep", "web_search", "web_fetch", "diagnostics", "subagent_status"]);
+const MUTATING_TOOLS = new Set(["write_file", "edit_file", "multi_edit_file", "bash"]);
+
+interface ProgressTracker {
+  readsSinceMutation: number;
+  seenReads: Map<string, number>;
+  active: boolean;
+}
+
+function readKey(validated: unknown, cwd: string): string {
+  const v = validated as { path?: unknown; offset?: unknown; limit?: unknown };
+  let target = typeof v.path === "string" ? v.path : "";
+  try {
+    target = resolveWithin(cwd, target);
+  } catch {
+    /* keep raw path */
+  }
+  return `${target}|${v.offset ?? ""}|${v.limit ?? ""}`;
+}
+
 export interface RunAgentOptions {
   provider: Provider;
   model: string;
@@ -275,6 +298,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   };
   let lastText = "";
   const callTracker: CallTracker = { lastKey: null, count: 0 };
+  const progress: ProgressTracker = {
+    readsSinceMutation: 0,
+    seenReads: new Map(),
+    active:
+      (opts.permissionMode ?? DEFAULT_PERMISSION_MODE) !== "plan" &&
+      (opts.agentDepth ?? 0) === 0 &&
+      tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
+  };
   let previousImageWarning = "";
   let stepLimit = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : Infinity;
 
@@ -494,12 +525,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           j++;
         }
         const results = await Promise.all(
-          group.map((c) => executeToolCall(c.function.arguments, c.function.name, c.id, opts, callTracker, captureForCheckpoint)),
+          group.map((c) => executeToolCall(c.function.arguments, c.function.name, c.id, opts, callTracker, progress, captureForCheckpoint)),
         );
         results.forEach((r, k) => pushResult(group[k], r.content));
         callIndex = j;
       } else {
-        const r = await executeToolCall(call.function.arguments, call.function.name, call.id, opts, callTracker, captureForCheckpoint);
+        const r = await executeToolCall(call.function.arguments, call.function.name, call.id, opts, callTracker, progress, captureForCheckpoint);
         pushResult(call, r.content);
         callIndex++;
       }
@@ -542,6 +573,7 @@ async function executeToolCall(
   callId: string,
   opts: RunAgentOptions,
   tracker: CallTracker | undefined,
+  prog: ProgressTracker | undefined,
   captureForCheckpoint?: (toolName: string, validated: unknown, toolCtx: { cwd: string }) => void,
 ): Promise<{ content: string; isError: boolean }> {
   const done = (content: string, isError: boolean) => {
@@ -589,6 +621,27 @@ async function executeToolCall(
     validated = tool.schema.parse(args);
   } catch (err) {
     return done(formatInvalidArgs(name, err), true);
+  }
+
+  if (prog?.active) {
+    const bashCmd = (validated as { command?: unknown })?.command;
+    const bashRead =
+      name === "bash" && typeof bashCmd === "string" && isReadOnlyBashCommand(bashCmd);
+    if ((READ_ONLY_TOOLS.has(name) || bashRead) && prog.readsSinceMutation >= PROGRESS_GUARD_BLOCK_READS) {
+      return done(
+        `Progress guard: ${prog.readsSinceMutation} read-only calls since the last edit/write with no mutation. Stop reading and implement (edit_file/write_file/bash), or give a final answer if no change is needed.`,
+        true,
+      );
+    }
+    if (name === "read_file") {
+      const key = readKey(validated, opts.cwd);
+      if ((prog.seenReads.get(key) ?? 0) >= 2) {
+        return done(
+          `[duplicate read: read_file with these arguments already succeeded twice this turn. Use the content already returned above, or read a different offset/limit — do not re-read the same range.]`,
+          false,
+        );
+      }
+    }
   }
 
   if ((name === "edit_file" || name === "multi_edit_file") && opts.readFiles) {
@@ -665,6 +718,26 @@ async function executeToolCall(
 
   try {
     const output = await tool.execute(validated, toolCtx);
+    if (prog?.active) {
+      const cmd = (validated as { command?: unknown })?.command;
+      const bashRead = name === "bash" && typeof cmd === "string" && isReadOnlyBashCommand(cmd);
+      if (MUTATING_TOOLS.has(name) && !bashRead) {
+        prog.readsSinceMutation = 0;
+        prog.seenReads.clear();
+      } else if (READ_ONLY_TOOLS.has(name) || bashRead) {
+        prog.readsSinceMutation++;
+        if (name === "read_file") {
+          const key = readKey(validated, opts.cwd);
+          prog.seenReads.set(key, (prog.seenReads.get(key) ?? 0) + 1);
+        }
+        if (prog.readsSinceMutation === PROGRESS_GUARD_WARN_READS) {
+          return done(
+            `${output}\n[progress guard: ${prog.readsSinceMutation} read-only calls with no edit/write yet this turn. Stop exploring and implement, or give a final answer if no change is needed.]`,
+            false,
+          );
+        }
+      }
+    }
     return done(output, false);
   } catch (err) {
     return done(`Error in ${name}: ${(err as Error).message}`, true);

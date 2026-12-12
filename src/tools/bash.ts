@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 import {
   DEFAULT_BASH_TIMEOUT_SEC,
@@ -5,7 +7,136 @@ import {
 } from "../config/constants.js";
 import { SECRET_ENV_KEYS } from "../config/env.js";
 import { BackgroundTaskManager } from "./background.js";
+import { resolveWithin } from "./paths.js";
 import type { ToolSpec } from "./registry.js";
+
+const READ_ONLY_BASH_CMDS = new Set(["cat", "head", "tail", "sed", "grep", "wc", "nl"]);
+
+interface BashSegment {
+  cmd: string;
+  args: string[];
+}
+
+// Split on ;, &&, || and newlines outside quotes; null on pipes/redirects/substitution.
+function splitShellSegments(command: string): string[] | null {
+  const segments: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if (c === "\\") { cur += c + (command[i + 1] ?? ""); i++; continue; }
+    if (c === "|" && command[i + 1] !== "|") return null;
+    if (c === "<" || c === ">" || c === "`") return null;
+    if (c === "$" && command[i + 1] === "(") return null;
+    if (c === ";") { segments.push(cur); cur = ""; continue; }
+    if (c === "\n" || c === "\r") { segments.push(cur); cur = ""; continue; }
+    if (c === "&") {
+      if (command[i + 1] !== "&") return null;
+      segments.push(cur); cur = ""; i++; continue;
+    }
+    if (c === "|" && command[i + 1] === "|") { segments.push(cur); cur = ""; i++; continue; }
+    cur += c;
+  }
+  if (quote) return null;
+  segments.push(cur);
+  return segments.map((s) => s.trim()).filter(Boolean);
+}
+
+function tokenizeShellWords(segment: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let has = false;
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else cur += c;
+      has = true;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; has = true; continue; }
+    if (c === "\\") { cur += segment[i + 1] ?? ""; i++; has = true; continue; }
+    if (/\s/.test(c)) {
+      if (has) tokens.push(cur);
+      cur = ""; has = false;
+      continue;
+    }
+    cur += c; has = true;
+  }
+  if (has) tokens.push(cur);
+  return tokens;
+}
+
+function expandVars(token: string, vars: Map<string, string>): string {
+  return token.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => vars.get(a ?? b) ?? m);
+}
+
+// Segments that are pure VAR=val assignments carry into later segments (e.g. R=dir; sed -n '1p' $R/f).
+function parseReadOnlySegments(command: string): BashSegment[] | null {
+  const rawSegments = splitShellSegments(command);
+  if (!rawSegments?.length) return null;
+  const vars = new Map<string, string>();
+  const out: BashSegment[] = [];
+  for (const raw of rawSegments) {
+    const tokens = tokenizeShellWords(raw).map((t) => expandVars(t, vars));
+    while (tokens.length) {
+      const m = tokens[0].match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s);
+      if (!m) break;
+      vars.set(m[1], m[2]);
+      tokens.shift();
+    }
+    if (!tokens.length) continue;
+    const cmd = path.basename(tokens[0]);
+    if (!READ_ONLY_BASH_CMDS.has(cmd)) return null;
+    const args = tokens.slice(1);
+    if (args.includes("--in-place")) return null;
+    if (cmd === "sed" && args.some((t) => /^-[A-Za-z]*i[A-Za-z]*$/.test(t))) return null;
+    out.push({ cmd, args });
+  }
+  return out.length ? out : null;
+}
+
+export function isReadOnlyBashCommand(command: string): boolean {
+  return parseReadOnlySegments(command) !== null;
+}
+
+export function bashReadPaths(command: string, cwd: string): string[] {
+  const segments = parseReadOnlySegments(command);
+  if (!segments) return [];
+  const paths: string[] = [];
+  for (const { cmd, args } of segments) {
+    let skipNext = false;
+    let positional = 0;
+    let onlyPositional = false;
+    let scriptSupplied = false;
+    for (const t of args) {
+      if (skipNext) { skipNext = false; continue; }
+      if (!onlyPositional && t === "--") { onlyPositional = true; continue; }
+      if (!onlyPositional && t.startsWith("-") && t !== "-") {
+        if (t === "-e") { skipNext = true; scriptSupplied = true; }
+        else if (t === "-f") skipNext = true;
+        else if ((cmd === "head" || cmd === "tail") && t === "-n") skipNext = true;
+        else if (cmd === "grep" && ["-m", "-A", "-B", "-C", "-d"].includes(t)) skipNext = true;
+        continue;
+      }
+      positional++;
+      if ((cmd === "sed" || cmd === "grep") && positional === 1 && !scriptSupplied) continue;
+      if (!t || t.includes("$")) continue;
+      try {
+        const resolved = resolveWithin(cwd, t);
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) paths.push(resolved);
+      } catch { /* not a project file */ }
+    }
+  }
+  return paths;
+}
 
 const bashSchema = z.object({
   command: z.string().min(1),
@@ -65,6 +196,8 @@ export const bash: ToolSpec = {
     if (args.run_in_background) {
       return `$ ${args.command}\n[started in background as ${id}]`;
     }
-    return foregroundPromise!;
+    const output = await foregroundPromise!;
+    if (ctx.readFiles) for (const p of bashReadPaths(args.command, ctx.cwd)) ctx.readFiles.add(p);
+    return output;
   },
 };

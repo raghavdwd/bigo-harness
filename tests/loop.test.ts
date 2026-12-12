@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compactMessagesForContext, runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
 import { createTodoStore, formatTodos } from "../src/todo.js";
+import { bash, bashReadPaths, isReadOnlyBashCommand } from "../src/tools/bash.js";
 
 class FakeProvider implements Provider {
   constructor(private queue: ProviderResponse[]) {}
@@ -175,6 +176,117 @@ describe("doom loop guard", () => {
       (m) => m.role === "tool" && typeof m.content === "string" && m.content.includes("Error in read_file"),
     );
     expect(errors).toHaveLength(2); // executed twice, blocked on third
+  });
+});
+
+describe("progress guard", () => {
+  const call = (id: string, name: string, args: unknown) => ({
+    content: "",
+    toolCalls: [{ id, type: "function" as const, function: { name, arguments: JSON.stringify(args) } }],
+  });
+
+  it("warns after 8 reads without a mutation, blocks reads after 16, and resets on write", async () => {
+    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(dir, `f${i}.txt`), `content ${i}\n`);
+    const queue = [
+      ...Array.from({ length: 17 }, (_, i) => call(`r${i}`, "read_file", { path: `f${i}.txt` })),
+      call("w1", "write_file", { path: "out.txt", content: "done\n" }),
+      call("r17", "read_file", { path: "f17.txt" }),
+      { content: "finished", toolCalls: [] },
+    ];
+    const result = await runAgent({
+      ...base(),
+      provider: new FakeProvider(queue),
+      task: "keep reading then write",
+      permission: async () => true,
+    });
+    expect(result.text).toBe("finished");
+    const toolMsgs = result.messages.filter((m) => m.role === "tool") as { content?: unknown }[];
+    const warns = toolMsgs.filter((m) => typeof m.content === "string" && m.content.includes("[progress guard:"));
+    expect(warns).toHaveLength(1); // warned once at read 8; reset by the write before a second warn
+    const blocked = toolMsgs.filter((m) => typeof m.content === "string" && m.content.includes("Progress guard: 16 read-only calls"));
+    expect(blocked).toHaveLength(1); // 17th consecutive read blocked
+    // After the write, a read succeeds with real content again
+    const lastTool = toolMsgs[toolMsgs.length - 1];
+    expect(lastTool.content).toContain("content 17");
+    expect(fs.readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("done\n");
+  });
+
+  it("is inactive in plan mode", async () => {
+    for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(dir, `p${i}.txt`), `plan ${i}\n`);
+    const queue = [
+      ...Array.from({ length: 18 }, (_, i) => call(`p${i}`, "read_file", { path: `p${i}.txt` })),
+      { content: "planned", toolCalls: [] },
+    ];
+    const result = await runAgent({
+      ...base(),
+      provider: new FakeProvider(queue),
+      task: "just read",
+      permission: async () => true,
+      permissionMode: "plan",
+    });
+    expect(result.text).toBe("planned");
+    const blob = JSON.stringify(result.messages);
+    expect(blob).not.toContain("Progress guard");
+  });
+
+  it("stubs a third identical successful read_file (non-consecutive) instead of re-reading", async () => {
+    fs.writeFileSync(path.join(dir, "a.txt"), "alpha\n");
+    fs.writeFileSync(path.join(dir, "b.txt"), "beta\n");
+    const queue = [
+      call("c1", "read_file", { path: "a.txt" }),
+      call("c2", "read_file", { path: "b.txt" }),
+      call("c3", "read_file", { path: "a.txt" }),
+      call("c4", "read_file", { path: "b.txt" }),
+      call("c5", "read_file", { path: "./a.txt" }),
+      { content: "got it", toolCalls: [] },
+    ];
+    const result = await runAgent({
+      ...base(),
+      provider: new FakeProvider(queue),
+      task: "read a and b",
+      permission: async () => true,
+    });
+    expect(result.text).toBe("got it");
+    const toolMsgs = result.messages.filter((m) => m.role === "tool") as { content?: unknown }[];
+    const stub = toolMsgs.find((m) => typeof m.content === "string" && m.content.includes("[duplicate read:"));
+    expect(stub).toBeTruthy(); // ./a.txt canonicalizes to the same key as a.txt
+    const realA = toolMsgs.filter((m) => typeof m.content === "string" && m.content.includes("alpha"));
+    expect(realA).toHaveLength(2);
+  });
+});
+
+describe("bash read accounting", () => {
+  it("classifies read-only bash commands, including assignment-prefixed sed", () => {
+    expect(isReadOnlyBashCommand("cat a.txt")).toBe(true);
+    expect(isReadOnlyBashCommand("sed -n '210,365p' src/a.rs")).toBe(true);
+    expect(isReadOnlyBashCommand("R=src; sed -n '1p' $R/a.rs")).toBe(true);
+    expect(isReadOnlyBashCommand("sed -i 's/x/y/' a.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("cat a.txt | grep x")).toBe(false);
+    expect(isReadOnlyBashCommand("echo hi > a.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("rm a.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("cat a.txt && rm a.txt")).toBe(false);
+  });
+
+  it("extracts read paths and skips scripts/patterns", () => {
+    fs.writeFileSync(path.join(dir, "a.txt"), "one\ntwo\n");
+    fs.writeFileSync(path.join(dir, "b.txt"), "bee\n");
+    const a = path.join(dir, "a.txt");
+    const b = path.join(dir, "b.txt");
+    expect(bashReadPaths("cat a.txt b.txt", dir)).toEqual([a, b]);
+    expect(bashReadPaths("R=.; sed -n '1p' $R/a.txt", dir)).toEqual([a]);
+    expect(bashReadPaths("grep one a.txt", dir)).toEqual([a]);
+    expect(bashReadPaths("sed 's/one/1/' a.txt", dir)).toEqual([a]);
+    expect(bashReadPaths("cat a.txt | grep one", dir)).toEqual([]);
+    expect(bashReadPaths("sed -i 's/one/1/' a.txt", dir)).toEqual([]);
+    expect(bashReadPaths("cat missing.txt", dir)).toEqual([]);
+  });
+
+  it("records bash reads into readFiles so a later edit is allowed", async () => {
+    fs.writeFileSync(path.join(dir, "seed.txt"), "hello\n");
+    const readFiles = new Set<string>();
+    const out = await bash.execute({ command: "sed -n '1p' seed.txt" }, { cwd: dir, readFiles });
+    expect(out).toContain("hello");
+    expect([...readFiles]).toEqual([path.join(dir, "seed.txt")]);
   });
 });
 

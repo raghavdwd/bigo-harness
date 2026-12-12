@@ -24,6 +24,10 @@ export const CONTEXT_CHECKPOINT_TARGET_CHARS = 90_000;
 export const MODEL_TOOL_RESULT_CHARS = 8_000;
 export const COMPACT_KEEP_RECENT_TOOL_RESULTS = 6;
 export const COMPACT_OLD_TOOL_RESULT_CHARS = 1_000;
+/** Read-only calls without a mutation before the loop warns the model to act. */
+export const PROGRESS_GUARD_WARN_READS = 8;
+/** Read-only calls without a mutation before further reads are blocked this turn. */
+export const PROGRESS_GUARD_BLOCK_READS = 16;
 /** Chars per message kept verbatim when a summarized compaction boundary keeps recent turns. */
 export const SUMMARY_KEEP_RECENT_CHARS = 80_000;
 /** Summaries longer than this are truncated (the full text stays in the session file). */
