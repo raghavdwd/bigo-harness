@@ -26,11 +26,9 @@ jobs:
             node: "24"
           - os: macos-latest
             node: "22"
-            advisory: true
           - os: windows-latest
             node: "22"
-            advisory: true
-    continue-on-error: ${{ matrix.advisory || false }}
+    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
