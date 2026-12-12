@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { createElement } from "react";
 import readline from "node:readline";
@@ -73,6 +74,7 @@ const HELP = `BigO Harness (bigo) — a bounded coding-agent CLI
 
 Usage:
   bigo                            interactive TUI/REPL
+  bigo update                     install the latest npm release globally
   bigo "<task>"                   run one task, then exit
   bigo --print "<task>"           one task; stdout is only the model's text
 
@@ -278,7 +280,19 @@ async function promptMaskedKey(prompt: string): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.length === 1 && argv[0] === "update") {
+    const npmArgs = ["install", "--global", "--prefer-online", "bigo-harness@latest"];
+    const update = process.platform === "win32"
+      ? spawnSync(`npm ${npmArgs.join(" ")}`, { shell: true, stdio: "inherit" })
+      : spawnSync("npm", npmArgs, { stdio: "inherit" });
+    if (update.error || update.signal) {
+      console.error(`BigO update failed: ${update.error?.message ?? update.signal}`);
+    }
+    process.exitCode = update.status ?? 1;
+    return;
+  }
+  const args = parseArgs(argv);
   if (
     args.task === "learn" &&
     (args.learnCurate || args.learnOptimize || args.learnStats || args.learnRollback)
