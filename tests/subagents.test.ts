@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
-import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
+import { createCostLedger, type Message, type Provider, type ProviderResponse } from "../src/agent/types.js";
 import { SubagentManager, type SpawnContext } from "../src/subagents/manager.js";
 import { subagentStatus } from "../src/tools/subagentStatus.js";
 import { delegate } from "../src/tools/delegate.js";
@@ -243,6 +243,112 @@ describe("loop integration", () => {
       (m) => m.role === "tool" && m.name === "delegate",
     );
     expect(delegateResult?.content).toContain("Background subagent");
+  });
+});
+
+describe("shared --max-cost budget", () => {
+  const pricedRead = (id: string, costUsd: number): ProviderResponse => ({
+    content: "",
+    toolCalls: [{
+      id,
+      type: "function" as const,
+      function: { name: "read_file", arguments: JSON.stringify({ path: "missing.txt" }) },
+    }],
+    usage: { promptTokens: 10, completionTokens: 5, costUsd },
+  });
+  const childCalls = (provider: RoutingProvider) => provider.calls.filter(isChildCall).length;
+
+  it("stops a foreground child once its spend crosses the shared cap, counted once", async () => {
+    const provider = new RoutingProvider(async (req) => {
+      if (!isChildCall(req)) throw new Error("unexpected parent call");
+      await sleep(5);
+      return pricedRead("c1", 0.02);
+    });
+    const ledger = createCostLedger(0.01);
+    const def = manager.getDefs().find((d) => d.id === "explore")!;
+    const info = await manager.runForeground(def, "look", "look", makeParent(provider, { costLedger: ledger }));
+
+    expect(childCalls(provider)).toBe(1);
+    expect(info.result).toContain("cost budget");
+    expect(ledger.spendUsd).toBeCloseTo(0.02);
+  });
+
+  it("counts concurrent children once each and starts no further calls after the overrun", async () => {
+    const provider = new RoutingProvider(async (req) => {
+      if (!isChildCall(req)) throw new Error("unexpected parent call");
+      await sleep(10);
+      return pricedRead(`c${req.index}`, 0.02);
+    });
+    const ledger = createCostLedger(0.01);
+    const def = manager.getDefs().find((d) => d.id === "explore")!;
+    const parent = makeParent(provider, { costLedger: ledger });
+    const [a, b] = await Promise.all([
+      manager.runForeground(def, "one", "one", parent),
+      manager.runForeground(def, "two", "two", parent),
+    ]);
+
+    expect(a.result).toContain("cost budget");
+    expect(b.result).toContain("cost budget");
+    expect(childCalls(provider)).toBe(2);
+    expect(ledger.spendUsd).toBeCloseTo(0.04);
+  });
+
+  it("stops a background child at the cap and blocks later siblings on the same ledger", async () => {
+    const provider = new RoutingProvider(async (req) => {
+      if (!isChildCall(req)) throw new Error("unexpected parent call");
+      await sleep(5);
+      return pricedRead(`c${req.index}`, 0.02);
+    });
+    const ledger = createCostLedger(0.01);
+    const def = manager.getDefs().find((d) => d.id === "explore")!;
+    const parent = makeParent(provider, { costLedger: ledger });
+    const handle = manager.spawnBackground(def, "bg", "bg", parent);
+    const info = await manager.waitForTask(handle.id);
+    expect(info.result).toContain("cost budget");
+    expect(childCalls(provider)).toBe(1);
+
+    const sibling = await manager.runForeground(def, "later", "later", parent);
+    expect(sibling.result).toContain("cost budget");
+    expect(childCalls(provider)).toBe(1);
+    expect(ledger.spendUsd).toBeCloseTo(0.02);
+  });
+
+  it("stops the parent without another model step after a foreground delegate crosses the cap", async () => {
+    let parentCalls = 0;
+    const provider = new RoutingProvider(async (req) => {
+      await sleep(5);
+      if (isChildCall(req)) return pricedRead("c1", 0.02);
+      parentCalls++;
+      return {
+        content: "delegating",
+        toolCalls: [{
+          id: "d1",
+          type: "function" as const,
+          function: {
+            name: "delegate",
+            arguments: JSON.stringify({ subagent_type: "explore", description: "look", prompt: "look around", background: false }),
+          },
+        }],
+        usage: { promptTokens: 10, completionTokens: 5, costUsd: 0.005 },
+      };
+    });
+    const result = await runAgent({
+      provider,
+      model: "fake-model",
+      cwd: dir,
+      task: "investigate",
+      systemPrompt: "parent prompt",
+      permission: async () => false,
+      maxCostUsd: 0.01,
+      subagentManager: manager,
+      getProvider: () => provider,
+      providerId: "fake",
+      permissionMode: "ask",
+    });
+
+    expect(parentCalls).toBe(1);
+    expect(childCalls(provider)).toBe(1);
+    expect(result.text).toContain("cost budget");
   });
 });
 

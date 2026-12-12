@@ -95,6 +95,37 @@ export function addUsage(total: Usage, usage: Usage): Usage {
   return combined;
 }
 
+/** Spend shared by a parent run and every subagent it spawns, so --max-cost covers delegated calls too. */
+export interface CostLedger {
+  readonly maxCostUsd?: number;
+  readonly spendUsd: number;
+  /** Requests whose cost could not be determined; they add nothing to spendUsd. */
+  readonly unpricedRequests: number;
+  record(usage: Usage): void;
+  exceeded(): boolean;
+}
+
+export function createCostLedger(maxCostUsd?: number): CostLedger {
+  let spendUsd = 0;
+  let unpricedRequests = 0;
+  return {
+    maxCostUsd,
+    get spendUsd() {
+      return spendUsd;
+    },
+    get unpricedRequests() {
+      return unpricedRequests;
+    },
+    record(usage: Usage) {
+      if (usage.costUsd !== undefined) spendUsd += usage.costUsd;
+      else unpricedRequests += usage.unpricedRequests ?? 1;
+    },
+    exceeded() {
+      return maxCostUsd !== undefined && spendUsd > maxCostUsd;
+    },
+  };
+}
+
 export interface ProviderResponse {
   content: string;
   toolCalls: ToolCall[];

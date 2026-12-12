@@ -1,7 +1,9 @@
 import {
   addUsage,
+  createCostLedger,
   priceUsage,
   type AskQuestionFn,
+  type CostLedger,
   type PermissionFn,
   type PermissionRequest,
   type Pricing,
@@ -201,6 +203,8 @@ export interface RunAgentOptions {
   maxSteps?: number;
   /** Stop (without executing pending tools) once estimated spend exceeds this USD budget. */
   maxCostUsd?: number;
+  /** Shared spend ledger; parents pass theirs to children so --max-cost covers delegated calls. */
+  costLedger?: CostLedger;
   pricing?: Pricing;
   permission: PermissionFn;
   askQuestion?: AskQuestionFn;
@@ -262,6 +266,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
   // 0 / negative / NaN all mean unlimited; batch grants use a sane default.
   const stepBatch = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : STEP_CONTINUE_BATCH;
+  const ledger = opts.costLedger ?? createCostLedger(opts.maxCostUsd);
+  if (!opts.costLedger) opts = { ...opts, costLedger: ledger };
   const tools = getToolDefinitions({
     allowedTools: opts.allowedTools,
     agentDepth: opts.agentDepth ?? 0,
@@ -366,6 +372,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     if (opts.signal?.aborted) {
       return result(`${lastText}\n[interrupted]`.trim(), step - 1, true);
     }
+    if (ledger.exceeded()) {
+      return result(
+        `${lastText}\n[stopped: cost budget $${ledger.maxCostUsd} exceeded ($${ledger.spendUsd.toFixed(6)} spent)]`.trim(),
+        step - 1,
+      );
+    }
     // Deliver finished background-subagent results into the parent context.
     if ((opts.agentDepth ?? 0) === 0 && opts.subagentManager) {
       for (const note of opts.subagentManager.drainNotifications()) {
@@ -405,7 +417,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         signal: opts.signal,
       });
       if (compacted.usage) {
-        usage = addUsage(usage, compacted.usage);
+        const priced = priceUsage(compacted.usage, opts.pricing);
+        usage = addUsage(usage, priced);
+        ledger.record(priced);
         lastPromptTokens = compacted.usage.promptTokens;
       }
       const boundary = compactionBoundary(historyOnly);
@@ -448,6 +462,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     }
     const stepUsage = priceUsage(response.usage, opts.pricing);
     usage = addUsage(usage, stepUsage);
+    ledger.record(stepUsage);
     lastPromptTokens = stepUsage.promptTokens || lastPromptTokens;
     opts.onStepUsage?.({ ...stepUsage, lastPromptTokens });
     session?.appendUsage(stepUsage);
@@ -461,12 +476,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     messages.push(assistant);
     session?.appendMessage(assistant);
 
-    if (opts.maxCostUsd !== undefined && usage.costUsd !== undefined && usage.costUsd > opts.maxCostUsd) {
+    if (ledger.exceeded()) {
       // Answer every skipped call so the next request keeps call/result pairing.
       for (const call of response.toolCalls) {
         const skipped: Message = {
           role: "tool",
-          content: `[skipped: cost budget ${opts.maxCostUsd} exceeded before this call ran]`,
+          content: `[skipped: cost budget ${ledger.maxCostUsd} exceeded before this call ran]`,
           tool_call_id: call.id,
           name: call.function.name,
         };
@@ -474,7 +489,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         session?.appendMessage(skipped);
       }
       return result(
-        `${lastText}\n[stopped: cost budget $${opts.maxCostUsd} exceeded ($${usage.costUsd.toFixed(6)} spent); pending tool calls not executed]`.trim(),
+        `${lastText}\n[stopped: cost budget $${ledger.maxCostUsd} exceeded ($${ledger.spendUsd.toFixed(6)} spent); pending tool calls not executed]`.trim(),
         step,
       );
     }
@@ -614,6 +629,9 @@ async function executeToolCall(
   };
 
   if (opts.signal?.aborted) return done("[interrupted]", true);
+  if (opts.costLedger?.exceeded()) {
+    return done(`[skipped: cost budget $${opts.costLedger.maxCostUsd} exceeded before this call ran]`, true);
+  }
   let args: Record<string, unknown>;
   try {
     args = JSON.parse(rawArgs || "{}");
@@ -717,6 +735,7 @@ async function executeToolCall(
               provider: opts.provider,
               providerId: opts.providerId ?? "",
               model: opts.model,
+              costLedger: opts.costLedger,
               getProvider: opts.getProvider ?? (() => opts.provider),
               permission: opts.permission,
               permissionMode: opts.permissionMode ?? DEFAULT_PERMISSION_MODE,

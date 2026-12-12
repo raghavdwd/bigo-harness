@@ -92,7 +92,7 @@ Options:
   --yolo              bypass all permission prompts, session only (use carefully; also the startup default)
   --permission-mode <mode>  ask | accept-edits | auto (yolo) | plan
   --max-steps <n>     max model steps per task; 0 or inf = unlimited (default unlimited)
-  --max-cost <usd>    stop when estimated spend exceeds this budget
+  --max-cost <usd>    stop when estimated spend (incl. subagents) exceeds this budget
   --fallback-model <id>  model to fall back to if the primary fails ($BIGO_FALLBACK_MODEL)
   --timeout <sec>     per-request timeout (default 120)
   --retries <n>       retries on retryable provider errors (default 2)

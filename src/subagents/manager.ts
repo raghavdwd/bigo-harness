@@ -1,5 +1,5 @@
 import { runAgent } from "../agent/loop.js";
-import type { AskQuestionFn, Message, PermissionFn, Provider, Usage } from "../agent/types.js";
+import type { AskQuestionFn, CostLedger, Message, PermissionFn, Provider, Usage } from "../agent/types.js";
 import { buildSystemPrompt } from "../prompt.js";
 import { loadActivePromptAddendum } from "../learning/prompts.js";
 import type { PermissionMode } from "../permissions.js";
@@ -46,6 +46,8 @@ export interface SpawnContext {
   provider: Provider;
   providerId: string;
   model: string;
+  /** Shared spend ledger from the spawning run; child spend counts against the same --max-cost. */
+  costLedger?: CostLedger;
   getProvider: (providerId: string) => Provider;
   permission: PermissionFn;
   permissionMode: PermissionMode;
@@ -317,6 +319,7 @@ export class SubagentManager {
         task: prompt,
         systemPrompt: this.buildChildPrompt(def, parent, withheldNote),
         maxSteps: def.maxSteps,
+        costLedger: parent.costLedger,
         pricing,
         permission,
         checkpoints: parent.checkpoints,

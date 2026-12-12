@@ -241,7 +241,7 @@ you ──► CLI (REPL / one-shot)
 
 ### Cost & reliability (v2)
 
-- **Cost accounting:** per-step token usage is summed per task, and spend is estimated from reported `usage.cost` or OpenRouter per-token pricing (`GET /models`, cached). `--max-cost <usd>` stops the loop *before* executing pending tool calls once the budget is exceeded.
+- **Cost accounting:** per-step token usage is summed per task, and spend is estimated from reported `usage.cost` or OpenRouter per-token pricing (`GET /models`, cached). `--max-cost <usd>` is enforced across the parent **and its subagents**: every priced response (including delegated foreground/background work and compaction) records into one shared budget, each completed call counted once, and once the total crosses the cap no further model steps start and pending tool calls are answered as skipped instead of executed. A request already in flight when siblings cross the cap still finishes — its cost is only known when the response returns — so concurrent subagents can overshoot the cap by their in-flight spend; work starting after the overrun is recorded stops immediately. Requests with no reported cost and no pricing count as $0 against the cap (they are tracked as unpriced), so the cap only binds once spend is measurable.
 - **Retries with backoff:** 429/5xx/network failures retry with exponential backoff; 4xx (except 429) fail fast. Retries never happen once output has streamed to you, so text is never duplicated.
 - **Timeouts & fallback:** each request has a deadline (`--timeout <sec>`, abort-based), and `--fallback-model` switches models after the primary exhausts its retries.
 
@@ -278,7 +278,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
   --yolo                        bypass all permission prompts (session only)
   --permission-mode <mode>      ask | accept-edits | auto (yolo) | plan
   --max-steps <n>               max model steps per task; 0 or inf = unlimited (default unlimited)
-  --max-cost <usd>              stop when estimated spend exceeds budget
+  --max-cost <usd>              stop when estimated spend (incl. subagents) exceeds budget
   --fallback-model <id>         fallback if the primary model fails
   --timeout <sec> / --retries <n>  per-request deadline / retry count
   --session <id> / --resume     session selection (most recent overall)
