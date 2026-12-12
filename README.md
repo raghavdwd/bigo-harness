@@ -319,7 +319,24 @@ npm test            # vitest: path safety (incl. symlink escape), file tools,
                     # SSE assembly, session store, the full agent loop with a
                     # scripted fake provider, and TUI reducer/component tests
 npm run typecheck
+npm run ci          # typecheck + tests + build — mirrors CI exactly; run before pushing
 ```
+
+Requires Node ≥ 22 (`ink` 8 needs it; Node 20 cannot run the TUI).
+
+CI (`.github/workflows/ci.yml`) runs on every PR and push to `main`: typecheck + tests + build on Linux with Node 22 and 24 (**required** — treat red as do-not-merge), plus macOS and Windows on Node 22 as **advisory** signal only (`continue-on-error`) until they are proven green and promoted. Dependabot opens weekly npm + GitHub Actions update PRs through the same checks.
+
+## Releasing
+
+Releases are tag-triggered (`.github/workflows/release.yml`). The source repo stays private; only the published npm tarball is public, under a proprietary license (see `LICENSE`).
+
+1. Open a PR bumping `version` in `package.json` (e.g. `0.25.3 → 0.26.0`) and merge it once CI is green.
+2. Tag and push: `git tag v0.26.0 && git push origin v0.26.0`. The tag **must** equal `package.json`'s version — the workflow fails fast on a mismatch.
+3. The workflow re-runs typecheck/tests/build, smoke-tests `node dist/cli.js --help`, publishes the `npm pack` tarball to npm (`--access public`, no provenance — provenance requires a public source repo), then creates a GitHub Release with auto-generated notes and the tarball attached.
+
+Prerequisites (one-time, owner): an npm automation token stored as the repo secret `NPM_TOKEN` (Settings → Secrets and variables → Actions). Until the first successful publish, `npm i -g bigo-harness` will not work; from the first tagged release onward it will.
+
+**Hardening (optional, needs GitHub Pro):** on Free+private, GitHub cannot enforce branch protection server-side, so merging is gated by convention (PR-only + green Linux checks). After upgrading to Pro, create a ruleset targeting `main`: require a pull request before merging, require the status checks `ci (ubuntu-latest, 22)` and `ci (ubuntu-latest, 24)`, block force pushes. Add the macOS/Windows checks only once their advisory jobs are consistently green.
 
 ## Design choices worth talking about in an interview
 
@@ -332,8 +349,8 @@ npm run typecheck
 
 ## Limitations / roadmap
 
-Still intentionally excluded: fullscreen/mouse TUI modes, full CommonMark compliance (the TUI renderer covers the subset models emit in practice), sub-agents, MCP/plugins, a server mode, Windows support. Natural next candidates: MCP client support for external tools, an `explore` sub-agent, and SQLite sessions if querying matters.
+Still intentionally excluded: fullscreen/mouse TUI modes, full CommonMark compliance (the TUI renderer covers the subset models emit in practice), sub-agents, MCP/plugins, a server mode, and full Windows support — on Windows the `bash` tool requires Git Bash on `PATH`, and CI's Windows job is advisory-only until cross-platform shell handling is proven. Natural next candidates: MCP client support for external tools, an `explore` sub-agent, and SQLite sessions if querying matters.
 
 ## License
 
-MIT
+Proprietary — all rights reserved. See `LICENSE`. The published npm tarball is public for installation convenience; the source repository is private and the software is not open source.
