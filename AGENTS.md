@@ -33,6 +33,7 @@ npm install                  # install deps
 npm start -- "your task"     # one-shot run via tsx src/cli.ts (needs a provider API key, e.g. OPENROUTER_API_KEY — see .env.example)
 npm run dev                  # tsx watch src/cli.ts
 npm run build                # tsc → dist/ (the `bigo` bin points at ./dist/cli.js)
+npm link                     # refresh the global `bigo` symlink to this checkout (after build)
 npm test                     # vitest run
 npm run typecheck            # tsc --noEmit
 ```
@@ -172,6 +173,13 @@ Observed in the code — follow it:
   (`executeToolCall` in `loop.ts`).
 - `dist/` and `node_modules/` are gitignored; `npm run build` is required before
   the packaged `bigo` bin works, but `npm start`/`npm run dev` run TS directly.
+  The global `bigo` command is a symlink to this checkout's `dist/cli.js`
+  (via `npm link` under the active Node/mise prefix) — it does **not** track
+  `src/` or git. **After committing/pushing to GitHub (and after any pull/merge),
+  refresh it:** `npm run build && npm link`, verify with
+  `readlink -f "$(which bigo)"` that it resolves to this checkout, and restart
+  any running `bigo` TUI. Testing with a stale `bigo` binary validates old
+  `dist/`, not current `src/` — use `npm start` if unsure.
 - Sessions/images: sending images requires a saved session (loop throws
   otherwise); image attachments are stored via the session store.
 - One stray `eslint-disable` comment exists (`src/tui/ModelPicker.tsx`) despite
