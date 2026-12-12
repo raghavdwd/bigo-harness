@@ -14,6 +14,7 @@ import {
   TOOL_RESULT_LOG_CHARS,
 } from "./config/constants.js";
 import { saveCredential } from "./config/credentials.js";
+import { isSignedInWithChatGPT, loginWithChatGPT, logoutFromChatGPT } from "./config/chatgptAuth.js";
 import { readEnv } from "./config/env.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "./init.js";
@@ -81,7 +82,9 @@ Usage:
 
 Options:
   --model <id>        model id for the selected provider (default: $BIGO_MODEL or provider default)
-  --provider <id>     provider id: openrouter, openai, commandcode, groq, together, deepseek, mistral, ollama, lmstudio, custom
+  --provider <id>     provider id: openrouter, openai, chatgpt, commandcode, groq, together, deepseek, mistral, ollama, lmstudio, custom
+  --chatgpt-login     sign in with ChatGPT and use your ChatGPT plan (Plus/Pro/etc.) via the chatgpt provider
+  --chatgpt-logout    revoke the ChatGPT sign-in and clear saved ChatGPT tokens
   --instructions <text>  extra custom instructions for this session
   --init              generate AGENTS.md for the current project, then exit
   --theme <name>      UI theme (built-in or ~/.bigo/themes/*.json / .bigo/themes/*.json)
@@ -147,6 +150,8 @@ interface Args {
   learnOptimize: boolean;
   learnStats: boolean;
   learnRollback: boolean;
+  chatgptLogin: boolean;
+  chatgptLogout: boolean;
   sessionId?: string;
   resume: boolean;
   continue: boolean;
@@ -155,7 +160,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const args: Args = {
-    print: false, yes: false, yolo: false, init: false, noSubagents: false, noMcp: false, noSuggestions: false, noLearning: false, learnSkill: false, learnCurate: false, learnOptimize: false, learnStats: false, learnRollback: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
+    print: false, yes: false, yolo: false, init: false, noSubagents: false, noMcp: false, noSuggestions: false, noLearning: false, learnSkill: false, learnCurate: false, learnOptimize: false, learnStats: false, learnRollback: false, chatgptLogin: false, chatgptLogout: false, maxSteps: DEFAULT_MAX_STEPS, timeoutMs: DEFAULT_TIMEOUT_MS, retries: DEFAULT_RETRIES, tui: false, noTui: false, inline: false, altScreen: false, resume: false, continue: false, help: false,
   };
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -178,6 +183,8 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--learn-optimize" || a === "--optimize") args.learnOptimize = true;
     else if (a === "--learn-stats" || a === "--stats") args.learnStats = true;
     else if (a === "--learn-rollback" || a === "--rollback") args.learnRollback = true;
+    else if (a === "--chatgpt-login") args.chatgptLogin = true;
+    else if (a === "--chatgpt-logout") args.chatgptLogout = true;
     else if (a === "--model") args.model = argv[++i];
     else if (a === "--provider") args.providerId = argv[++i];
     else if (a === "--instructions") args.instructions = argv[++i];
@@ -308,6 +315,20 @@ async function main(): Promise<void> {
     console.log(HELP);
     return;
   }
+  if (args.chatgptLogin) {
+    const store = await loginWithChatGPT({
+      onAuthorizeUrl: (url) => console.log(`Open this URL to sign in with ChatGPT:\n${url}`),
+    });
+    const def = getProviderDef("chatgpt");
+    saveSelection({ providerId: "chatgpt", ...(def?.defaultModel ? { model: def.defaultModel } : {}) });
+    console.log(`Signed in with ChatGPT${store.email ? ` as ${store.email}` : ""}. Use --provider chatgpt (now the saved default).`);
+    return;
+  }
+  if (args.chatgptLogout) {
+    const { revoked } = await logoutFromChatGPT();
+    console.log(revoked ? "Signed out of ChatGPT (session revoked)." : "Signed out of ChatGPT locally (already signed out or revocation unconfirmed). ");
+    return;
+  }
 
   const cwd = process.cwd();
   const env = readEnv();
@@ -347,6 +368,16 @@ async function main(): Promise<void> {
         : "Active optimized prompt rolled back (none active now).",
     );
     return;
+  }
+  const missingChatGPT = Boolean(initialDef.usesChatGPTAuth && !isSignedInWithChatGPT(process.env));
+  if (missingChatGPT && (args.task || args.init || args.learnSkill || args.learnOptimize)) {
+    console.error(
+      `Not signed in with ChatGPT. Run \`bigo --chatgpt-login\` to connect your ChatGPT plan, ` +
+        `or pick another provider with --provider (configured: ${
+          providerStatuses.filter((s) => s.configured).map((s) => s.def.id).join(", ") || "none"
+        }).`,
+    );
+    process.exit(2);
   }
   const missingKey = initialDef.requiresKey && !getEffectiveApiKey(initialDef);
   if (missingKey && (args.task || args.init || args.learnSkill || args.learnOptimize)) {

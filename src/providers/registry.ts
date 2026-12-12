@@ -1,4 +1,6 @@
 import { OpenAICompatibleProvider } from "../agent/provider.js";
+import { ChatGPTResponsesProvider, CHATGPT_STATIC_MODELS } from "../agent/chatgptProvider.js";
+import { isSignedInWithChatGPT } from "../config/chatgptAuth.js";
 import type { Provider } from "../agent/types.js";
 import { DEFAULT_MODEL } from "../config/constants.js";
 import { getStoredApiKey } from "../config/credentials.js";
@@ -20,6 +22,8 @@ export interface ProviderDef {
   defaultModel?: string;
   /** Fallback model ids shown when the live `/models` fetch fails. */
   staticModels: string[];
+  /** Uses Sign in with ChatGPT OAuth plan tokens instead of an API key. */
+  usesChatGPTAuth?: boolean;
 }
 
 export interface ProviderStatus {
@@ -48,6 +52,16 @@ export const PROVIDER_CATALOG: ProviderDef[] = [
     reasoningStyle: "effort",
     defaultModel: "gpt-4o-mini",
     staticModels: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+  },
+  {
+    id: "chatgpt",
+    label: "ChatGPT (Plus plan)",
+    baseUrl: "https://api.openai.com/v1",
+    requiresKey: false,
+    usesChatGPTAuth: true,
+    reasoningStyle: "effort",
+    defaultModel: "gpt-5.5",
+    staticModels: [...CHATGPT_STATIC_MODELS],
   },
   {
     // Command Code Provider API (OpenAI-compatible). Claude models there are
@@ -130,7 +144,7 @@ export function listProviderDefs(env: NodeJS.ProcessEnv = process.env): Provider
   return [...PROVIDER_CATALOG, ...(readEnv(env).baseUrl ? [customDef(env)] : [])];
 }
 
-const PROVIDER_ALIASES: Record<string, string> = { "command-code": "commandcode" };
+const PROVIDER_ALIASES: Record<string, string> = { "command-code": "commandcode", "chat-gpt": "chatgpt", "chatgpt-plus": "chatgpt" };
 
 export function getProviderDef(id: string, env: NodeJS.ProcessEnv = process.env): ProviderDef | undefined {
   const found = PROVIDER_CATALOG.find((d) => d.id === (PROVIDER_ALIASES[id] ?? id));
@@ -146,6 +160,7 @@ export function getEffectiveApiKey(def: ProviderDef, env: NodeJS.ProcessEnv = pr
 }
 
 export function isConfigured(def: ProviderDef, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (def.usesChatGPTAuth) return isSignedInWithChatGPT(env);
   return !def.requiresKey || Boolean(getEffectiveApiKey(def, env));
 }
 
@@ -159,7 +174,7 @@ export function pickDefaultProviderId(env: NodeJS.ProcessEnv = process.env): str
   if (wanted && getProviderDef(wanted, env)) return wanted;
   const statuses = listProviderStatuses(env);
   return (
-    statuses.find((s) => s.configured && (s.def.requiresKey || s.def.id === "custom"))?.def.id ??
+    statuses.find((s) => s.configured && (s.def.requiresKey || s.def.id === "custom" || s.def.usesChatGPTAuth))?.def.id ??
     "openrouter"
   );
 }
@@ -185,6 +200,14 @@ export function createProvider(idOrDef: string, opts: CreateProviderOptions = {}
     throw new Error(
       `Unknown provider: ${idOrDef}. Available: ${listProviderDefs().map((d) => d.id).join(", ")}`,
     );
+  }
+  if (def.usesChatGPTAuth) {
+    return new ChatGPTResponsesProvider({
+      fetchFn: opts.fetchFn,
+      baseUrl: def.baseUrl,
+      timeoutMs: opts.timeoutMs,
+      maxRetries: opts.maxRetries,
+    });
   }
   const apiKey = getEffectiveApiKey(def);
   return new OpenAICompatibleProvider(apiKey, {
