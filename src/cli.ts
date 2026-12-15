@@ -465,8 +465,9 @@ async function main(): Promise<void> {
   }
   const subagentManager = args.noSubagents ? undefined : new SubagentManager({ cwd });
   const sessionReadFiles = new Set<string>();
+  let cliLastPromptTokens: number | undefined;
   const refreshProvider = (id: string) => {
-
+    cliLastPromptTokens = undefined;
     providerCache.delete(id);
     if (id === currentProviderId) provider = getProvider(id);
   };
@@ -576,6 +577,7 @@ async function main(): Promise<void> {
       provider,
       model,
       contextWindowTokens,
+      lastPromptTokens: cliLastPromptTokens,
       cwd,
       task,
       systemPrompt: buildSystemPrompt(cwd, {
@@ -639,6 +641,7 @@ async function main(): Promise<void> {
     } finally {
       activeRun = undefined;
     }
+    cliLastPromptTokens = result.lastPromptTokens && result.lastPromptTokens > 0 ? result.lastPromptTokens : cliLastPromptTokens;
     if (learningEnabled) {
       const { turnMessages, userInputs } = result;
       appendEpisode(

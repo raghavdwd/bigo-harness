@@ -129,6 +129,7 @@ export function App(props: AppProps) {
   const [catalog, setCatalog] = useState<{ providerId: string; models: ModelInfo[] }>();
   const [contextWindows, setContextWindows] = useState(() => loadSelection().contextWindows ?? {});
   const contextLengthRef = useRef<number | undefined>(undefined);
+  const lastPromptTokensRef = useRef<number | undefined>(undefined);
 
   const [providerId, setProviderId] = useState(props.initialProviderId);
   const providerRef = useRef(providerId);
@@ -319,6 +320,7 @@ export function App(props: AppProps) {
     ? catalog.models.find((m) => m.id === displayModel)?.contextLength
     : undefined);
   contextLengthRef.current = contextLength;
+  lastPromptTokensRef.current = !request?.estimated && request?.promptTokens && request.promptTokens > 0 ? request.promptTokens : undefined;
 
   const setProviderOnly = (id: string): boolean => {
     const status = providerStatuses.find((s) => s.def.id === id);
@@ -389,6 +391,7 @@ export function App(props: AppProps) {
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
     getContextWindowTokens: () => contextLengthRef.current,
+    getLastPromptTokens: () => lastPromptTokensRef.current,
     onStepLimitStop: () => setScrollTopLine(null),
     dispatch,
   });

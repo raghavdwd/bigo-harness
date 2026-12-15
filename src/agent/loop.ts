@@ -230,6 +230,8 @@ export interface RunAgentOptions {
   pricing?: Pricing;
   /** Model context window in tokens; auto-compaction fires at AUTO_COMPACT_PROMPT_FRACTION of it. Undefined = legacy char budget. */
   contextWindowTokens?: number;
+  /** Provider-reported prompt tokens for this history (previous turn); when set, the 80% gate uses it instead of the chars/4 estimate. */
+  lastPromptTokens?: number;
   permission: PermissionFn;
   askQuestion?: AskQuestionFn;
   confirmContinuation?: AskQuestionFn;
@@ -359,6 +361,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let autoCompactChars = contextWindowTokens ? contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE : CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION;
   let trimChars = contextWindowTokens ? autoCompactChars : CONTEXT_BUDGET_CHARS;
   let trimTargetChars = contextWindowTokens ? trimChars * 0.75 : CONTEXT_CHECKPOINT_TARGET_CHARS;
+  let reportedPromptTokens = opts.lastPromptTokens && opts.lastPromptTokens > 0 ? opts.lastPromptTokens : undefined;
   // Callers may omit the window (TUI catalog not loaded yet, subagents, evals); resolve it from the provider before ever falling back to the legacy budget.
   let windowResolved = contextWindowTokens !== undefined;
   const resolveContextWindow = async (): Promise<void> => {
@@ -490,10 +493,13 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     const promptEstimate = estimatePromptTokens(messages);
     if (
       step === 1 &&
-      promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars
+      (reportedPromptTokens !== undefined || promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars)
     ) {
       await resolveContextWindow();
-      if (promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars) {
+      const overAutoCompact = contextWindowTokens && reportedPromptTokens !== undefined
+        ? reportedPromptTokens > contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION
+        : promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars;
+      if (overAutoCompact) {
       const historyOnly = messages.slice(1, turnStart);
       const active = messages.slice(turnStart);
       const keepRecentChars = Math.max(0, (contextWindowTokens ? contextWindowTokens * CHARS_PER_TOKEN_ESTIMATE * (1 - AUTO_COMPACT_PROMPT_FRACTION) : SUMMARY_KEEP_RECENT_CHARS) - totalChars(active));
@@ -522,7 +528,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
     }
     if (totalChars(messages) > trimChars) await resolveContextWindow();
-    if (totalChars(messages) > trimChars) {
+    const overTrim = contextWindowTokens && reportedPromptTokens !== undefined
+      ? reportedPromptTokens > contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION
+      : totalChars(messages) > trimChars;
+    if (overTrim) {
       const before = session ? messages.slice(1) : undefined;
       if (compactMessagesForContext(messages, trimTargetChars) && before) {
         session?.appendContextCheckpoint(before, messages.slice(1));
@@ -575,6 +584,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     }
     const actualModel = response.model ?? opts.model;
     lastPromptTokens = response.usage?.lastPromptTokens ?? (response.usage?.promptTokens || undefined);
+    if (lastPromptTokens !== undefined) { reportedPromptTokens = lastPromptTokens; opts.lastPromptTokens = lastPromptTokens; }
     opts.onRequestMetrics?.({
       model: actualModel,
       promptTokens: lastPromptTokens ?? estimated,
@@ -943,6 +953,7 @@ async function executeToolCall(
               providerId: opts.providerId ?? "",
               model: opts.model,
               getContextWindowTokens: () => opts.contextWindowTokens,
+              getLastPromptTokens: () => opts.lastPromptTokens,
               costLedger: opts.costLedger,
               getProvider: opts.getProvider ?? (() => opts.provider),
               permission: opts.permission,
