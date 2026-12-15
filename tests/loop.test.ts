@@ -334,6 +334,38 @@ describe("doom loop guard", () => {
   });
 });
 
+describe("thrash detection", () => {
+  it("blocks an alternating A-B-A-B cycle", async () => {
+    let n = 0;
+    const provider: Provider = {
+      async stream(_m, messages) {
+        const blob = JSON.stringify(messages);
+        if (blob.includes("Doom loop detected")) return { content: "stopped cycle", toolCalls: [] };
+        n++;
+        const path = n % 2 === 1 ? "a.txt" : "b.txt";
+        return { content: "", toolCalls: [{ id: `c${n}`, type: "function", function: { name: "read_file", arguments: JSON.stringify({ path }) } }] };
+      },
+    };
+    const result = await runAgent({ ...base(), provider, task: "alternate reads", permission: async () => true });
+    expect(result.text).toBe("stopped cycle");
+  });
+
+  it("blocks repeated edits to the same file", async () => {
+    let n = 0;
+    const provider: Provider = {
+      async stream(_m, messages) {
+        const blob = JSON.stringify(messages);
+        if (blob.includes("Thrash detected")) return { content: "stopped thrash", toolCalls: [] };
+        n++;
+        return { content: "", toolCalls: [{ id: `c${n}`, type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "f.txt", content: `v${n}` }) } }] };
+      },
+    };
+    const result = await runAgent({ ...base(), provider, task: "rewrite repeatedly", permission: async () => true });
+    expect(result.text).toBe("stopped thrash");
+    expect(result.messages.some((m) => m.role === "tool" && String(m.content).includes("Thrash detected"))).toBe(true);
+  });
+});
+
 describe("progress guard", () => {
   const call = (id: string, name: string, args: unknown) => ({
     content: "",

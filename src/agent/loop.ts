@@ -157,6 +157,10 @@ export async function compactConversation(
 interface CallTracker {
   lastKey: string | null;
   count: number;
+  /** Recent call keys (oldest first, capped) for cycle detection. */
+  recent: string[];
+  /** Mutating calls per target file this turn, for thrash detection. */
+  fileEdits: Map<string, number>;
 }
 
 const READ_ONLY_TOOLS = new Set(["read_file", "list_files", "glob", "grep", "web_search", "web_fetch", "diagnostics", "subagent_status"]);
@@ -318,7 +322,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     };
   };
   let lastText = "";
-  const callTracker: CallTracker = { lastKey: null, count: 0 };
+  const callTracker: CallTracker = { lastKey: null, count: 0, recent: [], fileEdits: new Map() };
   const progress: ProgressTracker = {
     readsSinceMutation: 0,
     seenReads: new Map(),
@@ -423,6 +427,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       if (userInputs.length > previousInputCount) {
         callTracker.lastKey = null;
         callTracker.count = 0;
+        callTracker.recent = [];
+        callTracker.fileEdits.clear();
         progress.readsSinceMutation = 0;
         progress.seenReads.clear();
       }
@@ -719,11 +725,44 @@ async function executeToolCall(
       tracker.lastKey = key;
       tracker.count = 1;
     }
+    tracker.recent.push(key);
+    if (tracker.recent.length > 12) tracker.recent.shift();
     if (tracker.count >= 3) {
       return done(
         `Doom loop detected: identical ${name} call repeated 3 times. Change approach — read the previous error, or use a different tool or arguments.`,
         true,
       );
+    }
+    // Alternating / cyclic repetition (A-B-A-B, A-B-C-A-B-C, ...) never
+    // trips the consecutive counter above, so check the recent window.
+    const r = tracker.recent;
+    for (const period of [2, 3]) {
+      const need = period * 2;
+      if (r.length < need) continue;
+      const tail = r.slice(-need);
+      const cycle = tail.slice(0, period);
+      if (new Set(cycle).size === period && tail.every((k, i) => k === cycle[i % period])) {
+        return done(
+          `Doom loop detected: ${name} is cycling through the same ${period} calls repeatedly. Change approach — summarize what you learned from the last results and try a different tool or arguments.`,
+          true,
+        );
+      }
+    }
+    // Same-file edit thrash: many mutations to one file in a turn usually
+    // means the model is flailing instead of reading the error. Let a few
+    // legitimate iterative fixes through, then force a change of approach.
+    if (name === "write_file" || name === "edit_file" || name === "multi_edit_file") {
+      const target = typeof args.path === "string" ? args.path : "";
+      if (target) {
+        const n = (tracker.fileEdits.get(target) ?? 0) + 1;
+        tracker.fileEdits.set(target, n);
+        if (n >= 5) {
+          return done(
+            `Thrash detected: targeted ${target} ${n} times this turn. Stop rewriting blindly — re-read ${target} and the latest error, make one considered change, then verify with diagnostics or the test command.`,
+            true,
+          );
+        }
+      }
     }
   }
 
