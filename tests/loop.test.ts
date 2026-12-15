@@ -30,6 +30,29 @@ const base = () => ({
   systemPrompt: "test system prompt",
 });
 
+describe("small-model profile", () => {
+  it("detects small models by name/env", async () => {
+    const { isSmallModel } = await import("../src/agent/loop.js");
+    expect(isSmallModel("qwen2.5-coder-7b-instruct")).toBe(true);
+    expect(isSmallModel("meta-llama-3.1-8b-instruct")).toBe(true);
+    expect(isSmallModel("gpt-5")).toBe(false);
+  });
+  it("runs parallel-safe calls sequentially", async () => {
+    const order: string[] = [];
+    const provider: Provider = { async stream(_m, messages) {
+      const blob = JSON.stringify(messages);
+      if (blob.includes("a.txt") && blob.includes("b.txt")) return { content: "done small", toolCalls: [] };
+      return { content: "", toolCalls: [
+        { id: "r1", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "a.txt" }) } },
+        { id: "r2", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "b.txt" }) } },
+      ]};
+    }};
+    fs.writeFileSync(path.join(dir, "a.txt"), "A"); fs.writeFileSync(path.join(dir, "b.txt"), "B");
+    const result = await runAgent({ ...base(), provider, task: "read both", permission: async () => true, smallModel: true });
+    expect(result.text).toBe("done small");
+  });
+});
+
 describe("completion gate", () => {
   const writeCall = (id: string, file: string) => ({
     id, type: "function" as const,

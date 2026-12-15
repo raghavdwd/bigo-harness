@@ -150,6 +150,8 @@ export interface Provider {
     onText: (delta: string) => void,
     signal?: AbortSignal,
   ): Promise<ProviderResponse>;
+  /** Pin sampling temperature for subsequent calls (small-model profiles); no-op if unsupported. */
+  setTemperature?(temperature: number): void;
   /** Best-effort per-token pricing for cost estimates; undefined = unknown. */
   getPricing?(model: string): Promise<Pricing | undefined>;
   /** List models available from this backend (for provider/model pickers). */

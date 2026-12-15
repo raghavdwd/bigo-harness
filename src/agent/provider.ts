@@ -177,6 +177,8 @@ export function derivePromptCacheKey(messages: ProviderMessage[], tools: ToolDef
 
 /** OpenAI-compatible chat-completions backend (OpenRouter, OpenAI, Groq, Ollama, …). */
 export class OpenAICompatibleProvider implements Provider {
+  private temperature?: number;
+  setTemperature(t: number) { this.temperature = t; }
   private fetchFn: typeof fetch;
   private baseUrl: string;
   private timeoutMs: number;
@@ -448,6 +450,7 @@ export class OpenAICompatibleProvider implements Provider {
           stream: true,
           ...(this.reportStreamUsage ? { stream_options: { include_usage: true } } : {}),
           ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          ...(this.temperature !== undefined ? { temperature: this.temperature } : {}),
           ...this.thinkingBodyFields(),
         }),
         signal: controller.signal,

@@ -166,6 +166,14 @@ interface CallTracker {
 
 const READ_ONLY_TOOLS = new Set(["read_file", "list_files", "glob", "grep", "web_search", "web_fetch", "diagnostics", "subagent_status"]);
 const MUTATING_TOOLS = new Set(["write_file", "edit_file", "multi_edit_file", "bash"]);
+export const SMALL_MODEL_CONTEXT_CHARS = 60_000;
+/** Heuristic small-model detection for harness profiles (env BIGO_SMALL_MODEL=1 forces it). */
+export function isSmallModel(model: string): boolean {
+  if (process.env.BIGO_SMALL_MODEL === "1") return true;
+  if (process.env.BIGO_SMALL_MODEL === "0") return false;
+  return /(?:^|[-_/])(?:[0-9]+(?:\.[0-9]+)?b)(?:[-_]|$)|qwen[0-9.]*-coder-(?:7b|14b)|llama[-_ ]?(?:3|3\.1|3\.2)[-_ ]?8b|gemma[-_ ]?(?:2|3)[-_ ]?(?:2b|4b|9b|12b)|phi[-_ ]?(?:mini|small|3|4)/i.test(model);
+}
+
 const VERIFY_BASH_RE = /(?:\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+\S+|test\b)|\b(?:vitest|jest|pytest|py\.test|tsc|go\s+test|cargo\s+test|make\s+\S*(?:test|check|lint)\S*|nox|tox)\b|\b(?:test|typecheck|check|lint)\s*(?:$|[;&|]))/;
 
 interface VerifyTracker {
@@ -236,6 +244,8 @@ export interface RunAgentOptions {
   permissionMode?: PermissionMode;
   /** Block the final answer after mutations until a verification passes after the last change (main agent). */
   requireVerification?: boolean;
+  /** Small-model profile: low temperature, sequential tool calls, context-size warning. Defaults to isSmallModel(model). */
+  smallModel?: boolean;
   onSubagentEvent?: (event: SubagentEvent) => void;
   /** Absolute paths read/written this session (enforces read-before-edit). */
   readFiles?: Set<string>;
@@ -333,6 +343,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
   };
   const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0 };
+  const smallModel = opts.smallModel ?? isSmallModel(opts.model);
+  if (smallModel) opts.provider.setTemperature?.(0.2);
+  let smallContextWarned = false;
   let truncationNudges = 0;
   let previousImageWarning = "";
   let stepLimit = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : Infinity;
@@ -502,6 +515,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     previousImageWarning = warning;
     let response;
     try {
+      if (smallModel && !smallContextWarned && totalChars(messages) > SMALL_MODEL_CONTEXT_CHARS) {
+        smallContextWarned = true;
+        const m: Message = { role: "user", content: "[small-model context] Context is large for a small model — prefer finishing the current step and verifying over starting new exploration. Re-read only the files you are about to edit." };
+        messages.push(m); session?.appendMessage(m);
+      }
       response = await opts.provider.stream(opts.model, outgoing, tools, opts.onText ?? (() => {}), opts.signal);
     } catch (err) {
       if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
@@ -618,7 +636,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         messages.push(limitToolResultForContext(toolMessage));
         session?.appendMessage(toolMessage);
       };
-      if (spec?.parallelSafe) {
+      if (spec?.parallelSafe && !smallModel) {
         const group = [call];
         let j = callIndex + 1;
         while (
