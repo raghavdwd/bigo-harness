@@ -211,10 +211,17 @@ export const writeFile: ToolSpec = {
   async execute(raw, ctx: ToolContext) {
     const args = writeSchema.parse(raw);
     const target = resolveWithin(ctx.cwd, args.path);
+    if (ctx.readFiles && fs.existsSync(target) && fs.statSync(target).isFile() && !ctx.readFiles.has(target)) {
+      throw new Error(
+        `write_file would overwrite unread file ${args.path}. Call read_file on it first, then use edit_file for a targeted change (or retry write_file now that it is read).`,
+      );
+    }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, args.content, "utf8");
+    const onDisk = fs.readFileSync(target, "utf8");
+    if (onDisk !== args.content) throw new Error(`write_file verification failed for ${args.path}: content on disk differs from what was written.`);
     ctx.readFiles?.add(target);
-    return `Wrote ${args.content.length} chars to ${args.path}`;
+    return `Wrote ${args.content.length} chars to ${args.path} (verified on disk)`;
   },
 };
 
@@ -266,8 +273,11 @@ export const editFile: ToolSpec = {
         `edit_file: oldString occurs ${n} times in ${args.path}; include more surrounding context to make it unique, then retry.`,
       );
     }
-    fs.writeFileSync(target, text.replace(args.oldString, args.newString), "utf8");
-    return `Edited ${args.path}`;
+    const expected = text.replace(args.oldString, args.newString);
+    fs.writeFileSync(target, expected, "utf8");
+    if (fs.readFileSync(target, "utf8") !== expected) throw new Error(`edit_file verification failed for ${args.path}: edited content not found on disk. Re-read the file and retry.`);
+    ctx.readFiles?.add(target);
+    return `Edited ${args.path} (verified on disk)`;
   },
 };
 
@@ -281,7 +291,7 @@ function applyExactEdits(text: string, edits: ExactEdit[], filePath: string): st
   const located = edits.map((edit, i) => {
     const label = `edit ${i + 1}`;
     if (edit.oldString === edit.newString) {
-      throw new Error(`multi_edit_file: ${label} oldString and newString are identical`);
+      throw new Error(`multi_edit_file: ${label} is a no-op (oldString and newString are identical)`);
     }
     const n = countOccurrences(text, edit.oldString);
     if (n === 0) {
@@ -361,7 +371,10 @@ export const multiEditFile: ToolSpec = {
     }
     const text = fs.readFileSync(target, "utf8");
     const updated = applyExactEdits(text, args.edits, args.path);
+    if (updated === text) throw new Error(`multi_edit_file: edits are a no-op for ${args.path}; nothing changed.`);
     fs.writeFileSync(target, updated, "utf8");
-    return `Edited ${args.path} (${args.edits.length} edits)`;
+    if (fs.readFileSync(target, "utf8") !== updated) throw new Error(`multi_edit_file verification failed for ${args.path}: edited content not found on disk. Re-read the file and retry.`);
+    ctx.readFiles?.add(target);
+    return `Edited ${args.path} (${args.edits.length} edits, verified on disk)`;
   },
 };

@@ -61,6 +61,29 @@ describe("isOutside", () => {
   });
 });
 
+describe("harness guards: write/edit verification", () => {
+  it("blocks write_file overwriting an unread existing file", async () => {
+    fs.writeFileSync(path.join(dir, "f.txt"), "original");
+    await expect(writeFile.execute({ path: "f.txt", content: "new" }, { cwd: dir, readFiles: new Set() }))
+      .rejects.toThrow(/write_file would overwrite unread file.*read_file.*edit_file/s);
+    expect(fs.readFileSync(path.join(dir, "f.txt"), "utf8")).toBe("original");
+    const readFiles = new Set([path.join(dir, "f.txt")]);
+    await expect(writeFile.execute({ path: "f.txt", content: "new" }, { cwd: dir, readFiles })).resolves.toContain("verified");
+  });
+  it("verifies edit_file landed on disk and records read", async () => {
+    fs.writeFileSync(path.join(dir, "f.txt"), "alpha");
+    const readFiles = new Set([path.join(dir, "f.txt")]);
+    const out = await editFile.execute({ path: "f.txt", oldString: "alpha", newString: "ALPHA" }, { cwd: dir, readFiles });
+    expect(out).toContain("verified on disk");
+    expect(fs.readFileSync(path.join(dir, "f.txt"), "utf8")).toBe("ALPHA");
+  });
+  it("rejects a no-op multi_edit_file", async () => {
+    fs.writeFileSync(path.join(dir, "f.txt"), "alpha");
+    await expect(multiEditFile.execute({ path: "f.txt", edits: [{ oldString: "alpha", newString: "alpha" }] }, { cwd: dir }))
+      .rejects.toThrow(/no-op/);
+  });
+});
+
 describe("file tools", () => {
   it("writes, reads, lists and greps", async () => {
     await writeFile.execute({ path: "src/a.ts", content: "const x = 42;\n" }, { cwd: dir });
