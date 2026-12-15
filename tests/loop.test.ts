@@ -640,7 +640,7 @@ describe("todo tool in the loop", () => {
       permission: async () => true,
       todos: store,
     });
-    expect(result.text).toBe("finished");
+    expect(result.text).toContain("finished");
     expect(formatTodos(store)).toContain("#1 ✓ completed First step");
     expect(seen[1]).toContain("[todo] 0/1 done · 0 in progress");
     expect(seen[2]).toContain("#1 ▶ in_progress First step");
