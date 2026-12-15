@@ -227,6 +227,8 @@ export interface RunAgentOptions {
   /** Shared spend ledger; parents pass theirs to children so --max-cost covers delegated calls. */
   costLedger?: CostLedger;
   pricing?: Pricing;
+  /** Model context window in tokens; auto-compaction fires at AUTO_COMPACT_PROMPT_FRACTION of it. Undefined = legacy char budget. */
+  contextWindowTokens?: number;
   permission: PermissionFn;
   askQuestion?: AskQuestionFn;
   confirmContinuation?: AskQuestionFn;
@@ -352,6 +354,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
   };
   const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0, changedFiles: new Set() };
+  const contextWindowTokens = opts.contextWindowTokens && opts.contextWindowTokens > 0 ? opts.contextWindowTokens : undefined;
+  const autoCompactChars = contextWindowTokens ? contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE : CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION;
+  const trimChars = contextWindowTokens ? autoCompactChars : CONTEXT_BUDGET_CHARS;
+  const trimTargetChars = contextWindowTokens ? trimChars * 0.75 : CONTEXT_CHECKPOINT_TARGET_CHARS;
   const smallModel = opts.smallModel ?? isSmallModel(opts.model);
   if (smallModel) opts.provider.setTemperature?.(0.2);
   let smallContextWarned = false;
@@ -460,11 +466,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     const promptEstimate = estimatePromptTokens(messages);
     if (
       step === 1 &&
-      promptEstimate * CHARS_PER_TOKEN_ESTIMATE > CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION
+      promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars
     ) {
       const historyOnly = messages.slice(1, turnStart);
       const active = messages.slice(turnStart);
-      const keepRecentChars = Math.max(0, SUMMARY_KEEP_RECENT_CHARS - totalChars(active));
+      const keepRecentChars = Math.max(0, (contextWindowTokens ? contextWindowTokens * CHARS_PER_TOKEN_ESTIMATE * (1 - AUTO_COMPACT_PROMPT_FRACTION) : SUMMARY_KEEP_RECENT_CHARS) - totalChars(active));
       const boundary = compactionBoundary(historyOnly, keepRecentChars);
       if (boundary > 0) {
         opts.onCompaction?.(true);
@@ -488,9 +494,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         if (ledger.exceeded()) return result(budgetStopText(), step - 1);
       }
     }
-    if (totalChars(messages) > CONTEXT_BUDGET_CHARS) {
+    if (totalChars(messages) > trimChars) {
       const before = session ? messages.slice(1) : undefined;
-      if (compactMessagesForContext(messages, CONTEXT_CHECKPOINT_TARGET_CHARS) && before) {
+      if (compactMessagesForContext(messages, trimTargetChars) && before) {
         session?.appendContextCheckpoint(before, messages.slice(1));
       }
     }

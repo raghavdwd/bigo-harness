@@ -37,6 +37,8 @@ export interface AgentRunnerOptions {
   suggestionsEnabled?: boolean;
   learningEnabled?: boolean;
   getModel: () => string;
+  /** Live model context window (tokens) for the 80%-fill compaction gate; undefined = legacy budget. */
+  getContextWindowTokens?: () => number | undefined;
   onStepLimitStop: () => void;
   dispatch: (action: TuiAction) => void;
 }
@@ -224,6 +226,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         requireVerification: true,
         provider,
         model,
+        contextWindowTokens: o.getContextWindowTokens?.(),
         cwd: o.cwd,
         task,
         images: runOpts?.images,

@@ -68,7 +68,7 @@ import {
 import { formatStatsTable } from "./learning/routing.js";
 import { buildSkillInvocationTask, loadSkills } from "./skills/registry.js";
 import { BIGO_LOGO_LINES, BIGO_LOGO_SHORT } from "./tui/logo.js";
-import { cachedPercent, entriesFromMessages, formatMaxSteps, formatUsageReport, parseMaxStepsArg, seedHistoryFromMessages } from "./tui/state.js";
+import { cachedPercent, entriesFromMessages, formatMaxSteps, formatUsageReport, parseMaxStepsArg, requestKey, seedHistoryFromMessages } from "./tui/state.js";
 import { DEFAULT_THEME_NAME, getTheme, listThemes } from "./tui/themes.js";
 import { TOOLS } from "./tools/registry.js";
 import { App } from "./tui/App.js";
@@ -556,6 +556,14 @@ async function main(): Promise<void> {
     const history = taskSession.loadContextMessages();
     process.stderr.write(`\n[session ${taskSession.id} · ${currentProviderId} · ${model}]\n`);
     const pricing = await provider.getPricing?.(model).catch(() => undefined);
+    let contextWindowTokens = saved.contextWindows?.[requestKey(currentProviderId, model)];
+    if (!contextWindowTokens) {
+      try {
+        contextWindowTokens = (await provider.listModels?.())?.find((m) => m.id === model)?.contextLength;
+      } catch {
+        contextWindowTokens = undefined;
+      }
+    }
     const memorySnapshot = memoryIndexForPrompt(cwd);
     const askQuestion = createReadlineAskQuestion();
     const confirmContinuation = !args.print && process.stdin.isTTY && process.stdout.isTTY ? askQuestion : undefined;
@@ -567,6 +575,7 @@ async function main(): Promise<void> {
       signal: activeRun.signal,
       provider,
       model,
+      contextWindowTokens,
       cwd,
       task,
       systemPrompt: buildSystemPrompt(cwd, {

@@ -150,6 +150,64 @@ it("keeps an oversized current request verbatim when automatically compacting hi
   expect(session.loadContextMessages().some((message) => message.content === task)).toBe(true);
 });
 
+it("does not auto-compact below 80% of a known large window, even above the legacy budget", async () => {
+  const session = new SessionStore("compaction-window-below");
+  for (let i = 0; i < 5; i++) session.appendMessage(spam(30_000));
+  const seen: ProviderMessage[][] = [];
+  const compactionEvents: boolean[] = [];
+  const result = await runAgent({
+    provider: {
+      async stream(_model, messages) {
+        seen.push(messages.slice());
+        return { content: "done", toolCalls: [] };
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    contextWindowTokens: 1_000_000,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(compactionEvents).not.toContain(true);
+  expect(seen).toHaveLength(1);
+  expect(seen[0].some((message) => message.content === "x".repeat(30_000))).toBe(true);
+});
+
+it("auto-compacts once the prompt passes 80% of a known window", async () => {
+  const session = new SessionStore("compaction-window-above");
+  for (let i = 0; i < 6; i++) session.appendMessage(spam(30_000));
+  const seen: ProviderMessage[][] = [];
+  const compactionEvents: boolean[] = [];
+  const result = await runAgent({
+    provider: {
+      async stream(_model, messages) {
+        seen.push(messages.slice());
+        const summarizing = messages.some((m) => m.content === "Summarize the preceding conversation.");
+        return { content: summarizing ? "compact summary" : "done", toolCalls: [] };
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    contextWindowTokens: 50_000,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(compactionEvents).toContain(true);
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  const mainCall = seen[seen.length - 1];
+  // Most old history is summarized away; only the recent-tail budget stays verbatim.
+  expect(mainCall.filter((message) => message.content === "x".repeat(30_000)).length).toBeLessThan(6);
+  expect(mainCall.some((message) => typeof message.content === "string" && message.content.includes("compact summary"))).toBe(true);
+});
+
 describe("volatile section", () => {
   it("keeps the task and corrections near tool results without storing the reminder", async () => {
     const seen: ProviderMessage[][] = [];

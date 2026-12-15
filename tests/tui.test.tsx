@@ -883,7 +883,7 @@ describe("context compaction indicator", () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-context-status-"));
     vi.stubEnv("BIGO_HOME", cwd);
     const session = new SessionStore("context-status-test");
-    for (let i = 0; i < 4; i++) session.appendMessage({ role: "assistant", content: "x".repeat(30_000) });
+    for (let i = 0; i < 11; i++) session.appendMessage({ role: "assistant", content: "x".repeat(30_000) });
     const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
     const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
     let frame = "";

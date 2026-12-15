@@ -128,6 +128,7 @@ export function App(props: AppProps) {
 
   const [catalog, setCatalog] = useState<{ providerId: string; models: ModelInfo[] }>();
   const [contextWindows, setContextWindows] = useState(() => loadSelection().contextWindows ?? {});
+  const contextLengthRef = useRef<number | undefined>(undefined);
 
   const [providerId, setProviderId] = useState(props.initialProviderId);
   const providerRef = useRef(providerId);
@@ -317,6 +318,7 @@ export function App(props: AppProps) {
   const contextLength = contextOverride ?? (catalog?.providerId === providerId
     ? catalog.models.find((m) => m.id === displayModel)?.contextLength
     : undefined);
+  contextLengthRef.current = contextLength;
 
   const setProviderOnly = (id: string): boolean => {
     const status = providerStatuses.find((s) => s.def.id === id);
@@ -386,6 +388,7 @@ export function App(props: AppProps) {
     getMaxSteps: () => maxStepsRef.current,
     maxCostUsd: props.maxCostUsd,
     getModel: () => modelRef.current,
+    getContextWindowTokens: () => contextLengthRef.current,
     onStepLimitStop: () => setScrollTopLine(null),
     dispatch,
   });
