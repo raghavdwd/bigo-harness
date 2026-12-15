@@ -496,8 +496,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       (reportedPromptTokens !== undefined || promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars)
     ) {
       await resolveContextWindow();
-      const overAutoCompact = contextWindowTokens && reportedPromptTokens !== undefined
-        ? reportedPromptTokens > contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION
+      const overAutoCompact = reportedPromptTokens !== undefined
+        ? contextWindowTokens !== undefined && reportedPromptTokens > contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION
         : promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars;
       if (overAutoCompact) {
       const historyOnly = messages.slice(1, turnStart);
@@ -528,8 +528,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
     }
     if (totalChars(messages) > trimChars) await resolveContextWindow();
-    const overTrim = contextWindowTokens && reportedPromptTokens !== undefined
-      ? reportedPromptTokens > contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION
+    const overTrim = reportedPromptTokens !== undefined
+      ? contextWindowTokens !== undefined && reportedPromptTokens > contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION
       : totalChars(messages) > trimChars;
     if (overTrim) {
       const before = session ? messages.slice(1) : undefined;

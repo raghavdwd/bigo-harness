@@ -311,6 +311,53 @@ it("seeds the reported-token gate from session usage on resume", async () => {
   expect(compactionEvents).not.toContain(true);
 });
 
+it("does not compact at 95k reported tokens when the window is unresolved", async () => {
+  const session = new SessionStore("compaction-reported-95k-unknown-window");
+  for (let i = 0; i < 12; i++) session.appendMessage(spam(30_000));
+  const compactionEvents: boolean[] = [];
+  const result = await runAgent({
+    provider: {
+      async stream() {
+        return { content: "done", toolCalls: [] };
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    lastPromptTokens: 95_000,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(compactionEvents).not.toContain(true);
+});
+
+it("does not compact at 95k/1.0M reported fill even if chars are large", async () => {
+  const session = new SessionStore("compaction-reported-95k-1m");
+  for (let i = 0; i < 12; i++) session.appendMessage(spam(30_000));
+  const compactionEvents: boolean[] = [];
+  const result = await runAgent({
+    provider: {
+      async stream() {
+        return { content: "done", toolCalls: [] };
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    contextWindowTokens: 1_000_000,
+    lastPromptTokens: 95_000,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(compactionEvents).not.toContain(true);
+});
+
 it("auto-compacts once the prompt passes 80% of a known window", async () => {
   const session = new SessionStore("compaction-window-above");
   for (let i = 0; i < 6; i++) session.appendMessage(spam(30_000));
