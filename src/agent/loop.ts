@@ -13,6 +13,7 @@ import {
 } from "./types.js";
 import type { Message } from "./types.js";
 import {
+  ASSUMED_CONTEXT_WINDOW_TOKENS,
   AUTO_COMPACT_PROMPT_FRACTION,
   CHARS_PER_TOKEN_ESTIMATE,
   COMPACT_KEEP_RECENT_TOOL_RESULTS,
@@ -363,18 +364,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const resolveContextWindow = async (): Promise<void> => {
     if (windowResolved) return;
     windowResolved = true;
+    // Providers without listModels (fake/test/eval wrappers) keep the legacy budget so
+    // deliberate small-fixture compaction still works. Real providers expose listModels:
+    // if it yields no window (or throws), assume a conservative window instead of letting
+    // the tiny legacy budget compact a large-window model at a few percent fill.
+    if (typeof opts.provider.listModels !== "function") return;
+    let found: number | undefined;
     try {
-      const found = (await opts.provider.listModels?.())?.find((m) => m.id === opts.model)?.contextLength;
-      if (found && found > 0) {
-        contextWindowTokens = found;
-        opts.contextWindowTokens = found;
-        autoCompactChars = found * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE;
-        trimChars = autoCompactChars;
-        trimTargetChars = trimChars * 0.75;
-      }
+      found = (await opts.provider.listModels())?.find((m) => m.id === opts.model)?.contextLength;
     } catch {
-      // Unknown window: keep the legacy budget below.
+      found = undefined;
     }
+    const effective = found && found > 0 ? found : ASSUMED_CONTEXT_WINDOW_TOKENS;
+    contextWindowTokens = effective;
+    opts.contextWindowTokens = effective;
+    autoCompactChars = effective * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE;
+    trimChars = autoCompactChars;
+    trimTargetChars = trimChars * 0.75;
   };
   const smallModel = opts.smallModel ?? isSmallModel(opts.model);
   if (smallModel) opts.provider.setTemperature?.(0.2);

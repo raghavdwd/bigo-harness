@@ -205,6 +205,31 @@ it("resolves the window from the provider when the caller omits it", async () =>
   expect(compactionEvents).not.toContain(true);
 });
 
+it("uses an assumed window when listModels yields no context length", async () => {
+  const session = new SessionStore("compaction-window-assumed");
+  for (let i = 0; i < 5; i++) session.appendMessage(spam(30_000));
+  const compactionEvents: boolean[] = [];
+  const result = await runAgent({
+    provider: {
+      async stream() {
+        return { content: "done", toolCalls: [] };
+      },
+      async listModels() {
+        return [{ id: "fake" }];
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(compactionEvents).not.toContain(true);
+});
+
 it("auto-compacts once the prompt passes 80% of a known window", async () => {
   const session = new SessionStore("compaction-window-above");
   for (let i = 0; i < 6; i++) session.appendMessage(spam(30_000));

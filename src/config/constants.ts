@@ -43,6 +43,8 @@ export const SUMMARY_MAX_CHARS = 16_000;
 export const CHARS_PER_TOKEN_ESTIMATE = 4;
 /** Auto-compact at a turn boundary once the estimated prompt size passes this fraction of the budget. */
 export const AUTO_COMPACT_PROMPT_FRACTION = 0.8;
+/** Assumed window when a provider exposes listModels but yields no context length; avoids the tiny legacy char budget. */
+export const ASSUMED_CONTEXT_WINDOW_TOKENS = 128_000;
 export const PERMISSION_PREVIEW_CHARS = 6_000;
 export const ARG_SUMMARY_CHARS = 160;
 export const DENIED_ARGS_PREVIEW_CHARS = 300;
