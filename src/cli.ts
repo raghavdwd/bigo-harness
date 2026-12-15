@@ -489,7 +489,6 @@ async function main(): Promise<void> {
     sessionReadFiles.clear();
   };
   let savedInstructions = saved.instructions;
-  let memorySnapshot = memoryIndexForPrompt(cwd);
   const effectiveCustom = () =>
     joinInstructions(env.instructions, savedInstructions, args.instructions);
 
@@ -525,6 +524,7 @@ async function main(): Promise<void> {
     const history = taskSession.loadContextMessages();
     process.stderr.write(`\n[session ${taskSession.id} · ${currentProviderId} · ${model}]\n`);
     const pricing = await provider.getPricing?.(model).catch(() => undefined);
+    const memorySnapshot = memoryIndexForPrompt(cwd);
     const askQuestion = createReadlineAskQuestion();
     const confirmContinuation = !args.print && process.stdin.isTTY && process.stdout.isTTY ? askQuestion : undefined;
     let result;
@@ -598,7 +598,7 @@ async function main(): Promise<void> {
       activeRun = undefined;
     }
     if (learningEnabled) {
-      const turnMessages = result.messages.slice(history.length + 2);
+      const { turnMessages, userInputs } = result;
       appendEpisode(
         {
           sessionId: session.id,
@@ -620,14 +620,14 @@ async function main(): Promise<void> {
         },
         cwd,
       );
-      if (!result.interrupted && !result.stoppedAtStepLimit && result.text.trim()) {
+      if (result.completed && result.text.trim()) {
         const p = provider;
         const m = model;
         const summary = buildToolSummary(turnMessages);
         reflectionChain = reflectionChain
           .then(() =>
             reflectAndSave({
-              provider: p, model: m, cwd, task, resultText: result.text, toolSummary: summary,
+              provider: p, model: m, cwd, userInputs, resultText: result.text, toolSummary: summary,
               onUsage: (usage) => taskSession.appendUsage(priceUsage(usage, pricing)),
             }),
           )
@@ -1041,7 +1041,6 @@ async function main(): Promise<void> {
         else if (!learningEnabled) console.log("Self-learning is off — enable with /learning on (or drop --no-learning/BIGO_LEARNING=0).");
         else {
           const n = saveLessons([{ type: "feedback", title: text.slice(0, 60), lesson: text }], cwd);
-          memorySnapshot = memoryIndexForPrompt(cwd);
           console.log(n ? `Remembered: ${text}` : "Already remembered (duplicate).");
         }
         continue;
@@ -1051,15 +1050,12 @@ async function main(): Promise<void> {
         if (arg.startsWith("forget ")) {
           const q = arg.slice("forget ".length).trim();
           const n = q ? forgetMemory(q, cwd) : 0;
-          memorySnapshot = memoryIndexForPrompt(cwd);
           console.log(n ? `Forgot ${n} memor${n === 1 ? "y" : "ies"} matching “${q}”.` : `No memories matching: ${q}`);
         } else if (arg === "clear") {
           console.log(`Cleared ${clearMemory(cwd)} memory file(s) for this project.`);
-          memorySnapshot = memoryIndexForPrompt(cwd);
         } else if (arg === "refresh") {
           await reflectionChain.catch(() => 0);
-          memorySnapshot = memoryIndexForPrompt(cwd);
-          console.log("Project memory refreshed for the next turn.");
+          console.log("Project memory is ready for the next turn.");
         } else if (arg) {
           console.log("Usage: /memory | /memory refresh | /memory forget <text> | /memory clear");
         } else {
@@ -1164,7 +1160,6 @@ async function main(): Promise<void> {
             console.log(`session not found: ${sid} (try /sessions)`);
           } else {
             session = store;
-            memorySnapshot = memoryIndexForPrompt(cwd);
             session.ensureMeta(cwd);
             session.touch(cwd);
             resetTodosFromSession();
@@ -1176,7 +1171,6 @@ async function main(): Promise<void> {
       }
       if (line === "/new") {
         session = new SessionStore();
-        memorySnapshot = memoryIndexForPrompt(cwd);
         sessionTodos = createTodoStore();
         sessionReadFiles.clear();
         setReadlineHistory([]);
@@ -1272,7 +1266,6 @@ async function main(): Promise<void> {
         session.append({ type: "clear" });
         sessionTodos = createTodoStore();
         sessionReadFiles.clear();
-        memorySnapshot = memoryIndexForPrompt(cwd);
         console.log("context cleared for next task (session file kept; /new starts a fresh session)");
         continue;
       }

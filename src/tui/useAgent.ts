@@ -10,6 +10,7 @@ import {
   type PermissionMode,
 } from "../permissions.js";
 import { appendEpisode } from "../learning/episodes.js";
+import { memoryIndexForPrompt } from "../learning/memory.js";
 import { scratchpadSection, todoSection } from "../prompt.js";
 import { createTodoStore, deriveTodos, type TodoStore } from "../todo.js";
 import { buildToolSummary, reflectAndSave } from "../learning/reflection.js";
@@ -25,8 +26,7 @@ export interface AgentRunnerOptions {
   getProviderById: (providerId: string) => Provider;
   getProviderId: () => string;
   cwd: string;
-  getSystemPrompt: () => string;
-  memorySnapshot?: string;
+  getSystemPrompt: (memorySnapshot: string) => string;
   backgroundTasks?: BackgroundTaskManager;
   session: SessionStore;
   getPermissionMode: () => PermissionMode;
@@ -63,11 +63,13 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
   const steeringQueueRef = useRef<string[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<readonly string[]>([]);
 
-  const drainSteering = useCallback(
-    () => steeringQueueRef.current.splice(0).map((text) => ({ role: "user" as const, content: text })),
-    [],
-  );
+  const clearSteering = useCallback(() => {
+    if (!steeringQueueRef.current.length) return;
+    steeringQueueRef.current.length = 0;
+    setQueuedMessages([]);
+  }, []);
   const reflectionChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const managerRef = useRef<SubagentManager | null>(null);
   const optsRef = useRef(opts);
@@ -80,10 +82,10 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   const abort = useCallback(() => {
     suggestionGenRef.current++;
-    steeringQueueRef.current.length = 0;
+    clearSteering();
     abortRef.current?.abort();
     managerRef.current?.cancelAll();
-  }, []);
+  }, [clearSteering]);
 
   const resolvePermission = useCallback(
     (allow: boolean, always?: "session" | "persistent") => {
@@ -111,7 +113,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   const wakeRef = useRef<() => void>(() => {});
 
-  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean; images?: readonly DraftImage[]; fromNotifications?: boolean }) => {
+  const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean; images?: readonly DraftImage[] }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
     if (abortRef.current) return;
     const suggestionGen = ++suggestionGenRef.current;
@@ -160,6 +162,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       });
     };
 
+    let completed = false;
     try {
       const model = o.getModel();
       const provider = o.getProvider();
@@ -180,23 +183,19 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         o.session.appendMessage(m);
         history.push(m);
       }
-      // Steering typed just as the previous turn ended joins this run's context.
-      for (const m of drainSteering()) {
-        o.session.appendMessage(m);
-        history.push(m);
-      }
       const pricing = await provider.getPricing?.(model).catch(() => undefined);
+      const memorySnapshot = memoryIndexForPrompt(o.cwd);
       const result = await runAgent({
         provider,
         model,
         cwd: o.cwd,
         task,
         images: runOpts?.images,
-        systemPrompt: o.getSystemPrompt(),
+        systemPrompt: o.getSystemPrompt(memorySnapshot),
         getVolatileSection: () =>
           `${scratchpadSection(o.session.scratchDir)}${todoSection(todosRef.current.items)}`,
         onStepUsage: (usage) => o.dispatch({ type: "step_usage", usage }),
-        memorySnapshot: o.memorySnapshot,
+        memorySnapshot,
         history,
         maxSteps: o.getMaxSteps(),
         maxCostUsd: o.maxCostUsd,
@@ -204,7 +203,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         permission,
         askQuestion,
         confirmContinuation: askQuestion,
-        getSteeringMessages: drainSteering,
+        getSteeringMessages: () => {
+          const queued = steeringQueueRef.current.slice();
+          clearSteering();
+          if (queued.length) o.dispatch({ type: "steering_delivered", messages: queued });
+          return queued.map((text) => ({ role: "user" as const, content: text }));
+        },
         backgroundTasks: o.backgroundTasks,
         readFiles: readFilesRef.current,
         todos: todosRef.current,
@@ -253,6 +257,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       if (result.completed && runOpts?.recordSession !== false) {
         o.session.appendCompletedTurn({ fromMessage: history.length, elapsedMs });
       }
+      completed = result.completed === true && !controller.signal.aborted;
       o.dispatch({
         type: "turn_done",
         usage: result.usage,
@@ -261,12 +266,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       });
       // Self-learning: record the episode and (detached, serialized) reflect
       // durable lessons into project memory for future sessions.
-      if (o.learningEnabled && runOpts?.recordSession !== false && task.trim()) {
-        const turnMessages = result.messages.slice(history.length + 2);
+      if (o.learningEnabled && runOpts?.recordSession !== false && result.userInputs.length) {
+        const { turnMessages, userInputs } = result;
         appendEpisode(
           {
             sessionId: o.session.id,
-            taskPreview: task,
+            taskPreview: task || userInputs[0],
             toolsUsed: [
               ...new Set(
                 turnMessages.filter((m) => m.role === "tool").map((m) => m.name ?? "tool"),
@@ -286,7 +291,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
           },
           o.cwd,
         );
-        if (!result.interrupted && !result.stoppedAtStepLimit && result.text.trim()) {
+        if (result.completed && result.text.trim()) {
           const summary = buildToolSummary(turnMessages);
           reflectionChainRef.current = reflectionChainRef.current
             .then(() =>
@@ -294,7 +299,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
                 provider,
                 model,
                 cwd: o.cwd,
-                task,
+                userInputs,
                 resultText: result.text,
                 toolSummary: summary,
                 signal: controller.signal,
@@ -307,6 +312,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       // Ghost follow-up suggestion for the input box (detached, never blocks).
       if (
         o.suggestionsEnabled &&
+        steeringQueueRef.current.length === 0 &&
         !result.interrupted &&
         !result.stoppedAtStepLimit &&
         result.text.trim() &&
@@ -360,20 +366,27 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       }
       o.dispatch({ type: "turn_error", message: (err as Error).message, usage: o.session.loadUsage() });
     } finally {
+      if (!completed && steeringQueueRef.current.length) {
+        clearSteering();
+        o.dispatch({ type: "system", text: "Queued messages cleared when the turn stopped." });
+      }
       abortRef.current = null;
       queueRef.current?.close();
       queueRef.current = null;
       questionResolverRef.current = null;
-      // A background task may have finished while this turn was wrapping up:
-      // if we're idle now, wake a turn so the agent sees the notification.
       queueMicrotask(() => wakeRef.current());
     }
-  }, []);
+  }, [clearSteering]);
 
   wakeRef.current = () => {
-    const manager = optsRef.current.backgroundTasks;
-    if (abortRef.current || !manager?.hasNotifications()) return;
-    void run("", { fromNotifications: true });
+    if (abortRef.current) return;
+    const task = steeringQueueRef.current.shift();
+    if (task !== undefined) {
+      setQueuedMessages(steeringQueueRef.current.slice());
+      void run(task);
+    } else if (optsRef.current.backgroundTasks?.hasNotifications()) {
+      void run("");
+    }
   };
 
   useEffect(() => {
@@ -385,9 +398,15 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   return {
     run,
     abort,
+    waitForMemory: () => reflectionChainRef.current,
+    isRunning: () => abortRef.current !== null,
     backgroundCurrentBash: () => optsRef.current.backgroundTasks?.backgroundForeground() ?? null,
+    queuedMessages,
     queueSteering: (text: string) => {
+      if (!abortRef.current || abortRef.current.signal.aborted) return false;
       steeringQueueRef.current.push(text);
+      setQueuedMessages(steeringQueueRef.current.slice());
+      return true;
     },
     resolvePermission,
     resolveQuestion,

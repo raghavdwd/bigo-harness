@@ -31,6 +31,15 @@ export function truncate(text: string, max = MAX_OUTPUT_CHARS): string {
   return `${text.slice(0, max)}\n...[truncated ${text.length - max} chars — narrow the query or page with offset/limit instead of re-reading everything]`;
 }
 
+export function excerpt(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const marker = "\n…[excerpt shortened]\n";
+  if (maxChars <= marker.length) return text.slice(0, maxChars);
+  const available = maxChars - marker.length;
+  const head = Math.ceil(available / 2);
+  return text.slice(0, head) + marker + text.slice(text.length - (available - head));
+}
+
 export function countOccurrences(haystack: string, needle: string): number {
   if (!needle) return 0;
   let count = 0;

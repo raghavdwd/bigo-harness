@@ -43,7 +43,7 @@ export function InputBox({
 }: {
   disabled: boolean;
   placeholder: string;
-  onSubmit: (text: string, images: readonly DraftImage[]) => void;
+  onSubmit: (text: string, images: readonly DraftImage[]) => string | void;
   onExit: () => void;
   onCyclePermissionMode?: () => void;
   /** Transient hint under the input (e.g. double-Esc armed); null hides it. */
@@ -82,6 +82,7 @@ export function InputBox({
   const [menuDismissedFor, setMenuDismissedFor] = useState<string | null>(null);
   const [images, setImages] = useState<DraftImage[]>([]);
   const [clipboardStatus, setClipboardStatus] = useState("");
+  const [submitStatus, setSubmitStatus] = useState("");
   const pasteRef = useRef<AbortController | null>(null);
   // Guard against duplicate Enter events (CRLF/key-repeat) submitting twice
   // before React state updates flush: reset on any non-Return key.
@@ -121,13 +122,15 @@ export function InputBox({
 
   const submit = (text: string) => {
     if (submittedRef.current || pasteRef.current || (!text.trim() && !images.length)) return;
+    const status = onSubmit(text, images);
+    setSubmitStatus(status ?? "");
+    if (status) return;
     submittedRef.current = true;
     if (text.trim()) setHistory((h) => addToHistory(h, text));
     setHistCursor({ index: null, draft: "" });
     setText("");
     setImages([]);
     setClipboardStatus("");
-    onSubmit(text, images);
   };
 
   const insertText = (input: string) => {
@@ -167,6 +170,7 @@ export function InputBox({
 
   usePaste((text) => {
     submittedRef.current = false;
+    setSubmitStatus("");
     verticalColumn.current = null;
     insertText(text);
   }, { isActive: !disabled });
@@ -178,7 +182,10 @@ export function InputBox({
       const lineStart = cursor > 0 ? value.lastIndexOf("\n", cursor - 1) + 1 : 0;
       const nextNewline = value.indexOf("\n", cursor);
       const lineEnd = nextNewline === -1 ? value.length : nextNewline;
-      if (!key.return || key.shift) submittedRef.current = false;
+      if (!key.return || key.shift) {
+        submittedRef.current = false;
+        setSubmitStatus("");
+      }
       if (!key.upArrow && !key.downArrow) verticalColumn.current = null;
       if ((key.return && key.shift) || input === "\n" || (key.ctrl && input === "j")) {
         insertText("\n");
@@ -386,6 +393,11 @@ export function InputBox({
             </Text>
           )}
       </Box>
+      {submitStatus && (
+        <Box paddingX={1}>
+          <Text color={col.warning} wrap="truncate-end">{submitStatus}</Text>
+        </Box>
+      )}
       {interruptFeedback && (
         <Box paddingX={1}>
           <Text color={col.warning} wrap="truncate-end">{interruptFeedback}</Text>

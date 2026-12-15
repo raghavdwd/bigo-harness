@@ -90,6 +90,7 @@ export function createInitialState(): TuiState {
 export type TuiAction =
   | { type: "submit"; text: string; imageCount?: number }
   | { type: "turn_start" }
+  | { type: "steering_delivered"; messages: string[] }
   | { type: "stream_delta"; text: string }
   | { type: "tool_start"; name: string; argsSummary: string; callId?: string }
   | { type: "tool_preview"; preview: string }
@@ -320,6 +321,10 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         suggestion: null,
         suggestionDismissed: false,
       };
+    case "steering_delivered": {
+      const delivered = action.messages.map((text) => ({ id: nextId(), kind: "user" as const, text }));
+      return { ...state, active: [...state.active, ...delivered] };
+    }
     case "suggestion_set":
       return state.running || state.suggestionDismissed
         ? state

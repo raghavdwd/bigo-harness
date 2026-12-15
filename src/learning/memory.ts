@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { MEMORY_INDEX_MAX_LINES, MEMORY_PROMPT_MAX_CHARS } from "../config/constants.js";
 import { resolveHarnessHome } from "../config/env.js";
 import { parseFrontmatter } from "../subagents/registry.js";
 
@@ -11,8 +12,7 @@ export interface MemoryLesson {
   lesson: string;
 }
 
-const MAX_INDEX_LINES = 200;
-const MAX_INDEX_CHARS_FOR_PROMPT = 2_000;
+const isUserMemory = (line: string) => / \((user|feedback)\)$/.test(line);
 
 function hashSlug(s: string): string {
   let h = 5381;
@@ -54,19 +54,21 @@ export function loadMemoryIndex(cwd: string, env: NodeJS.ProcessEnv = process.en
   }
 }
 
-/** Index text for the system prompt: first N chars (newest first). */
+/** Keep user preferences and corrections ahead of project notes in the prompt. */
 export function memoryIndexForPrompt(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
-  maxChars = MAX_INDEX_CHARS_FOR_PROMPT,
+  maxChars = MEMORY_PROMPT_MAX_CHARS,
 ): string {
   const raw = loadMemoryIndex(cwd, env).trim();
   if (!raw) return "";
-  return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars).trimEnd()}\n…[index truncated]`;
-}
-
-function normalizeKey(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const lines = raw.split("\n").filter(Boolean);
+  const prioritized = [...lines.filter(isUserMemory), ...lines.filter((line) => !isUserMemory(line))].join("\n");
+  if (prioritized.length <= maxChars) return prioritized;
+  const marker = "\n…[index truncated]";
+  const excerpt = prioritized.slice(0, Math.max(0, maxChars - marker.length));
+  const lastLine = excerpt.lastIndexOf("\n");
+  return (lastLine > 0 ? excerpt.slice(0, lastLine) : excerpt.trimEnd()) + marker.slice(0, maxChars);
 }
 
 function topicSlug(title: string, type: LessonType): string {
@@ -91,11 +93,12 @@ export function saveLessons(
   fs.mkdirSync(dir, { recursive: true });
 
   const existingIndex = loadMemoryIndex(cwd, env);
-  const existingKeys = new Set(
-    existingIndex
-      .split("\n")
-      .map((l) => normalizeKey(l.replace(/^[-*]\s*/, ""))),
-  );
+  const existingLines = existingIndex.split("\n").filter(Boolean);
+  const lessonKey = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
+  const existingKeys = new Set(existingLines.map((line) => {
+    const storedLesson = /\]\([^)]*\.md\) — (.*) \((user|feedback|project|reference)\)$/.exec(line)?.[1];
+    return lessonKey(storedLesson ?? line.replace(/^[-*]\s*/, ""));
+  }));
 
   const newLines: string[] = [];
   let added = 0;
@@ -103,11 +106,8 @@ export function saveLessons(
     const lessonText = lesson.lesson.trim();
     const title = lesson.title.trim() || lesson.type;
     if (!lessonText) continue;
-    const key = normalizeKey(`${title} ${lessonText}`);
-    const titleKey = normalizeKey(title);
-    if (existingKeys.has(key) || existingKeys.has(titleKey)) continue;
-    // Also dedupe if the lesson text already appears in the index.
-    if (existingIndex.toLowerCase().includes(lessonText.toLowerCase())) continue;
+    const key = lessonKey(lessonText);
+    if (existingKeys.has(key)) continue;
 
     let file = `${topicSlug(title, lesson.type)}.md`;
     let n = 2;
@@ -128,12 +128,11 @@ export function saveLessons(
 
     newLines.push(`- [${title}](${file}) — ${lessonText} (${lesson.type})`);
     existingKeys.add(key);
-    existingKeys.add(titleKey);
     added++;
   }
   if (!added) return 0;
 
-  const merged = [...newLines, ...existingIndex.split("\n").filter(Boolean)].slice(0, MAX_INDEX_LINES);
+  const merged = [...newLines, ...existingLines].slice(0, MEMORY_INDEX_MAX_LINES);
   fs.writeFileSync(indexFile, `${merged.join("\n")}\n`, "utf8");
   return added;
 }

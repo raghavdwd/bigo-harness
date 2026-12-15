@@ -24,12 +24,16 @@ import {
   PROGRESS_GUARD_WARN_READS,
   STEP_CONTINUE_BATCH,
   SUMMARY_KEEP_RECENT_CHARS,
+  USER_CORRECTION_REMINDER_CHARS,
+  USER_CORRECTION_REMINDER_COUNT,
+  USER_TASK_REMINDER_CHARS,
 } from "../config/constants.js";
 import {
   buildSummaryPromptInstruction,
   compactionBoundary,
   estimatePromptTokens,
   makeSummaryMessage,
+  mechanicalSummary,
   messageChars,
   totalChars,
 } from "./compact.js";
@@ -47,6 +51,7 @@ import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
 import { limitToolResultForContext, repairOrphanedToolMessages } from "./context.js";
 import { isReadOnlyBashCommand } from "../tools/bash.js";
+import { excerpt } from "../util.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
 
@@ -95,19 +100,6 @@ export function compactMessagesForContext(
   return compacted;
 }
 
-/** Mechanical (no-model) summary of a dropped span, used when the summarizer call fails. */
-export function mechanicalSummary(span: readonly Message[]): string {
-  const lines: string[] = [];
-  for (const m of span) {
-    if (typeof m.content !== "string" || !m.content) continue;
-    const head = m.content.split("\n")[0].slice(0, 240);
-    if (m.role === "user") lines.push(`- User: ${head}`);
-    else if (m.role === "assistant") lines.push(`- Assistant: ${head}`);
-    else if (m.role === "tool") lines.push(`- Tool result (${m.name ?? "tool"}): ${head}`);
-  }
-  return lines.join("\n").slice(0, 16_000);
-}
-
 export interface CompactResult {
   /** Messages after compaction (no system message). */
   messages: Message[];
@@ -143,9 +135,9 @@ export async function compactConversation(
       const res = await opts.provider.stream(
         opts.model,
         [
-          { role: "system", content: "You summarize coding-agent conversations concisely and faithfully." },
+          { role: "system", content: buildSummaryPromptInstruction() },
           ...span.map((m) => ({ ...m })),
-          { role: "user", content: buildSummaryPromptInstruction() },
+          { role: "user", content: "Summarize the preceding conversation." },
         ],
         [],
         () => {},
@@ -157,9 +149,8 @@ export async function compactConversation(
       summary = "";
     }
   }
-  if (!summary) summary = mechanicalSummary(span);
-  const summarized = Boolean(usage);
-  const out = span.length ? [makeSummaryMessage(summary), ...tail] : [...tail];
+  const summarized = Boolean(summary);
+  const out = span.length ? [makeSummaryMessage(summary || mechanicalSummary(span)), ...tail] : [...tail];
   return { messages: out, savedChars: Math.max(0, beforeChars - totalChars(out)), summarized, usage };
 }
 
@@ -195,7 +186,7 @@ export interface RunAgentOptions {
   task: string;
   images?: readonly DraftImage[];
   systemPrompt: string;
-  /** Fresh volatile section (todos/scratchpad/memory) re-injected as a trailing reminder each step; never persisted, never in the cache-keyed prefix. */
+  /** Fresh todo and scratchpad context for each request. Never persisted or cached. */
   getVolatileSection?: () => string;
   memorySnapshot?: string;
   history?: Message[];
@@ -253,6 +244,10 @@ export interface RunAgentResult {
   stoppedAtStepLimit?: boolean;
   /** Full message list for this run (used to resume subagents later). */
   messages: Message[];
+  /** Turn-local messages, excluding prior history even after compaction. */
+  turnMessages: Message[];
+  /** Direct user text for this turn, including steering messages. */
+  userInputs: string[];
   /** Prompt tokens of the last provider request (ctx meter). */
   lastPromptTokens?: number;
 }
@@ -284,6 +279,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     ...repairOrphanedToolMessages(history.map(limitToolResultForContext)),
     ...(userMessage ? [userMessage] : []),
   ];
+  let turnStart = messages.length - (userMessage ? 1 : 0);
+  let latestUserMessage = userMessage;
+  const userInputs = opts.task.trim() ? [opts.task] : [];
 
   let usage: Usage = { promptTokens: 0, completionTokens: 0 };
   let lastPromptTokens: number | undefined;
@@ -301,6 +299,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       ...(interrupted ? { interrupted: true } : {}),
       ...(lastPromptTokens !== undefined ? { lastPromptTokens } : {}),
       messages: [...messages],
+      turnMessages: messages.slice(turnStart),
+      userInputs: [...userInputs],
     };
   };
   let lastText = "";
@@ -396,9 +396,20 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     }
     // Deliver steering messages the user typed while this run was in flight.
     if ((opts.agentDepth ?? 0) === 0 && opts.getSteeringMessages) {
+      const previousInputCount = userInputs.length;
       for (const m of opts.getSteeringMessages()) {
         messages.push(m);
         session?.appendMessage(m);
+        if (m.role === "user" && m.content?.trim()) {
+          latestUserMessage = m;
+          userInputs.push(m.content);
+        }
+      }
+      if (userInputs.length > previousInputCount) {
+        callTracker.lastKey = null;
+        callTracker.count = 0;
+        progress.readsSinceMutation = 0;
+        progress.seenReads.clear();
       }
     }
     // Turn-boundary auto-compaction: only at step 1 (no pending tool calls),
@@ -407,25 +418,29 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     const promptEstimate = estimatePromptTokens(messages);
     if (
       step === 1 &&
-      promptEstimate * CHARS_PER_TOKEN_ESTIMATE > CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION &&
-      compactionBoundary(messages.slice(1)) > 0
+      promptEstimate * CHARS_PER_TOKEN_ESTIMATE > CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION
     ) {
-      const historyOnly = messages.slice(1);
-      const compacted = await compactConversation(historyOnly, {
-        provider: opts.provider,
-        model: opts.model,
-        signal: opts.signal,
-      });
-      if (compacted.usage) {
-        const priced = priceUsage(compacted.usage, opts.pricing);
-        usage = addUsage(usage, priced);
-        ledger.record(priced);
-        lastPromptTokens = compacted.usage.promptTokens;
+      const historyOnly = messages.slice(1, turnStart);
+      const active = messages.slice(turnStart);
+      const keepRecentChars = Math.max(0, SUMMARY_KEEP_RECENT_CHARS - totalChars(active));
+      const boundary = compactionBoundary(historyOnly, keepRecentChars);
+      if (boundary > 0) {
+        const compacted = await compactConversation(historyOnly, {
+          provider: opts.provider,
+          model: opts.model,
+          signal: opts.signal,
+          keepRecentChars,
+        });
+        if (compacted.usage) {
+          const priced = priceUsage(compacted.usage, opts.pricing);
+          usage = addUsage(usage, priced);
+          ledger.record(priced);
+          lastPromptTokens = compacted.usage.promptTokens;
+        }
+        session?.appendCompaction(boundary, compacted.messages[0], [...compacted.messages.slice(1), ...active]);
+        messages.splice(1, turnStart - 1, ...compacted.messages);
+        turnStart = messages.length - active.length;
       }
-      const boundary = compactionBoundary(historyOnly);
-      session?.appendCompaction(boundary, compacted.messages[0], compacted.messages.slice(1));
-      messages.length = 1;
-      messages.push(...compacted.messages);
     }
     if (totalChars(messages) > CONTEXT_BUDGET_CHARS) {
       const before = session ? messages.slice(1) : undefined;
@@ -433,18 +448,27 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         session?.appendContextCheckpoint(before, messages.slice(1));
       }
     }
-    // Trailing volatile reminder (todos/scratchpad/memory): appended only to
-    // the provider-bound copy, never persisted, so the stable system prefix
-    // (and its prompt_cache_key) survives the whole session.
+    // Keep reminders outside persisted history and the rolling cache breakpoint.
     const volatile = opts.getVolatileSection?.().trim();
-    const requestMessages: Message[] = volatile
-      ? [...messages, { role: "user" as const, content: volatile }]
+    const reminder = userInputs.length && (step > 1 || latestUserMessage !== messages.at(-1))
+      ? [
+          "Current user instructions from this turn, in chronological order. Apply newer corrections where they conflict and keep the other requirements.",
+          JSON.stringify([
+            excerpt(userInputs[0], USER_TASK_REMINDER_CHARS),
+            ...userInputs.slice(Math.max(1, userInputs.length - USER_CORRECTION_REMINDER_COUNT))
+              .map((text) => excerpt(text, USER_CORRECTION_REMINDER_CHARS)),
+          ]),
+        ].join("\n")
+      : "";
+    const tail = [volatile && `Harness state for reference:\n${volatile}`, reminder].filter(Boolean).join("\n\n");
+    const requestMessages: Message[] = tail
+      ? [...messages, { role: "user" as const, content: tail }]
       : messages;
     const { outgoing, missing, omitted } = prepareImageMessages(requestMessages, opts.session);
     // Rolling breakpoint on the last persisted message so prefix caching
     // covers system + tools + history; the trailing reminder stays uncached.
     if (outgoing.length > 1) {
-      const historyIdx = volatile ? outgoing.length - 2 : outgoing.length - 1;
+      const historyIdx = tail ? outgoing.length - 2 : outgoing.length - 1;
       if (historyIdx > 0) outgoing[historyIdx] = { ...outgoing[historyIdx], cacheBreakpoint: true };
     }
     const warning = [

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { createElement, createRef } from "react";
@@ -5,7 +8,7 @@ import { Box, render, renderToString, Text, type DOMElement } from "ink";
 import stringWidth from "string-width";
 import { describe, expect, it, vi } from "vitest";
 import { runAgent } from "../src/agent/loop.js";
-import type { Provider } from "../src/agent/types.js";
+import type { Provider, ProviderResponse } from "../src/agent/types.js";
 import { TRANSCRIPT_PAGE_SIZE } from "../src/config/constants.js";
 import { bash } from "../src/tools/bash.js";
 import { Markdown } from "../src/tui/markdown.js";
@@ -784,7 +787,7 @@ describe("thinking level controls", () => {
 });
 
 describe("run interruption", () => {
-  it.each(["stream", "permission", "permission Ctrl-C"])("interrupts during %s", async (scenario) => {
+  it.each(["stream", "stream Ctrl-C", "permission", "permission Ctrl-C"])("interrupts during %s", async (scenario) => {
     const home = `/tmp/bigo-double-esc-${Date.now()}`;
     vi.stubEnv("BIGO_HOME", home);
     const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
@@ -794,9 +797,11 @@ describe("run interruption", () => {
       const output = stripVTControlCharacters(chunk.toString());
       if (output.trim()) frame = output;
     });
+    const streaming = scenario.startsWith("stream");
+    const session = new SessionStore("double-esc-test");
     const provider: Provider = {
       stream: async (_model, _messages, _tools, _onText, signal) => {
-        if (scenario !== "stream") return {
+        if (!streaming) return {
           content: "",
           toolCalls: [{ id: "call", type: "function", function: { name: "bash", arguments: '{"command":"echo test"}' } }],
         };
@@ -814,7 +819,7 @@ describe("run interruption", () => {
       initialTheme: getTheme("midnight", cwd)!,
       cwd,
       buildPrompt: () => "test system prompt",
-      session: new SessionStore("double-esc-test"),
+      session,
       initialModel: "test-model",
       initialPermissionMode: "ask",
       alternateScreen: true,
@@ -829,8 +834,14 @@ describe("run interruption", () => {
       stdin.write("hang forever");
       await vi.waitFor(() => expect(frame).toContain("hang forever"));
       stdin.write("\r");
-      await vi.waitFor(() => expect(frame).toContain(scenario === "stream" ? "Esc twice" : "Allow bash"));
-      if (scenario === "permission Ctrl-C") {
+      await vi.waitFor(() => expect(frame).toContain(streaming ? "Esc twice" : "Allow bash"));
+      if (streaming) {
+        stdin.write("Waiting follow-up");
+        await vi.waitFor(() => expect(frame).toContain("Waiting follow-up"));
+        stdin.write("\r");
+        await vi.waitFor(() => expect(frame).toContain("Queued messages (1)"));
+      }
+      if (scenario.endsWith("Ctrl-C")) {
         stdin.write("\x03");
       } else {
         stdin.write("\x1b");
@@ -839,9 +850,91 @@ describe("run interruption", () => {
       }
       await vi.waitFor(() => expect(frame).toContain("Interrupted."));
       await vi.waitFor(() => expect(frame).toContain("Type a message"));
+      expect(frame).not.toContain("Queued messages");
+      expect(session.loadContextMessages().some((message) => message.content === "Waiting follow-up")).toBe(false);
     } finally {
       instance.unmount();
       vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("message queue", () => {
+  it.each([true, false])("shows pending messages above the input and delivers them in order (tool call=%s)", async (useTool) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-message-queue-"));
+    vi.stubEnv("BIGO_HOME", cwd);
+    const session = new SessionStore("message-queue-test");
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let frame = "";
+    stdout.on("data", (chunk) => {
+      const output = stripVTControlCharacters(chunk.toString());
+      if (output.trim()) frame = output;
+    });
+    const first = Promise.withResolvers<ProviderResponse>();
+    const followUp = Promise.withResolvers<ProviderResponse>();
+    const stream = vi.fn<Provider["stream"]>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(followUp.promise);
+    const instance = render(createElement(App, {
+      getProvider: () => ({ stream }),
+      providerStatuses: [],
+      initialProviderId: "custom",
+      initialTheme: getTheme("midnight", cwd)!,
+      cwd,
+      buildPrompt: () => "test system prompt",
+      session,
+      initialModel: "test-model",
+      initialPermissionMode: "plan",
+      alternateScreen: useTool,
+      maxSteps: 3,
+      suggestionsEnabled: false,
+      learningEnabled: false,
+      resumed: false,
+    }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+
+    try {
+      await vi.waitFor(() => expect(frame).toContain("Type a message"));
+      stdin.write("Initial task");
+      await vi.waitFor(() => expect(frame).toContain("Initial task"));
+      stdin.write("\r");
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+
+      stdin.write("First follow-up");
+      await vi.waitFor(() => expect(frame).toContain("First follow-up"));
+      stdin.write("\r");
+      await vi.waitFor(() => expect(frame).toContain("Queued messages (1)"));
+      stdin.write("Second follow-up");
+      await vi.waitFor(() => expect(frame).toContain("Second follow-up"));
+      stdin.write("\r");
+      await vi.waitFor(() => expect(frame).toContain("Queued messages (2)"));
+      expect(frame.indexOf("First follow-up")).toBeLessThan(frame.indexOf("Second follow-up"));
+      expect(frame.indexOf("Second follow-up")).toBeLessThan(frame.indexOf("Enter to queue a message"));
+      expect(stream).toHaveBeenCalledTimes(1);
+
+      first.resolve(useTool
+        ? { content: "", toolCalls: [{ id: "read", type: "function", function: { name: "list_files", arguments: "{}" } }] }
+        : { content: "Initial reply", toolCalls: [] });
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
+      const messages = stream.mock.calls[1][1];
+      const firstFollowUpIndex = messages.findIndex((message) => message.content === "First follow-up");
+      expect(messages[firstFollowUpIndex - 1]).toMatchObject(useTool
+        ? { role: "tool", tool_call_id: "read" }
+        : { role: "assistant", content: "Initial reply" });
+      expect(messages.slice(firstFollowUpIndex, firstFollowUpIndex + 2)).toMatchObject([
+        { role: "user", content: "First follow-up" },
+        { role: "user", content: "Second follow-up" },
+      ]);
+      await vi.waitFor(() => expect(frame).not.toContain("Queued messages"));
+
+      followUp.resolve({ content: "Follow-ups handled", toolCalls: [] });
+      await vi.waitFor(() => expect(frame).toContain("Follow-ups handled"));
+      expect(session.loadContextMessages().filter((message) => message.role === "user").map((message) => message.content))
+        .toEqual(["Initial task", "First follow-up", "Second follow-up"]);
+    } finally {
+      instance.unmount();
+      vi.unstubAllEnvs();
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 });

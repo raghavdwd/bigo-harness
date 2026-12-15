@@ -49,7 +49,6 @@ import {
   clearMemory,
   forgetMemory,
   loadMemoryIndex,
-  memoryIndexForPrompt,
   saveLessons,
 } from "../learning/memory.js";
 import {
@@ -100,7 +99,7 @@ const ESCAPE_ARM_MS = 1500;
 const HELP = `BigO help
 
 Keyboard shortcuts
-  Enter · Send                  Shift+Enter or Ctrl+J · New line
+  Enter · Send or queue         Shift+Enter or Ctrl+J · New line
   ↑/↓ · Move or browse history  Tab · Complete or accept a suggestion
   Ctrl+F · Find in transcript   Ctrl+O · Expand or collapse turn activity
   Ctrl+V · Attach image         Esc · Close / remove image; 2×Esc stops run
@@ -189,7 +188,6 @@ export function App(props: AppProps) {
   }, []);
   useEffect(() => () => { if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current); }, []);
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
-  const [memorySnapshot, setMemorySnapshot] = useState(() => memoryIndexForPrompt(props.cwd));
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [openedMatch, setOpenedMatch] = useState<{ entry: Entry; match: TranscriptMatch; offset: number; rows: number } | null>(null);
@@ -363,15 +361,13 @@ export function App(props: AppProps) {
   const currentStatus = providerStatuses.find((s) => s.def.id === providerId);
   const keyMissing = Boolean(currentStatus?.def.requiresKey && !currentStatus?.configured);
   const showStartupHints = state.entries.length === 1 && state.active.length === 0 && !keyMissing;
-  const refreshMemory = () => setMemorySnapshot(memoryIndexForPrompt(props.cwd));
 
   const runner = useAgentRun({
     getProvider: () => props.getProvider(providerRef.current),
     getProviderById: props.getProvider,
     getProviderId: () => providerRef.current,
     cwd: props.cwd,
-    getSystemPrompt: () => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current, memorySnapshot),
-    memorySnapshot,
+    getSystemPrompt: (memorySnapshot) => props.buildPrompt(customInstructionsRef.current, permissionModeRef.current, memorySnapshot),
     backgroundTasks: props.backgroundTasks,
     session: activeSession,
     getPermissionMode: () => permissionModeRef.current,
@@ -417,13 +413,13 @@ export function App(props: AppProps) {
   const handleSubmit = (raw: string, images: readonly DraftImage[]) => {
     const multiline = raw.includes("\n");
     const trimmed = raw.trim();
-    if ((!trimmed && !images.length) || state.pendingPermission || state.pendingQuestion) return;
-    if (state.running) {
-      // Mid-turn steering: plain text is queued and injected at the agent's
-      // next step boundary; slash commands and attachments wait for idle.
-      if (!trimmed || images.length || trimmed.startsWith("/")) return;
-      runner.queueSteering(trimmed);
-      dispatch({ type: "system", text: `Queued for the agent: ${trimmed}` });
+    if (!trimmed && !images.length) return;
+    if (state.pendingPermission || state.pendingQuestion) return "Respond to the prompt above first.";
+    if (runner.isRunning()) {
+      if (images.length || (!multiline && trimmed.startsWith("/"))) {
+        return "Press Enter again once the agent is idle to send commands or images.";
+      }
+      if (!runner.queueSteering(multiline ? raw : trimmed)) return "The agent is stopping. Press Enter again once it is idle.";
       return;
     }
     setScrollTopLine(null);
@@ -555,7 +551,6 @@ export function App(props: AppProps) {
               [{ type: "feedback", title: arg.slice(0, 60), lesson: arg }],
               props.cwd,
             );
-            refreshMemory();
             dispatch({ type: "system", text: n ? `Remembered: ${arg}` : "Already remembered (duplicate)." });
           }
           return;
@@ -564,15 +559,14 @@ export function App(props: AppProps) {
           if (arg.startsWith("forget ")) {
             const q = arg.slice("forget ".length).trim();
             const n = q ? forgetMemory(q, props.cwd) : 0;
-            refreshMemory();
             dispatch({ type: "system", text: n ? `Forgot ${n} memor${n === 1 ? "y" : "ies"} matching “${q}”.` : `No memories matching: ${q}` });
           } else if (arg === "clear") {
             const n = clearMemory(props.cwd);
-            refreshMemory();
             dispatch({ type: "system", text: `Cleared ${n} memory file${n === 1 ? "" : "s"} for this project.` });
           } else if (arg === "refresh") {
-            refreshMemory();
-            dispatch({ type: "system", text: "Project memory refreshed for the next turn." });
+            void runner.waitForMemory().then(() =>
+              dispatch({ type: "system", text: "Project memory is ready for the next turn." }),
+            );
           } else if (arg) {
             dispatch({ type: "system", text: "Usage: /memory | /memory refresh | /memory forget <text> | /memory clear" });
           } else {
@@ -784,7 +778,6 @@ export function App(props: AppProps) {
           const store = new SessionStore();
           runner.resetTodos();
           setActiveSession(store);
-          refreshMemory();
           setScrollTopLine(null);
           dispatch({
             type: "load_transcript",
@@ -935,7 +928,6 @@ export function App(props: AppProps) {
         case "/clear":
           activeSession.append({ type: "clear" });
           runner.resetTodos();
-          refreshMemory();
           dispatch({ type: "clear_context" });
           dispatch({ type: "system", text: "(context cleared for next task)" });
           return;
@@ -1132,6 +1124,7 @@ export function App(props: AppProps) {
   const spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const elapsedMs = state.running && state.startedAt ? Date.now() - state.startedAt : 0;
   const transcriptProps = { spinner, width, showFullResults };
+  const queuedPreview = runner.queuedMessages.slice(0, 3);
 
   const controls = (
     <Box ref={props.alternateScreen ? undefined : controlsRef} flexDirection="column" flexShrink={0}>
@@ -1181,7 +1174,6 @@ export function App(props: AppProps) {
             store.ensureMeta(props.cwd);
             store.touch(props.cwd);
             setActiveSession(store);
-            refreshMemory();
             setScrollTopLine(null);
             setOpenedMatch(null);
             setExpandedWorkId(undefined);
@@ -1245,6 +1237,17 @@ export function App(props: AppProps) {
       )}
       <Box display={searchVisible ? "none" : "flex"} flexDirection="column">
         <TodoPanel store={runner.todos} width={width} />
+        {queuedPreview.length > 0 && (
+          <Box flexDirection="column" paddingX={2}>
+            <Text color={theme.colors.muted} wrap="truncate-end">
+              Queued messages ({runner.queuedMessages.length})
+              {runner.queuedMessages.length > queuedPreview.length && ` · showing first ${queuedPreview.length}`}
+            </Text>
+            {queuedPreview.map((message, index) => (
+              <Text key={index} color={theme.colors.text} wrap="truncate-end">{message.trim().replace(/\s+/g, " ")}</Text>
+            ))}
+          </Box>
+        )}
         <InputBox
           disabled={searchBlocked || searchVisible || subagentBarFocused}
           placeholder={
@@ -1257,12 +1260,12 @@ export function App(props: AppProps) {
                 : state.pendingPermission
                   ? "Waiting for permission…"
                   : state.running
-                    ? "Agent is running… type to steer · Esc twice or Ctrl-C to stop"
+                    ? "Enter to queue a message · Esc twice or Ctrl-C to stop"
                     : showStartupHints ? "Type a message" : "Type a message, / for commands"
           }
           showStartupHints={showStartupHints}
           onSubmit={handleSubmit}
-          onExit={exitApp}
+          onExit={() => { if (!runner.isRunning()) exitApp(); }}
           onJumpToSubagents={subagents.length ? () => setSubagentBarFocused(true) : undefined}
           onCyclePermissionMode={cyclePermissionMode}
           interruptFeedback={escapeArmed && state.running ? "Press Esc again to stop the agent (or Ctrl-C)" : null}

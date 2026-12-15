@@ -86,6 +86,16 @@ describe("memory store", () => {
     expect(buildSystemPrompt(cwd, { env, includeMemory: false })).not.toContain("<memory");
   });
 
+  it("makes room for user corrections and saves corrections that overlap older wording", () => {
+    saveLessons([{ type: "feedback", title: "Replies", lesson: "Do not use detailed replies" }], cwd, env);
+    saveLessons([{ type: "project", title: "Build", lesson: "something ".repeat(300) }], cwd, env);
+    expect(saveLessons([{ type: "feedback", title: "Replies", lesson: "Use detailed replies" }], cwd, env)).toBe(1);
+    const memory = memoryIndexForPrompt(cwd, env, 180);
+    expect(memory.indexOf("Use detailed replies")).toBeLessThan(memory.indexOf("Do not use detailed replies"));
+    expect(memory).not.toContain("something");
+    expect(memory.length).toBeLessThanOrEqual(180);
+  });
+
   it("forget removes matching entries and their topic files; clear wipes all", () => {
     saveLessons(
       [
@@ -125,7 +135,8 @@ describe("reflection parsing", () => {
 
   it("reflectAndSave persists parsed lessons and dedupes on repeat", async () => {
     const provider: Provider = {
-      async stream(_m, _msgs, _tools, onText) {
+      async stream(_m, messages, _tools, onText) {
+        expect(messages[1].content).toContain(JSON.stringify(["fix it", "Always run npm test before finishing"]));
         onText("feedback | Testing | Always run npm test before finishing\n");
         return { content: "", toolCalls: [] };
       },
@@ -134,7 +145,7 @@ describe("reflection parsing", () => {
       provider,
       model: "fake",
       cwd,
-      task: "fix it",
+      userInputs: ["fix it", "Always run npm test before finishing"],
       resultText: "done, tests pass",
       toolSummary: buildToolSummary([
         { role: "tool", content: "ok", tool_call_id: "1", name: "bash" },

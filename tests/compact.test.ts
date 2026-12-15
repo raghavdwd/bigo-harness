@@ -7,6 +7,7 @@ import {
   compactionBoundary,
   estimatePromptTokens,
   makeSummaryMessage,
+  mechanicalSummary,
 } from "../src/agent/compact.js";
 import { runAgent } from "../src/agent/loop.js";
 import type { Message, ProviderMessage } from "../src/agent/types.js";
@@ -91,7 +92,76 @@ describe("compactSession", () => {
   });
 });
 
+it("preserves recent multiline user instructions when summarization falls back to excerpts", () => {
+  const summary = mechanicalSummary([
+    makeSummaryMessage("Keep the API compatible."),
+    ...Array.from({ length: 100 }, () => ({ role: "assistant" as const, content: "working".repeat(100) })),
+    { role: "user", content: "Please revise the output.\nUse JSON only." },
+    { role: "user", content: "<bash_notification>test complete</bash_notification>" },
+  ]);
+  expect(summary.split("Recent activity:")[0]).toContain("Please revise the output.\nUse JSON only.");
+  expect(summary.split("Recent activity:")[0]).not.toContain("bash_notification");
+  expect(summary).toContain("Keep the API compatible.");
+});
+
+it("keeps an oversized current request verbatim when automatically compacting history", async () => {
+  const session = new SessionStore("compaction-current-task");
+  for (let i = 0; i < 5; i++) session.appendMessage(spam(30_000));
+  const task = "Work on this\n" + "x".repeat(85_000) + "\nKeep the public API.";
+  const seen: ProviderMessage[][] = [];
+  const result = await runAgent({
+    provider: {
+      async stream(_model, messages) {
+        seen.push(messages.slice());
+        return { content: "done", toolCalls: [] };
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task,
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+  });
+  expect(seen).toHaveLength(2);
+  expect(seen[0].some((message) => message.content === task)).toBe(false);
+  expect(seen[1].some((message) => message.content === task)).toBe(true);
+  expect(result.turnMessages.map((message) => message.content)).toEqual([task, "done"]);
+  expect(session.loadContextMessages().some((message) => message.content === task)).toBe(true);
+});
+
 describe("volatile section", () => {
+  it("keeps the task and corrections near tool results without storing the reminder", async () => {
+    const seen: ProviderMessage[][] = [];
+    const session = new SessionStore("reminder-test");
+    const task = "Check the project without editing.";
+    const correction = "Only report files at the root.";
+    const result = await runAgent({
+      provider: {
+        async stream(_model, messages) {
+          seen.push(messages.slice());
+          return seen.length <= 2
+            ? {
+                content: "",
+                toolCalls: [{ id: String(seen.length), type: "function", function: { name: "list_files", arguments: "{}" } }],
+              }
+            : { content: "done", toolCalls: [] };
+        },
+      },
+      model: "fake",
+      cwd: dir,
+      task,
+      systemPrompt: "system",
+      getSteeringMessages: () => seen.length === 1 ? [{ role: "user", content: correction }] : [],
+      permission: async () => true,
+      session,
+    });
+    expect(seen[2].at(-2)).toMatchObject({ role: "tool", tool_call_id: "2", cacheBreakpoint: true });
+    expect(seen[2].at(-1)?.content).toContain(JSON.stringify([task, correction]));
+    expect(result.userInputs).toEqual([task, correction]);
+    expect(session.loadContextMessages().some((message) => message.content?.includes("Current user instructions from"))).toBe(false);
+  });
+
   it("reaches the provider each step but is never persisted", async () => {
     const seen: ProviderMessage[][] = [];
     const provider = {
