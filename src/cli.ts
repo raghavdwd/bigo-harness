@@ -531,6 +531,7 @@ async function main(): Promise<void> {
     activeRun = new AbortController();
     try {
       result = await runAgent({
+      requireVerification: true,
       signal: activeRun.signal,
       provider,
       model,

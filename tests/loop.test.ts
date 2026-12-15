@@ -30,6 +30,37 @@ const base = () => ({
   systemPrompt: "test system prompt",
 });
 
+describe("completion gate", () => {
+  const writeCall = (id: string, file: string) => ({
+    id, type: "function" as const,
+    function: { name: "write_file", arguments: JSON.stringify({ path: file, content: "x" }) },
+  });
+  const bashCall = (id: string, command: string) => ({
+    id, type: "function" as const,
+    function: { name: "bash", arguments: JSON.stringify({ command }) },
+  });
+
+  it("blocks the final answer after a mutation until verification passes", async () => {
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { typecheck: "true" } }));
+    const provider = new FakeProvider([{ content: "", toolCalls: [writeCall("w1", "a.ts")] }, { content: "done?", toolCalls: [] }, { content: "", toolCalls: [bashCall("b1", "npm run typecheck")] }, { content: "verified done", toolCalls: [] }]);
+    const result = await runAgent({ ...base(), provider, task: "change and verify", permission: async () => true, requireVerification: true });
+    expect(result.text).toBe("verified done");
+    expect(result.messages.some((m) => m.role === "user" && String(m.content).includes("[completion gate]"))).toBe(true);
+  });
+
+  it("flags unverified completion after nudges are exhausted", async () => {
+    const provider = new FakeProvider([{ content: "", toolCalls: [writeCall("w1", "a.ts")] }, { content: "done", toolCalls: [] }, { content: "done", toolCalls: [] }, { content: "done", toolCalls: [] }]);
+    const result = await runAgent({ ...base(), provider, task: "change only", permission: async () => true, requireVerification: true });
+    expect(result.text).toContain("never verified");
+  });
+
+  it("is off by default", async () => {
+    const provider = new FakeProvider([{ content: "", toolCalls: [writeCall("w1", "a.ts")] }, { content: "done", toolCalls: [] }]);
+    const result = await runAgent({ ...base(), provider, task: "change only", permission: async () => true });
+    expect(result.text).toBe("done");
+  });
+});
+
 describe("permission interruption", () => {
   it.each(["pending", "approved"])("stops before executing a %s write or prompting again", async (state) => {
     const controller = new AbortController();

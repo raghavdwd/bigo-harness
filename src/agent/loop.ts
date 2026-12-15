@@ -161,6 +161,18 @@ interface CallTracker {
 
 const READ_ONLY_TOOLS = new Set(["read_file", "list_files", "glob", "grep", "web_search", "web_fetch", "diagnostics", "subagent_status"]);
 const MUTATING_TOOLS = new Set(["write_file", "edit_file", "multi_edit_file", "bash"]);
+const VERIFY_BASH_RE = /(?:\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+\S+|test\b)|\b(?:vitest|jest|pytest|py\.test|tsc|go\s+test|cargo\s+test|make\s+\S*(?:test|check|lint)\S*|nox|tox)\b|\b(?:test|typecheck|check|lint)\s*(?:$|[;&|]))/;
+
+interface VerifyTracker {
+  mutationsSinceVerify: number;
+  gateNudges: number;
+}
+
+function verificationPassed(name: string, cmd: string | undefined, output: string): boolean {
+  if (name === "diagnostics") return !/: error TS\d+:/.test(output);
+  if (name === "bash" && typeof cmd === "string" && VERIFY_BASH_RE.test(cmd)) return /\[exit 0\]/.test(output);
+  return false;
+}
 
 interface ProgressTracker {
   readsSinceMutation: number;
@@ -217,6 +229,8 @@ export interface RunAgentOptions {
   getProvider?: (providerId: string) => Provider;
   providerId?: string;
   permissionMode?: PermissionMode;
+  /** Block the final answer after mutations until a verification passes after the last change (main agent). */
+  requireVerification?: boolean;
   onSubagentEvent?: (event: SubagentEvent) => void;
   /** Absolute paths read/written this session (enforces read-before-edit). */
   readFiles?: Set<string>;
@@ -313,6 +327,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       (opts.agentDepth ?? 0) === 0 &&
       tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
   };
+  const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0 };
   let previousImageWarning = "";
   let stepLimit = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : Infinity;
 
@@ -540,7 +555,29 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           continue;
         }
       }
-      return { ...result(lastText, step), completed: true };
+      if (
+        opts.requireVerification &&
+        (opts.agentDepth ?? 0) === 0 &&
+        verify.mutationsSinceVerify > 0 &&
+        verify.gateNudges < 2
+      ) {
+        verify.gateNudges++;
+        const m: Message = {
+          role: "user",
+          content:
+            "[completion gate] You changed files this turn but no verification has passed since the last change. " +
+            "Run `diagnostics`, or the project's test/typecheck command via bash (e.g. `npm run typecheck`, `npm test`), and fix any failures before giving a final answer. Do not claim completion from memory — check the world.",
+        };
+        messages.push(m);
+        session?.appendMessage(m);
+        step--; // gate round doesn't consume the step budget
+        continue;
+      }
+      const unverified =
+        opts.requireVerification && (opts.agentDepth ?? 0) === 0 && verify.mutationsSinceVerify > 0
+          ? `${lastText}\n[completion gate: ${verify.mutationsSinceVerify} change(s) this turn were never verified by a passing diagnostics/test run]`
+          : lastText;
+      return { ...result(unverified, step), completed: true };
     }
 
     // Parallel-safe calls (reads, web, delegate) run concurrently in batches;
@@ -576,12 +613,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
           j++;
         }
         const results = await Promise.all(
-          group.map((c) => executeToolCall(c.function.arguments, c.function.name, c.id, opts, callTracker, progress, captureForCheckpoint)),
+          group.map((c) => executeToolCall(c.function.arguments, c.function.name, c.id, opts, callTracker, progress, captureForCheckpoint, verify)),
         );
         results.forEach((r, k) => pushResult(group[k], r.content));
         callIndex = j;
       } else {
-        const r = await executeToolCall(call.function.arguments, call.function.name, call.id, opts, callTracker, progress, captureForCheckpoint);
+        const r = await executeToolCall(call.function.arguments, call.function.name, call.id, opts, callTracker, progress, captureForCheckpoint, verify);
         pushResult(call, r.content);
         callIndex++;
       }
@@ -646,6 +683,7 @@ async function executeToolCall(
   tracker: CallTracker | undefined,
   prog: ProgressTracker | undefined,
   captureForCheckpoint?: (toolName: string, validated: unknown, toolCtx: { cwd: string }) => void,
+  verify?: VerifyTracker,
 ): Promise<{ content: string; isError: boolean }> {
   const done = (content: string, isError: boolean) => {
     opts.onToolResult?.(name, content, isError, callId);
@@ -796,6 +834,15 @@ async function executeToolCall(
 
   try {
     const output = await tool.execute(validated, toolCtx);
+    if (verify) {
+      const cmd = (validated as { command?: unknown })?.command;
+      const bashReadOnly = name === "bash" && typeof cmd === "string" && isReadOnlyBashCommand(cmd);
+      if (verificationPassed(name, typeof cmd === "string" ? cmd : undefined, output)) {
+        verify.mutationsSinceVerify = 0;
+      } else if (MUTATING_TOOLS.has(name) && !bashReadOnly) {
+        verify.mutationsSinceVerify++;
+      }
+    }
     if (prog?.active) {
       const cmd = (validated as { command?: unknown })?.command;
       const bashRead = name === "bash" && typeof cmd === "string" && isReadOnlyBashCommand(cmd);

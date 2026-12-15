@@ -186,6 +186,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
       const pricing = await provider.getPricing?.(model).catch(() => undefined);
       const memorySnapshot = memoryIndexForPrompt(o.cwd);
       const result = await runAgent({
+        requireVerification: true,
         provider,
         model,
         cwd: o.cwd,
