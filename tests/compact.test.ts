@@ -177,6 +177,34 @@ it("does not auto-compact below 80% of a known large window, even above the lega
   expect(seen[0].some((message) => message.content === "x".repeat(30_000))).toBe(true);
 });
 
+it("resolves the window from the provider when the caller omits it", async () => {
+  const session = new SessionStore("compaction-window-lazy");
+  for (let i = 0; i < 5; i++) session.appendMessage(spam(30_000));
+  const compactionEvents: boolean[] = [];
+  let listModelsCalls = 0;
+  const result = await runAgent({
+    provider: {
+      async stream() {
+        return { content: "done", toolCalls: [] };
+      },
+      async listModels() {
+        listModelsCalls++;
+        return [{ id: "fake", contextLength: 1_000_000 }];
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(listModelsCalls).toBe(1);
+  expect(compactionEvents).not.toContain(true);
+});
+
 it("auto-compacts once the prompt passes 80% of a known window", async () => {
   const session = new SessionStore("compaction-window-above");
   for (let i = 0; i < 6; i++) session.appendMessage(spam(30_000));

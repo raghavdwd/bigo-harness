@@ -46,6 +46,8 @@ export interface SpawnContext {
   provider: Provider;
   providerId: string;
   model: string;
+  /** Parent model's context window (tokens) for the 80%-fill compaction gate; undefined = resolve in child or legacy budget. */
+  getContextWindowTokens?: () => number | undefined;
   /** Shared spend ledger from the spawning run; child spend counts against the same --max-cost. */
   costLedger?: CostLedger;
   getProvider: (providerId: string) => Provider;
@@ -319,6 +321,7 @@ export class SubagentManager {
         task: prompt,
         systemPrompt: this.buildChildPrompt(def, parent, withheldNote),
         maxSteps: def.maxSteps,
+        contextWindowTokens: (!def.model || def.model === parent.model) && (!def.providerId || def.providerId === parent.providerId) ? parent.getContextWindowTokens?.() : undefined,
         costLedger: parent.costLedger,
         pricing,
         permission,

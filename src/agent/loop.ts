@@ -354,10 +354,28 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
   };
   const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0, changedFiles: new Set() };
-  const contextWindowTokens = opts.contextWindowTokens && opts.contextWindowTokens > 0 ? opts.contextWindowTokens : undefined;
-  const autoCompactChars = contextWindowTokens ? contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE : CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION;
-  const trimChars = contextWindowTokens ? autoCompactChars : CONTEXT_BUDGET_CHARS;
-  const trimTargetChars = contextWindowTokens ? trimChars * 0.75 : CONTEXT_CHECKPOINT_TARGET_CHARS;
+  let contextWindowTokens = opts.contextWindowTokens && opts.contextWindowTokens > 0 ? opts.contextWindowTokens : undefined;
+  let autoCompactChars = contextWindowTokens ? contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE : CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION;
+  let trimChars = contextWindowTokens ? autoCompactChars : CONTEXT_BUDGET_CHARS;
+  let trimTargetChars = contextWindowTokens ? trimChars * 0.75 : CONTEXT_CHECKPOINT_TARGET_CHARS;
+  // Callers may omit the window (TUI catalog not loaded yet, subagents, evals); resolve it from the provider before ever falling back to the legacy budget.
+  let windowResolved = contextWindowTokens !== undefined;
+  const resolveContextWindow = async (): Promise<void> => {
+    if (windowResolved) return;
+    windowResolved = true;
+    try {
+      const found = (await opts.provider.listModels?.())?.find((m) => m.id === opts.model)?.contextLength;
+      if (found && found > 0) {
+        contextWindowTokens = found;
+        opts.contextWindowTokens = found;
+        autoCompactChars = found * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE;
+        trimChars = autoCompactChars;
+        trimTargetChars = trimChars * 0.75;
+      }
+    } catch {
+      // Unknown window: keep the legacy budget below.
+    }
+  };
   const smallModel = opts.smallModel ?? isSmallModel(opts.model);
   if (smallModel) opts.provider.setTemperature?.(0.2);
   let smallContextWarned = false;
@@ -468,6 +486,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       step === 1 &&
       promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars
     ) {
+      await resolveContextWindow();
+      if (promptEstimate * CHARS_PER_TOKEN_ESTIMATE > autoCompactChars) {
       const historyOnly = messages.slice(1, turnStart);
       const active = messages.slice(turnStart);
       const keepRecentChars = Math.max(0, (contextWindowTokens ? contextWindowTokens * CHARS_PER_TOKEN_ESTIMATE * (1 - AUTO_COMPACT_PROMPT_FRACTION) : SUMMARY_KEEP_RECENT_CHARS) - totalChars(active));
@@ -493,7 +513,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         turnStart = messages.length - active.length;
         if (ledger.exceeded()) return result(budgetStopText(), step - 1);
       }
+      }
     }
+    if (totalChars(messages) > trimChars) await resolveContextWindow();
     if (totalChars(messages) > trimChars) {
       const before = session ? messages.slice(1) : undefined;
       if (compactMessagesForContext(messages, trimTargetChars) && before) {
@@ -914,6 +936,7 @@ async function executeToolCall(
               provider: opts.provider,
               providerId: opts.providerId ?? "",
               model: opts.model,
+              getContextWindowTokens: () => opts.contextWindowTokens,
               costLedger: opts.costLedger,
               getProvider: opts.getProvider ?? (() => opts.provider),
               permission: opts.permission,
