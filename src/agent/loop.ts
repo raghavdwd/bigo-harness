@@ -47,7 +47,7 @@ import { resolveWithin } from "../tools/paths.js";
 import type { ToolContext } from "../tools/registry.js";
 import type { BackgroundTaskManager } from "../tools/background.js";
 import type { SessionStore } from "../session.js";
-import { createTodoStore, type TodoStore } from "../todo.js";
+import { activeTodoItems, createTodoStore, type TodoStore } from "../todo.js";
 import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
 import { limitToolResultForContext, repairOrphanedToolMessages } from "./context.js";
@@ -179,6 +179,7 @@ const VERIFY_BASH_RE = /(?:\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+\S+|test\b)|\b(?:v
 interface VerifyTracker {
   mutationsSinceVerify: number;
   gateNudges: number;
+  changedFiles: Set<string>;
 }
 
 function verificationPassed(name: string, cmd: string | undefined, output: string): boolean {
@@ -342,7 +343,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       (opts.agentDepth ?? 0) === 0 &&
       tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
   };
-  const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0 };
+  const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0, changedFiles: new Set() };
   const smallModel = opts.smallModel ?? isSmallModel(opts.model);
   if (smallModel) opts.provider.setTemperature?.(0.2);
   let smallContextWarned = false;
@@ -614,7 +615,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         opts.requireVerification && (opts.agentDepth ?? 0) === 0 && verify.mutationsSinceVerify > 0
           ? `${lastText}\n[completion gate: ${verify.mutationsSinceVerify} change(s) this turn were never verified by a passing diagnostics/test run]`
           : lastText;
-      return { ...result(unverified, step), completed: true };
+      let triangulated = unverified;
+      if ((opts.agentDepth ?? 0) === 0 && opts.todos && opts.todos.items.length) {
+        const active = activeTodoItems(opts.todos);
+        const changed = [...verify.changedFiles];
+        const notes: string[] = [];
+        if (active.length) notes.push(`${active.length} todo(s) still active (${active.map((i) => i.text).join("; ")})`);
+        if (changed.length && !opts.todos.items.some((i) => i.status === "completed")) notes.push(`changed files: ${changed.join(", ")} but no todo marked completed`);
+        if (!changed.length && opts.todos.items.every((i) => i.status === "completed" || i.status === "cancelled")) notes.push("all todos completed/cancelled but no files changed this turn (bash-only work?)");
+        if (notes.length) triangulated = `${triangulated}\n[plan triangulation: ${notes.join("; ")}]`;
+      }
+      return { ...result(triangulated, step), completed: true };
     }
 
     // Parallel-safe calls (reads, web, delegate) run concurrently in batches;
@@ -915,6 +926,9 @@ async function executeToolCall(
         verify.mutationsSinceVerify = 0;
       } else if (MUTATING_TOOLS.has(name) && !bashReadOnly) {
         verify.mutationsSinceVerify++;
+      }
+      if (MUTATING_TOOLS.has(name) && !bashReadOnly && typeof (validated as { path?: unknown })?.path === "string") {
+        verify.changedFiles.add((validated as { path: string }).path);
       }
     }
     if (prog?.active) {

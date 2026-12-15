@@ -30,6 +30,28 @@ const base = () => ({
   systemPrompt: "test system prompt",
 });
 
+describe("plan triangulation", () => {
+  it("flags active todos and changed files at completion", async () => {
+    const todos = createTodoStore();
+    const { addTodo } = await import("../src/todo.js"); addTodo(todos, "Finish feature");
+    const provider = new FakeProvider([
+      { content: "", toolCalls: [{ id: "w1", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "a.ts", content: "x" }) } }] },
+      { content: "done claiming", toolCalls: [] },
+    ]);
+    const result = await runAgent({ ...base(), provider, task: "work", permission: async () => true, todos });
+    expect(result.text).toContain("[plan triangulation");
+    expect(result.text).toContain("a.ts");
+    expect(result.text).toContain("Finish feature");
+  });
+  it("flags all-completed todos with no changed files", async () => {
+    const todos = createTodoStore();
+    const { addTodo, updateTodo } = await import("../src/todo.js"); const itm = addTodo(todos, "Only planned"); updateTodo(todos, itm.id, { status: "completed" });
+    const provider = new FakeProvider([{ content: "done", toolCalls: [] }]);
+    const result = await runAgent({ ...base(), provider, task: "plan only", permission: async () => true, todos });
+    expect(result.text).toContain("no files changed");
+  });
+});
+
 describe("small-model profile", () => {
   it("detects small models by name/env", async () => {
     const { isSmallModel } = await import("../src/agent/loop.js");
