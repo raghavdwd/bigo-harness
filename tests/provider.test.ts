@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { derivePromptCacheKey, OpenRouterProvider, StreamAssembler } from "../src/agent/provider.js";
+import { derivePromptCacheKey, OpenRouterProvider, repairToolArguments, StreamAssembler } from "../src/agent/provider.js";
 import { estimateCost, type ToolDefinition } from "../src/agent/types.js";
 import { nextThinkingLevel, parseThinkingLevel } from "../src/thinking.js";
 import type { ProviderMessage } from "../src/agent/types.js";
+
+describe("repairToolArguments", () => {
+  it("repairs fences, trailing commas, literals, quotes, truncation", () => {
+    expect(JSON.parse(repairToolArguments('```json\n{"a":1,}\n```'))).toEqual({a:1});
+    expect(JSON.parse(repairToolArguments("{'a': True, 'b': None}"))).toEqual({a:true,b:null});
+    expect(JSON.parse(repairToolArguments('{"path":"x.txt","content":"hel'))).toEqual({path:"x.txt",content:"hel"});
+    expect(repairToolArguments('{"a":2}')).toBe('{"a":2}');
+  });
+  it("captures finish_reason length", () => {
+    const a=new StreamAssembler();
+    a.apply({choices:[{delta:{content:"hi"},finish_reason:"length"}]});
+    expect(a.build().finishReason).toBe("length");
+  });
+});
 
 describe("StreamAssembler", () => {
   it("assembles text and fragmented tool calls", () => {

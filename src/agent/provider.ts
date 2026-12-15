@@ -18,7 +18,7 @@ type DeltaToolCall = {
 };
 
 type StreamChunk = {
-  choices?: { delta?: { content?: string | null; tool_calls?: DeltaToolCall[] } }[];
+  choices?: { delta?: { content?: string | null; tool_calls?: DeltaToolCall[] }; finish_reason?: string | null }[];
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -34,10 +34,37 @@ type StreamChunk = {
   error?: { message?: string };
 };
 
+/** Best-effort repair of malformed tool-call JSON from weak models: fences, trailing commas, python-ish literals, unbalanced closers. Returns the original when nothing parses. */
+export function repairToolArguments(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "{}";
+  try { JSON.parse(trimmed); return trimmed; } catch { /* repair below */ }
+  let s = trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  s = s.replace(/,\s*([}\]])/g, "$1");
+  s = s.replace(/\bTrue\b/g, "true").replace(/\bFalse\b/g, "false").replace(/\bNone\b/g, "null");
+  s = s.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_m, inner) => JSON.stringify(String(inner).replace(/\\'/g, "'")));
+  // Close open strings/brackets left by truncation.
+  let open: string[] = []; let inStr = false; let esc = false;
+  for (const ch of s) {
+    if (esc) { esc = false; continue; }
+    if (ch === "\\" && inStr) { esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (ch === "{" || ch === "[") open.push(ch === "{" ? "}" : "]");
+    else if (ch === "}" || ch === "]") { if (open[open.length-1] === ch) open.pop(); }
+  }
+  if (inStr) s += '"';
+  // Drop a dangling key/value fragment after last comma before closing.
+  s = s.replace(/,\s*$/, "");
+  while (open.length) s += open.pop();
+  try { JSON.parse(s); return s; } catch { return trimmed; }
+}
+
 /** Accumulates streamed text and fragmented tool calls from an OpenAI-compatible SSE stream. */
 export class StreamAssembler {
   content = "";
   usage?: Usage;
+  finishReason?: string;
   private calls = new Map<number, { id: string; name: string; args: string }>();
 
   apply(chunk: StreamChunk, onText?: (delta: string) => void): void {
@@ -58,6 +85,8 @@ export class StreamAssembler {
         ...(typeof chunk.usage.cost === "number" ? { costUsd: chunk.usage.cost } : {}),
       };
     }
+    const fr = chunk.choices?.[0]?.finish_reason;
+    if (fr) this.finishReason = fr;
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) return;
     if (delta.content) {
@@ -80,10 +109,10 @@ export class StreamAssembler {
       .map(([, c]) => ({
         id: c.id || `call_${Math.random().toString(36).slice(2)}`,
         type: "function" as const,
-        function: { name: c.name, arguments: c.args || "{}" },
+        function: { name: c.name, arguments: repairToolArguments(c.args || "{}") },
       }))
       .filter((c) => c.function.name !== "");
-    return { content: this.content, toolCalls, usage: this.usage };
+    return { content: this.content, toolCalls, usage: this.usage, ...(this.finishReason ? { finishReason: this.finishReason } : {}) };
   }
 }
 

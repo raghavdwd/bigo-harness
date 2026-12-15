@@ -41,6 +41,7 @@ import { DEFAULT_PERMISSION_MODE, type PermissionMode } from "../permissions.js"
 import { CheckpointStore, type CheckpointMeta } from "../checkpoint.js";
 import type { SubagentEvent, SubagentManager } from "../subagents/manager.js";
 import { getTool, getToolDefinitions } from "../tools/registry.js";
+import { repairToolArguments } from "./provider.js";
 import { ZodError } from "zod";
 import { resolveWithin } from "../tools/paths.js";
 import type { ToolContext } from "../tools/registry.js";
@@ -332,6 +333,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       tools.some((t) => MUTATING_TOOLS.has(t.function.name)),
   };
   const verify: VerifyTracker = { mutationsSinceVerify: 0, gateNudges: 0 };
+  let truncationNudges = 0;
   let previousImageWarning = "";
   let stepLimit = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : Infinity;
 
@@ -539,6 +541,17 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       );
     }
 
+    if (response.toolCalls.length === 0 && response.finishReason === "length" && truncationNudges < 2 && !opts.signal?.aborted) {
+      // Output was cut off mid-answer: a truncated final answer must not
+      // pass as completion. Ask the model to continue where it left off.
+      truncationNudges++;
+      const m: Message = { role: "user", content: "[truncated] Your previous reply was cut off at the output limit. Continue exactly where you left off — do not repeat content already sent. If you were mid tool-call, re-emit it complete and valid." };
+      messages.push(m);
+      session?.appendMessage(m);
+      step--;
+      continue;
+    }
+
     if (response.toolCalls.length === 0) {
       // Background results still in flight (or landed during the final model
       // call): collect them, inject, and let the model synthesize instead of
@@ -703,8 +716,12 @@ async function executeToolCall(
   let args: Record<string, unknown>;
   try {
     args = JSON.parse(rawArgs || "{}");
-  } catch (err) {
-    return done(`Invalid JSON arguments for ${name}: ${(err as Error).message}`, true);
+  } catch {
+    try {
+      args = JSON.parse(repairToolArguments(rawArgs || "{}"));
+    } catch (err) {
+      return done(`Invalid JSON arguments for ${name}: ${(err as Error).message}. Emit valid JSON only (double quotes, no fences, no trailing commas) and retry.`, true);
+    }
   }
 
   const tool = getTool(name, {

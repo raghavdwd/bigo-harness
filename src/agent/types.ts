@@ -130,6 +130,8 @@ export interface ProviderResponse {
   content: string;
   toolCalls: ToolCall[];
   usage?: Usage;
+  /** Provider finish reason ("stop" | "tool_calls" | "length" | ...), when reported. Absent = unknown. */
+  finishReason?: string;
 }
 
 export interface ModelInfo {
