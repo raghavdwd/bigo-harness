@@ -361,7 +361,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   let autoCompactChars = contextWindowTokens ? contextWindowTokens * AUTO_COMPACT_PROMPT_FRACTION * CHARS_PER_TOKEN_ESTIMATE : CONTEXT_BUDGET_CHARS * AUTO_COMPACT_PROMPT_FRACTION;
   let trimChars = contextWindowTokens ? autoCompactChars : CONTEXT_BUDGET_CHARS;
   let trimTargetChars = contextWindowTokens ? trimChars * 0.75 : CONTEXT_CHECKPOINT_TARGET_CHARS;
-  let reportedPromptTokens = opts.lastPromptTokens && opts.lastPromptTokens > 0 ? opts.lastPromptTokens : undefined;
+  let reportedPromptTokens = opts.lastPromptTokens && opts.lastPromptTokens > 0 ? opts.lastPromptTokens : session?.lastReportedPromptTokens();
   // Callers may omit the window (TUI catalog not loaded yet, subagents, evals); resolve it from the provider before ever falling back to the legacy budget.
   let windowResolved = contextWindowTokens !== undefined;
   const resolveContextWindow = async (): Promise<void> => {
@@ -601,7 +601,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     usage = addUsage(usage, stepUsage);
     ledger.record(stepUsage);
     opts.onStepUsage?.({ ...stepUsage, lastPromptTokens });
-    session?.appendUsage(stepUsage);
+    session?.appendUsage(lastPromptTokens !== undefined ? { ...stepUsage, lastPromptTokens } : stepUsage);
     lastText = response.content;
 
     const assistant: Message = {

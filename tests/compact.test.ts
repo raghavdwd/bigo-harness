@@ -287,6 +287,30 @@ it("compacts when provider-reported tokens pass 80%, even if chars/4 understates
   expect(mainCall.some((message) => typeof message.content === "string" && message.content.includes("compact summary"))).toBe(true);
 });
 
+it("seeds the reported-token gate from session usage on resume", async () => {
+  const session = new SessionStore("compaction-reported-resume");
+  for (let i = 0; i < 12; i++) session.appendMessage(spam(30_000));
+  session.appendUsage({ promptTokens: 9000, completionTokens: 10, lastPromptTokens: 9000 });
+  const compactionEvents: boolean[] = [];
+  const result = await runAgent({
+    provider: {
+      async stream() {
+        return { content: "done", toolCalls: [] };
+      },
+    },
+    model: "fake",
+    cwd: dir,
+    task: "follow up",
+    systemPrompt: "system",
+    permission: async () => true,
+    session,
+    contextWindowTokens: 100_000,
+    onCompaction: (active) => compactionEvents.push(active),
+  });
+  expect(result.text).toContain("done");
+  expect(compactionEvents).not.toContain(true);
+});
+
 it("auto-compacts once the prompt passes 80% of a known window", async () => {
   const session = new SessionStore("compaction-window-above");
   for (let i = 0; i < 6; i++) session.appendMessage(spam(30_000));

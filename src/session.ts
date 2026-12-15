@@ -324,6 +324,30 @@ export class SessionStore {
     return total;
   }
 
+  /** Last provider-reported prompt size since the last compaction/clear/rewind; seeds the 80% compaction gate on resume. */
+  lastReportedPromptTokens(): number | undefined {
+    let lines: string[];
+    try {
+      lines = fs.readFileSync(this.file, "utf8").split("\n");
+    } catch {
+      return undefined;
+    }
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const event = JSON.parse(lines[i]) as { type?: string; usage?: Usage };
+        if (event.type === "compaction" || event.type === "clear" || event.type === "rewind") return undefined;
+        if (event.type !== "usage") continue;
+        const candidate = event.usage?.lastPromptTokens && event.usage.lastPromptTokens > 0
+          ? event.usage.lastPromptTokens
+          : event.usage?.promptTokens;
+        if (candidate !== undefined && Number.isFinite(candidate) && candidate > 0) return candidate;
+      } catch {
+        // Skip corrupt lines.
+      }
+    }
+    return undefined;
+  }
+
   appendCompaction(beforeCount: number, summary: Message, tail: Message[]): void {
     this.append({
       type: "compaction",
