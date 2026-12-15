@@ -87,6 +87,7 @@ export async function compactSession(
   session: SessionStore,
   opts: { provider: Provider; model: string; signal?: AbortSignal; keepRecentChars?: number },
 ): Promise<CompactSessionResult | null> {
+  if (opts.signal?.aborted) return null;
   const messages = session.loadContextMessages();
   const boundary = compactionBoundary(messages, opts.keepRecentChars ?? SUMMARY_KEEP_RECENT_CHARS);
   if (boundary <= 0) return null;
@@ -112,6 +113,7 @@ export async function compactSession(
   } catch {
     summary = "";
   }
+  if (opts.signal?.aborted) return null;
   const summarized = Boolean(summary);
   const summaryMessage = makeSummaryMessage(summary || mechanicalSummary(span));
   session.appendCompaction(boundary, summaryMessage, tail);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import type { ModelInfo } from "../agent/types.js";
+import type { ModelInfo, RequestMetrics } from "../agent/types.js";
 import { useTheme } from "./theme.js";
 import type { ProviderDef, ProviderStatus } from "../providers/registry.js";
 
@@ -21,7 +21,7 @@ export function filterModels(models: ModelInfo[], query: string): ModelInfo[] {
 }
 
 export { windowRange } from "./state.js";
-import { windowRange } from "./state.js";
+import { formatContextFill, formatTokens, windowRange } from "./state.js";
 
 export function formatContext(ctx?: number): string {
   if (!ctx) return "";
@@ -51,6 +51,8 @@ export interface ModelPickerProps {
   currentProviderId: string;
   currentModel: string;
   loadModels: (providerId: string) => Promise<ModelInfo[]>;
+  getRequestMetrics?: (providerId: string, model: string) => RequestMetrics | undefined;
+  getContextWindowOverride?: (providerId: string, model: string) => number | undefined;
   onSelect: (providerId: string, model: string) => void;
   /** Called when the user tries to use a provider that has no API key yet. */
   onRequestApiKey?: (def: ProviderDef) => void;
@@ -67,6 +69,8 @@ export function ModelPicker({
   currentProviderId,
   currentModel,
   loadModels,
+  getRequestMetrics,
+  getContextWindowOverride,
   onSelect,
   onRequestApiKey,
   suggestedModel,
@@ -263,7 +267,14 @@ export function ModelPicker({
           )}
           {filteredModels.slice(mStart, mEnd).map((m, j) => {
             const i = mStart + j;
-            const meta = [formatContext(m.contextLength), formatPricing(m)].filter(Boolean).join(" · ");
+            const latest = modelsState ? getRequestMetrics?.(modelsState.providerId, m.id) : undefined;
+            const request = latest?.model === m.id ? latest : undefined;
+            const override = modelsState ? getContextWindowOverride?.(modelsState.providerId, m.id) : undefined;
+            const meta = [
+              `ctx ${formatContextFill(request, override ?? m.contextLength)}`,
+              request?.cachedTokens === undefined ? "" : `cache ${formatTokens(request.cachedTokens)}`,
+              formatPricing(m),
+            ].filter(Boolean).join(" · ");
             return (
               <Box key={m.id} backgroundColor={i === mIdx ? col.selectionBg : undefined} paddingX={1}>
                 <Text color={col.text}>

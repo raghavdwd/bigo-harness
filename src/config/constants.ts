@@ -26,6 +26,7 @@ export const USER_CORRECTION_REMINDER_COUNT = 3;
 export const MEMORY_INDEX_MAX_LINES = 200;
 export const MEMORY_PROMPT_MAX_CHARS = 2_000;
 export const MEMORY_REFLECTION_USER_CHARS = 6_000;
+export const EVAL_MAX_STEPS = 15;
 export const CONTEXT_CHECKPOINT_TARGET_CHARS = 90_000;
 export const MODEL_TOOL_RESULT_CHARS = 8_000;
 export const COMPACT_KEEP_RECENT_TOOL_RESULTS = 6;
@@ -42,8 +43,6 @@ export const SUMMARY_MAX_CHARS = 16_000;
 export const CHARS_PER_TOKEN_ESTIMATE = 4;
 /** Auto-compact at a turn boundary once the estimated prompt size passes this fraction of the budget. */
 export const AUTO_COMPACT_PROMPT_FRACTION = 0.8;
-/** Fallback context window (tokens) for the ctx meter when the model doesn't report one. */
-export const DEFAULT_CONTEXT_TOKENS = 200_000;
 export const PERMISSION_PREVIEW_CHARS = 6_000;
 export const ARG_SUMMARY_CHARS = 160;
 export const DENIED_ARGS_PREVIEW_CHARS = 300;

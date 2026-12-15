@@ -310,11 +310,11 @@ describe("status bar thinking indicator", () => {
       }),
     );
 
-  it("shows think:<level> only when thinking is not off", () => {
+  it("shows the selected thinking level including off", () => {
     expect(bar("high")).toContain("think:high");
     expect(bar("low")).toContain("think:low");
-    expect(bar("off")).not.toContain("think:");
-    expect(bar()).not.toContain("think:");
+    expect(bar("off")).toContain("think:off");
+    expect(bar()).toContain("think:off");
   });
 });
 

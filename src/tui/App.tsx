@@ -1,16 +1,15 @@
 import path from "node:path";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Box, renderToString, Text, useApp, useBoxMetrics, useInput, useWindowSize, type DOMElement } from "ink";
-import type { ModelInfo, Provider } from "../agent/types.js";
+import { addUsage, readContextWindow, type ModelInfo, type Provider } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
-import { saveSelection } from "../config/userConfig.js";
+import { loadSelection, saveSelection } from "../config/userConfig.js";
 import { saveCredential } from "../config/credentials.js";
 import { getProviderDef, listProviderStatuses, type ProviderDef, type ProviderStatus } from "../providers/registry.js";
 import { nextThinkingLevel, parseThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "../thinking.js";
 import { listSessionsForProject, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
 import { CheckpointStore } from "../checkpoint.js";
-import { compactSession } from "../agent/compact.js";
 import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "../rewind.js";
 import { formatTodos } from "../todo.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
@@ -57,6 +56,7 @@ import {
   formatMaxSteps,
   formatUsageReport,
   parseMaxStepsArg,
+  requestKey,
   seedHistoryFromMessages,
   SLASH_COMMANDS,
   tuiReducer,
@@ -109,7 +109,7 @@ Keyboard shortcuts
 
 Commands
   Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /mcp · /rewind <n> · /undo · /clear · /exit
-  Model and settings        /providers · /provider · /model · /permissions · /theme · /thinking [level]
+  Model and settings        /providers · /provider · /model · /context · /permissions · /theme · /thinking [level]
   Project                   /init · /instructions · /tools · /tasks · /skills
   Memory and skills         /remember · /memory · /learning · /learn
 
@@ -126,8 +126,8 @@ export function App(props: AppProps) {
   const modelRef = useRef(model);
   modelRef.current = model;
 
-  // Per-model context window for the ctx meter (undefined = 200k fallback).
-  const [contextLength, setContextLength] = useState<number | undefined>(undefined);
+  const [catalog, setCatalog] = useState<{ providerId: string; models: ModelInfo[] }>();
+  const [contextWindows, setContextWindows] = useState(() => loadSelection().contextWindows ?? {});
 
   const [providerId, setProviderId] = useState(props.initialProviderId);
   const providerRef = useRef(providerId);
@@ -257,10 +257,10 @@ export function App(props: AppProps) {
   }, [props.backgroundTasks]);
 
   useEffect(() => {
-    if (!state.running && !bgTasks.some((t) => t.status === "running") && !subagents.some((t) => t.status === "running") && !subagentBarFocused && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
+    if (!state.running && !state.compacting && !bgTasks.some((t) => t.status === "running") && !subagents.some((t) => t.status === "running") && !subagentBarFocused && !pickerOpen && !themePickerOpen && !sessionPickerOpen && !permissionsPickerOpen && !skillsPickerOpen) return;
     const id = setInterval(() => setTick((t) => t + 1), 100);
     return () => clearInterval(id);
-  }, [state.running, bgTasks, subagents, subagentBarFocused, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
+  }, [state.running, state.compacting, bgTasks, subagents, subagentBarFocused, pickerOpen, themePickerOpen, sessionPickerOpen, permissionsPickerOpen, skillsPickerOpen]);
 
   const loadModels = useCallback(
     async (id: string): Promise<ModelInfo[]> => {
@@ -275,7 +275,7 @@ export function App(props: AppProps) {
         throw err;
       }
     },
-    [props],
+    [props.getProvider, providerStatuses],
   );
 
   const openModelPicker = () => {
@@ -297,16 +297,26 @@ export function App(props: AppProps) {
     (async () => {
       try {
         const models = await loadModels(providerId);
-        const found = models.find((m) => m.id === model);
-        if (!cancelled) setContextLength(found?.contextLength);
+        if (!cancelled) setCatalog({ providerId, models });
       } catch {
-        if (!cancelled) setContextLength(undefined);
+        if (!cancelled) setCatalog({ providerId, models: [] });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [providerId, model, loadModels]);
+  }, [providerId, loadModels]);
+
+  const selectionKey = requestKey(providerId, model);
+  const request = state.recentRequest?.selection === selectionKey
+    ? state.recentRequest.metrics
+    : state.requests[selectionKey];
+  const reasoningStyle = getProviderDef(providerId)?.reasoningStyle;
+  const displayModel = request?.model ?? model;
+  const contextOverride = contextWindows[requestKey(providerId, displayModel)];
+  const contextLength = contextOverride ?? (catalog?.providerId === providerId
+    ? catalog.models.find((m) => m.id === displayModel)?.contextLength
+    : undefined);
 
   const setProviderOnly = (id: string): boolean => {
     const status = providerStatuses.find((s) => s.def.id === id);
@@ -414,6 +424,7 @@ export function App(props: AppProps) {
     const multiline = raw.includes("\n");
     const trimmed = raw.trim();
     if (!trimmed && !images.length) return;
+    if (runner.isCompacting()) return "Wait for context compaction to finish.";
     if (state.pendingPermission || state.pendingQuestion) return "Respond to the prompt above first.";
     if (runner.isRunning()) {
       if (images.length || (!multiline && trimmed.startsWith("/"))) {
@@ -637,6 +648,39 @@ export function App(props: AppProps) {
             });
           }
           return;
+        case "/context": {
+          if (!arg) {
+            const format = (value?: number) => value === undefined ? "unknown" : value.toLocaleString("en-US");
+            dispatch({
+              type: "system",
+              text: [
+                `${providerId} · ${displayModel}`,
+                `Context input ${request?.estimated ? "~" : ""}${format(request?.promptTokens)} / ${format(contextLength)} tokens${contextOverride ? " (limit override)" : ""}`,
+                `Cache reads ${format(request?.cachedTokens)} · writes ${format(request?.cacheCreationTokens)}`,
+                "Use /context <tokens> to set the selected model's display limit or /context auto to use provider metadata.",
+              ].join("\n"),
+            });
+          } else {
+            const tokens = /^\d+$/.test(arg) ? readContextWindow(arg) : undefined;
+            if (arg !== "auto" && tokens === undefined) {
+              dispatch({ type: "system", text: "Usage: /context [positive token count | auto]" });
+              return;
+            }
+            const key = requestKey(providerRef.current, modelRef.current);
+            const next = { ...contextWindows };
+            if (tokens === undefined) delete next[key];
+            else next[key] = tokens;
+            saveSelection({ contextWindows: next });
+            setContextWindows(next);
+            dispatch({
+              type: "system",
+              text: tokens === undefined
+                ? `Using provider context metadata for ${modelRef.current}.`
+                : `Context display limit for ${modelRef.current} set to ${tokens.toLocaleString("en-US")} tokens.`,
+            });
+          }
+          return;
+        }
         case "/thinking": {
           if (!arg) {
             dispatch({
@@ -908,19 +952,14 @@ export function App(props: AppProps) {
           return;
         }
         case "/compact": {
-          dispatch({ type: "system", text: "Compacting context…" });
-          void compactSession(activeSession, {
-            provider: props.getProvider(providerRef.current),
-            model: modelRef.current,
-          })
+          void runner.compact()
             .then((result) => {
               dispatch({
                 type: "system",
-                text: !result
-                  ? "(nothing to compact yet — context is still small)"
-                  : `Context compacted · freed ~${Math.round(result.savedChars / 4).toLocaleString()} tokens${result.summarized ? " (model summary)" : " (mechanical fallback)"}`,
+                text: result === undefined ? "Compaction interrupted."
+                  : result === null ? "(nothing to compact yet — context is still small)"
+                    : `Context compacted · freed ~${Math.round(result.savedChars / 4).toLocaleString()} tokens${result.summarized ? " (model summary)" : " (mechanical fallback)"}`,
               });
-              if (result?.usage) dispatch({ type: "usage_recorded", usage: result.usage });
             })
             .catch((err) => dispatch({ type: "system", text: `Compact failed: ${(err as Error).message}` }));
           return;
@@ -1105,7 +1144,7 @@ export function App(props: AppProps) {
       if (id) dispatch({ type: "system", text: `Moved ${id} to background (Ctrl+B). It keeps running; you'll be notified when it finishes.` });
       return;
     }
-    if (!modalOpen && state.running && key.ctrl && input === "c") runner.abort();
+    if (!modalOpen && (state.running || state.compacting) && key.ctrl && input === "c") runner.abort();
   });
 
   useTranscriptMouse(props.alternateScreen && mouseEnabled, (direction) => {
@@ -1226,6 +1265,8 @@ export function App(props: AppProps) {
           currentProviderId={providerId}
           currentModel={model}
           loadModels={loadModels}
+          getRequestMetrics={(id, name) => state.requests[requestKey(id, name)]}
+          getContextWindowOverride={(id, name) => contextWindows[requestKey(id, name)]}
           onSelect={applySelection}
           onRequestApiKey={(def) => setApiKeyDef(def)}
           suggestedModel={routingHint?.model}
@@ -1249,7 +1290,7 @@ export function App(props: AppProps) {
           </Box>
         )}
         <InputBox
-          disabled={searchBlocked || searchVisible || subagentBarFocused}
+          disabled={searchBlocked || searchVisible || subagentBarFocused || (state.compacting && !state.running)}
           placeholder={
             subagentBarFocused
               ? "Subagents focused — ↑↓ select · Enter view · x/Ctrl-C stop · Esc back"
@@ -1259,6 +1300,8 @@ export function App(props: AppProps) {
                 ? "Close the picker (Esc) to type"
                 : state.pendingPermission
                   ? "Waiting for permission…"
+                  : state.compacting && !state.running
+                    ? "Ctrl+C to stop compaction"
                   : state.running
                     ? "Enter to queue a message · Esc twice or Ctrl-C to stop"
                     : showStartupHints ? "Type a message" : "Type a message, / for commands"
@@ -1287,16 +1330,18 @@ export function App(props: AppProps) {
       )}
       <StatusBar
         running={state.running}
+        compacting={state.compacting}
         reviewingSteps={reviewingSteps}
         elapsedMs={elapsedMs}
         tick={tick}
         model={model}
         providerId={providerId}
-        usage={state.usage}
-        lastPromptTokens={state.lastPromptTokens}
+        usage={state.liveUsage ? addUsage(state.usage, state.liveUsage) : state.usage}
+        request={request}
         contextWindow={contextLength}
         permissionMode={permissionMode}
         thinkingLevel={thinkingLevel}
+        thinkingSupported={Boolean(reasoningStyle && reasoningStyle !== "none")}
         keyMissing={keyMissing}
         showFullResults={showFullResults}
         scrolled={scrollTop < maxScrollTop}

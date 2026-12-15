@@ -282,7 +282,8 @@ describe("skill distillation (phase 2)", () => {
 describe("prompt optimization (phase 3)", () => {
   it("versions prompts per project with rollback and no cross-project leakage", () => {
     const other = path.join(home, "other-proj");
-    fs.mkdirSync(other, { recursive: true });
+    fs.mkdirSync(path.join(cwd, ".git"));
+    fs.mkdirSync(path.join(other, ".git"), { recursive: true });
     expect(savePromptVersion("Always verify with tests", cwd, env)).toBe(1);
     expect(savePromptVersion("Second addendum with more rules", cwd, env)).toBe(2);
     expect(listPromptVersions(cwd, env)).toEqual([1, 2]);

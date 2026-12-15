@@ -10,6 +10,7 @@ export interface SavedSelection {
   thinkingLevel?: string;
   permissionMode?: string;
   bashAllowlist?: string[];
+  contextWindows?: Record<string, number>;
 }
 
 export function userConfigFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -27,6 +28,11 @@ export function loadSelection(env: NodeJS.ProcessEnv = process.env): SavedSelect
       ...(typeof parsed.theme === "string" ? { theme: parsed.theme } : {}),
       ...(typeof parsed.thinkingLevel === "string" ? { thinkingLevel: parsed.thinkingLevel } : {}),
       ...(typeof parsed.permissionMode === "string" ? { permissionMode: parsed.permissionMode } : {}),
+      ...(parsed.contextWindows && typeof parsed.contextWindows === "object"
+        ? { contextWindows: Object.fromEntries(Object.entries(parsed.contextWindows).filter(
+          ([, tokens]) => Number.isSafeInteger(tokens) && tokens > 0,
+        )) }
+        : {}),
       ...(Array.isArray(parsed.bashAllowlist)
         ? {
             bashAllowlist: [

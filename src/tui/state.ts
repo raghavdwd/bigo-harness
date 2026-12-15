@@ -4,7 +4,7 @@ import {
   RESULT_PREVIEW_CHARS,
   RESULT_PREVIEW_LINES,
 } from "../config/constants.js";
-import { addUsage, type AskQuestionRequest, type Message, type Usage } from "../agent/types.js";
+import { addUsage, type AskQuestionRequest, type Message, type RequestMetrics, type Usage } from "../agent/types.js";
 import type { CompletedTurn } from "../session.js";
 
 export type ToolStatus = "running" | "done" | "error";
@@ -64,8 +64,10 @@ export interface TuiState {
   pendingPermission: PendingPermission | null;
   pendingQuestion: PendingQuestion | null;
   usage: UsageTotals;
-  /** Prompt tokens of the most recent single provider request (ctx meter). */
-  lastPromptTokens?: number;
+  liveUsage?: Usage;
+  requests: Record<string, RequestMetrics>;
+  recentRequest?: { selection: string; metrics: RequestMetrics };
+  compacting: boolean;
   nextId: number;
   /** Ghost follow-up suggestion shown in the empty input box. */
   suggestion: string | null;
@@ -81,6 +83,8 @@ export function createInitialState(): TuiState {
     pendingPermission: null,
     pendingQuestion: null,
     usage: { promptTokens: 0, completionTokens: 0 },
+    requests: {},
+    compacting: false,
     nextId: 1,
     suggestion: null,
     suggestionDismissed: false,
@@ -115,9 +119,15 @@ export type TuiAction =
   | { type: "turn_done"; usage: UsageTotals; interrupted?: boolean; completed?: { finalText: string; elapsedMs: number } }
   | { type: "usage_recorded"; usage: UsageTotals }
   | { type: "step_usage"; usage: UsageTotals }
+  | { type: "request_metrics"; providerId: string; selectedModel: string; metrics: RequestMetrics }
+  | { type: "compaction"; active: boolean; resetMetrics?: boolean }
   | { type: "turn_error"; message: string; usage?: UsageTotals }
   | { type: "load_transcript"; entries: Entry[]; nextId: number; usage?: UsageTotals }
   | { type: "clear_context" };
+
+export function requestKey(providerId: string, model: string): string {
+  return JSON.stringify([providerId, model]);
+}
 
 function previewResult(result: string): string {
   const lines = result.split("\n").slice(0, RESULT_PREVIEW_LINES);
@@ -506,7 +516,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         pendingPermission: null,
         pendingQuestion: null,
         usage: addUsage(state.usage, action.usage),
-        lastPromptTokens: action.usage.lastPromptTokens ?? state.lastPromptTokens,
+        liveUsage: undefined,
         suggestion: null,
         suggestionDismissed: false,
       };
@@ -516,8 +526,22 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
     case "step_usage":
       return {
         ...state,
-        usage: addUsage(state.usage, action.usage),
-        lastPromptTokens: action.usage.lastPromptTokens ?? action.usage.promptTokens ?? state.lastPromptTokens,
+        liveUsage: addUsage(state.liveUsage ?? { promptTokens: 0, completionTokens: 0 }, action.usage),
+      };
+    case "request_metrics":
+      return {
+        ...state,
+        recentRequest: { selection: requestKey(action.providerId, action.selectedModel), metrics: action.metrics },
+        requests: action.metrics.pending ? state.requests : {
+          ...state.requests,
+          [requestKey(action.providerId, action.metrics.model)]: action.metrics,
+        },
+      };
+    case "compaction":
+      return {
+        ...state,
+        compacting: action.active,
+        ...(action.resetMetrics && { requests: {}, recentRequest: undefined }),
       };
     case "turn_error": {
       const id = nextId();
@@ -532,6 +556,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         pendingPermission: null,
         pendingQuestion: null,
         usage: action.usage ?? state.usage,
+        liveUsage: undefined,
         suggestion: null,
         suggestionDismissed: false,
       };
@@ -546,6 +571,9 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         pendingPermission: null,
         pendingQuestion: null,
         usage: action.usage ?? { promptTokens: 0, completionTokens: 0 },
+        liveUsage: undefined,
+        requests: {},
+        recentRequest: undefined,
         nextId: action.nextId,
         suggestion: null,
         suggestionDismissed: false,
@@ -555,6 +583,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         ...state,
         active: [],
         pendingPermission: null,
+        requests: {},
+        recentRequest: undefined,
       };
   }
 }
@@ -622,6 +652,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/theme", description: "list or switch UI theme" },
   { name: "/permissions", description: "permission mode (ask/accept-edits/yolo/plan)" },
   { name: "/thinking", description: "thinking level: off|low|medium|high (Ctrl+T cycles)" },
+  { name: "/context", description: "inspect context usage or set a model's context display limit" },
   { name: "/model", description: "pick model (picker) or /model <id>" },
   { name: "/mouse", description: "toggle mouse reporting (off = terminal text selection)" },
   { name: "/mcp", description: "list MCP servers, approve/reconnect" },
@@ -734,6 +765,12 @@ export function formatTokens(n: number): string {
   if (n < 999_500) return `${Math.round(n / 1000)}k`;
   if (n < 9_950_000) return `${(n / 1e6).toFixed(1)}M`;
   return `${Math.round(n / 1e6)}M`;
+}
+
+export function formatContextFill(request?: RequestMetrics, window?: number): string {
+  const used = request?.promptTokens;
+  const count = used === undefined ? "?" : `${request?.estimated ? "~" : ""}${formatTokens(used)}`;
+  return `${count}/${window ? formatTokens(window) : "?"}`;
 }
 
 /** Whole-percent cache hit rate of prompt tokens; undefined when unreported or no prompt tokens yet. */

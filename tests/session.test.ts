@@ -8,6 +8,7 @@ import type { Provider, ProviderMessage } from "../src/agent/types.js";
 import { MODEL_TOOL_RESULT_CHARS } from "../src/config/constants.js";
 import { countOccurrences, truncate } from "../src/util.js";
 import { entriesFromMessages } from "../src/tui/state.js";
+import { deriveTodos } from "../src/todo.js";
 
 let home: string;
 beforeEach(() => {
@@ -109,7 +110,7 @@ describe("session store", () => {
     expect(resumed.loadUsage().promptTokens).toBeGreaterThanOrEqual(800);
     resumed.append({ type: "clear" });
     expect(resumed.loadContextMessages()).toEqual([]);
-    expect(resumed.loadUsage().costUsd).toBe(0.004);
+    expect(resumed.loadUsage().costUsd).toBe(0.006);
   });
 
   it("drops orphaned tool results from compacted context replay", () => {
@@ -129,6 +130,27 @@ describe("session store", () => {
     expect(context.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
     expect(context.some((m) => m.tool_call_id === "call_orphan")).toBe(false);
     expect(context.at(-1)?.tool_call_id).toBe("call_kept");
+  });
+
+  it("keeps todos derivable from the full transcript after compaction (restart)", () => {
+    const session = new SessionStore("todo-restart");
+    session.appendMessage({ role: "user", content: "do the work" });
+    session.appendMessage({
+      role: "assistant",
+      content: null,
+      tool_calls: [{
+        id: "c1", type: "function",
+        function: { name: "todo", arguments: JSON.stringify({ action: "add", text: "Persist me" }) },
+      }],
+    });
+    session.appendMessage({ role: "tool", content: "ok", tool_call_id: "c1", name: "todo" });
+    session.appendCompaction(2, { role: "user", content: "summary" }, [{ role: "user", content: "continue" }]);
+
+    const reopened = new SessionStore("todo-restart");
+    expect(deriveTodos(reopened.loadContextMessages()).items).toEqual([]);
+    expect(deriveTodos(reopened.loadMessages()).items).toEqual([
+      { id: 1, text: "Persist me", status: "pending" },
+    ]);
   });
 
   it("lists only sessions recorded for the given directory", () => {

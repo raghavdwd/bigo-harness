@@ -85,6 +85,13 @@ describe("StreamAssembler", () => {
       usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 700, cache_creation_input_tokens: 200 },
     });
     expect(anthropicStyle.build().usage).toMatchObject({ promptTokens: 1000, completionTokens: 50, cachedTokens: 700, uncachedTokens: 100, cacheCreationTokens: 200 });
+
+    const responsesStyle = new StreamAssembler();
+    responsesStyle.apply({ usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 300 } } });
+    responsesStyle.apply({ usage: { output_tokens: 50 } });
+    expect(responsesStyle.build().usage).toMatchObject({ promptTokens: 1000, completionTokens: 50, cachedTokens: 300, uncachedTokens: 700 });
+    responsesStyle.apply({ usage: { input_tokens_details: { cached_tokens: 0 } } });
+    expect(responsesStyle.build().usage).toMatchObject({ cachedTokens: 0, cacheAccountedPromptTokens: 1000 });
   });
 });
 
@@ -273,16 +280,21 @@ describe("prompt_cache_key", () => {
     p.setThinkingLevel("medium");
     const out = await p.stream("m", sys, tools, () => {});
     expect(out.content).toBe("ok");
+    expect(out.thinking).toEqual({ requested: "medium", sent: "rejected" });
     expect(bodies[0].reasoning_effort).toBe("medium");
     // First retry drops the cache key, second drops the thinking field.
     expect(bodies[1].reasoning_effort).toBe("medium");
     expect(bodies[2]).not.toHaveProperty("reasoning_effort");
     expect(bodies[2]).not.toHaveProperty("prompt_cache_key");
 
+    const accepted = await p.stream("other-model", sys, tools, () => {});
+    expect(accepted).toMatchObject({ model: "other-model", thinking: { requested: "medium", sent: "medium" } });
+    expect(bodies[3].reasoning_effort).toBe("medium");
+
     // Re-setting the level re-enables sending (and the gateway now accepts it).
     p.setThinkingLevel("high");
     await p.stream("m", sys, tools, () => {});
-    expect(bodies[3].reasoning_effort).toBe("high");
+    expect(bodies[4].reasoning_effort).toBe("high");
   });
 
   it("surfaces the error when the retry without the key also fails", async () => {

@@ -8,6 +8,7 @@ import {
   type PermissionRequest,
   type Pricing,
   type Provider,
+  type RequestMetrics,
   type Usage,
 } from "./types.js";
 import type { Message } from "./types.js";
@@ -108,6 +109,7 @@ export interface CompactResult {
   savedChars: number;
   /** True when the summary came from the model. */
   summarized: boolean;
+  modelResponded: boolean;
   usage?: Usage;
 }
 
@@ -131,6 +133,7 @@ export async function compactConversation(
   const beforeChars = totalChars(messages);
   let summary = "";
   let usage: Usage | undefined;
+  let modelResponded = false;
   if (opts.provider && opts.model && span.length) {
     try {
       const res = await opts.provider.stream(
@@ -145,6 +148,7 @@ export async function compactConversation(
         opts.signal,
       );
       usage = res.usage;
+      modelResponded = true;
       summary = res.content.trim();
     } catch {
       summary = "";
@@ -152,7 +156,7 @@ export async function compactConversation(
   }
   const summarized = Boolean(summary);
   const out = span.length ? [makeSummaryMessage(summary || mechanicalSummary(span)), ...tail] : [...tail];
-  return { messages: out, savedChars: Math.max(0, beforeChars - totalChars(out)), summarized, usage };
+  return { messages: out, savedChars: Math.max(0, beforeChars - totalChars(out)), summarized, modelResponded, usage };
 }
 
 interface CallTracker {
@@ -258,6 +262,8 @@ export interface RunAgentOptions {
   onText?: (delta: string) => void;
   /** Fired after each provider step with that step's usage (live ctx meter). */
   onStepUsage?: (usage: Usage) => void;
+  onRequestMetrics?: (metrics: RequestMetrics) => void;
+  onCompaction?: (active: boolean) => void;
   onImageWarning?: (message: string) => void;
   onToolCall?: (name: string, args: Record<string, unknown>, callId: string) => void;
   onToolResult?: (name: string, result: string, isError: boolean, callId: string) => void;
@@ -334,6 +340,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     };
   };
   let lastText = "";
+  const budgetStopText = () =>
+    `${lastText}\n[stopped: cost budget $${ledger.maxCostUsd} exceeded ($${ledger.spendUsd.toFixed(6)} spent)]`.trim();
   const callTracker: CallTracker = { lastKey: null, count: 0, recent: [], fileEdits: new Map() };
   const progress: ProgressTracker = {
     readsSinceMutation: 0,
@@ -408,10 +416,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       return result(`${lastText}\n[interrupted]`.trim(), step - 1, true);
     }
     if (ledger.exceeded()) {
-      return result(
-        `${lastText}\n[stopped: cost budget $${ledger.maxCostUsd} exceeded ($${ledger.spendUsd.toFixed(6)} spent)]`.trim(),
-        step - 1,
-      );
+      return result(budgetStopText(), step - 1);
     }
     // Deliver finished background-subagent results into the parent context.
     if ((opts.agentDepth ?? 0) === 0 && opts.subagentManager) {
@@ -462,21 +467,25 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       const keepRecentChars = Math.max(0, SUMMARY_KEEP_RECENT_CHARS - totalChars(active));
       const boundary = compactionBoundary(historyOnly, keepRecentChars);
       if (boundary > 0) {
+        opts.onCompaction?.(true);
         const compacted = await compactConversation(historyOnly, {
           provider: opts.provider,
           model: opts.model,
           signal: opts.signal,
           keepRecentChars,
-        });
-        if (compacted.usage) {
+        }).finally(() => opts.onCompaction?.(false));
+        if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step - 1, true);
+        if (compacted.modelResponded) {
           const priced = priceUsage(compacted.usage, opts.pricing);
           usage = addUsage(usage, priced);
           ledger.record(priced);
-          lastPromptTokens = compacted.usage.promptTokens;
+          opts.onStepUsage?.(priced);
+          session?.appendUsage(priced);
         }
         session?.appendCompaction(boundary, compacted.messages[0], [...compacted.messages.slice(1), ...active]);
         messages.splice(1, turnStart - 1, ...compacted.messages);
         turnStart = messages.length - active.length;
+        if (ledger.exceeded()) return result(budgetStopText(), step - 1);
       }
     }
     if (totalChars(messages) > CONTEXT_BUDGET_CHARS) {
@@ -514,6 +523,10 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     ].filter(Boolean).join(" ");
     if (warning && warning !== previousImageWarning) opts.onImageWarning?.(warning);
     previousImageWarning = warning;
+    const estimated = opts.onRequestMetrics && !outgoing.some((message) => message.imageUrls?.length)
+      ? estimatePromptTokens(outgoing) + Math.ceil(JSON.stringify(tools).length / CHARS_PER_TOKEN_ESTIMATE)
+      : undefined;
+    opts.onRequestMetrics?.({ model: opts.model, promptTokens: estimated, estimated: estimated !== undefined, pending: true });
     let response;
     try {
       if (smallModel && !smallContextWarned && totalChars(messages) > SMALL_MODEL_CONTEXT_CHARS) {
@@ -526,10 +539,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       if (opts.signal?.aborted) return result(`${lastText}\n[interrupted]`.trim(), step, true);
       throw err;
     }
-    const stepUsage = priceUsage(response.usage, opts.pricing);
+    const actualModel = response.model ?? opts.model;
+    lastPromptTokens = response.usage?.lastPromptTokens ?? (response.usage?.promptTokens || undefined);
+    opts.onRequestMetrics?.({
+      model: actualModel,
+      promptTokens: lastPromptTokens ?? estimated,
+      estimated: lastPromptTokens === undefined && estimated !== undefined,
+      cachedTokens: response.usage?.cachedTokens,
+      cacheCreationTokens: response.usage?.cacheCreationTokens,
+      thinking: response.thinking,
+    });
+    const pricing = actualModel === opts.model ? opts.pricing
+      : response.usage && response.usage.costUsd === undefined
+        ? await opts.provider.getPricing?.(actualModel).catch(() => undefined)
+        : undefined;
+    const stepUsage = priceUsage(response.usage, pricing);
     usage = addUsage(usage, stepUsage);
     ledger.record(stepUsage);
-    lastPromptTokens = stepUsage.promptTokens || lastPromptTokens;
     opts.onStepUsage?.({ ...stepUsage, lastPromptTokens });
     session?.appendUsage(stepUsage);
     lastText = response.content;

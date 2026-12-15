@@ -7,7 +7,7 @@ import {
   RETRY_BASE_MS,
   RETRY_MAX_MS,
 } from "../config/constants.js";
-import type { ModelInfo, Pricing, Provider, ProviderMessage, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
+import { readContextWindow, type ModelInfo, type Pricing, type Provider, type ProviderMessage, type ProviderResponse, type ToolCall, type ToolDefinition, type Usage } from "./types.js";
 import type { ReasoningStyle, ThinkingLevel } from "../thinking.js";
 import { repairOrphanedToolMessages } from "./context.js";
 
@@ -26,6 +26,7 @@ type StreamChunk = {
     output_tokens?: number;
     cost?: number;
     prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+    input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
     prompt_cache_hit_tokens?: number;
     prompt_cache_miss_tokens?: number;
     cache_read_input_tokens?: number;
@@ -60,30 +61,45 @@ export function repairToolArguments(raw: string): string {
   try { JSON.parse(s); return s; } catch { return trimmed; }
 }
 
+export function normalizeUsage(usage: NonNullable<StreamChunk["usage"]>): Usage {
+  const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.input_tokens_details?.cached_tokens ??
+    usage.prompt_cache_hit_tokens ?? usage.cache_read_input_tokens;
+  const cacheCreationTokens = usage.prompt_tokens_details?.cache_write_tokens ?? usage.input_tokens_details?.cache_write_tokens ??
+    usage.cache_creation_input_tokens;
+  const separateCache = usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined;
+  const promptTokens = usage.prompt_tokens ?? (usage.input_tokens !== undefined
+    ? usage.input_tokens + (separateCache ? (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) : 0)
+    : (usage.prompt_cache_miss_tokens ?? 0) + (cachedTokens ?? 0) + (cacheCreationTokens ?? 0));
+  const uncachedTokens = usage.prompt_cache_miss_tokens ??
+    (cachedTokens === undefined && cacheCreationTokens === undefined ? undefined
+      : Math.max(0, promptTokens - (cachedTokens ?? 0) - (cacheCreationTokens ?? 0)));
+  return {
+    promptTokens,
+    completionTokens: usage.completion_tokens ?? usage.output_tokens ?? 0,
+    ...(cachedTokens !== undefined ? { cachedTokens, cacheAccountedPromptTokens: promptTokens } : {}),
+    ...(uncachedTokens !== undefined ? { uncachedTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(typeof usage.cost === "number" ? { costUsd: usage.cost } : {}),
+  };
+}
+
 /** Accumulates streamed text and fragmented tool calls from an OpenAI-compatible SSE stream. */
 export class StreamAssembler {
   content = "";
   usage?: Usage;
   finishReason?: string;
+  private rawUsage?: StreamChunk["usage"];
   private calls = new Map<number, { id: string; name: string; args: string }>();
 
   apply(chunk: StreamChunk, onText?: (delta: string) => void): void {
     if (chunk.usage) {
-      const usage = chunk.usage;
-      const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cache_read_input_tokens;
-      const cacheCreationTokens = usage.prompt_tokens_details?.cache_write_tokens ?? usage.cache_creation_input_tokens;
-      const promptTokens = usage.prompt_tokens ??
-        ((usage.input_tokens ?? usage.prompt_cache_miss_tokens ?? 0) + (cachedTokens ?? 0) + (cacheCreationTokens ?? 0));
-      const uncachedTokens = usage.prompt_cache_miss_tokens ??
-        (cachedTokens === undefined ? undefined : Math.max(0, promptTokens - cachedTokens - (cacheCreationTokens ?? 0)));
-      this.usage = {
-        promptTokens,
-        completionTokens: usage.completion_tokens ?? usage.output_tokens ?? 0,
-        ...(cachedTokens !== undefined ? { cachedTokens, cacheAccountedPromptTokens: promptTokens } : {}),
-        ...(uncachedTokens !== undefined ? { uncachedTokens } : {}),
-        ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
-        ...(typeof chunk.usage.cost === "number" ? { costUsd: chunk.usage.cost } : {}),
+      this.rawUsage = {
+        ...this.rawUsage,
+        ...chunk.usage,
+        prompt_tokens_details: { ...this.rawUsage?.prompt_tokens_details, ...chunk.usage.prompt_tokens_details },
+        input_tokens_details: { ...this.rawUsage?.input_tokens_details, ...chunk.usage.input_tokens_details },
       };
+      this.usage = normalizeUsage(this.rawUsage);
     }
     const fr = chunk.choices?.[0]?.finish_reason;
     if (fr) this.finishReason = fr;
@@ -194,8 +210,7 @@ export class OpenAICompatibleProvider implements Provider {
   private promptCacheKey: string | false | undefined;
   private reasoningStyle: ReasoningStyle;
   private thinkingLevel: ThinkingLevel = "off";
-  private thinkingDropped = false;
-  private reasoningSent = false;
+  private rejectedThinking = new Set<string>();
   private pricingCache = new Map<string, Pricing | undefined>();
   private modelsCache?: Promise<ModelInfo[]>;
 
@@ -296,6 +311,7 @@ export class OpenAICompatibleProvider implements Provider {
         name?: string;
         context_length?: number;
         context_window?: number;
+        max_context_length?: number;
         pricing?: { prompt?: string; completion?: string; input_cache_read?: string; input_cache_write?: string };
         supported_endpoints?: string[];
       }[];
@@ -317,7 +333,7 @@ export class OpenAICompatibleProvider implements Provider {
         return {
           id: m.id,
           ...(m.name && m.name !== m.id ? { name: m.name } : {}),
-          ...((m.context_length ?? m.context_window) ? { contextLength: m.context_length ?? m.context_window } : {}),
+          contextLength: readContextWindow(m.context_length, m.context_window, m.max_context_length),
           ...(Number.isFinite(prompt) && Number.isFinite(completion)
             ? { pricing: {
                 promptPerToken: prompt, completionPerToken: completion,
@@ -335,16 +351,6 @@ export class OpenAICompatibleProvider implements Provider {
 
   setThinkingLevel(level: ThinkingLevel): void {
     this.thinkingLevel = level;
-    this.thinkingDropped = false;
-  }
-
-  private thinkingBodyFields(): Record<string, unknown> {
-    this.reasoningSent = false;
-    if (this.thinkingLevel === "off" || this.reasoningStyle === "none" || this.thinkingDropped) return {};
-    this.reasoningSent = true;
-    return this.reasoningStyle === "openrouter"
-      ? { reasoning: { effort: this.thinkingLevel } }
-      : { reasoning_effort: this.thinkingLevel };
   }
 
   async getPricing(model: string): Promise<Pricing | undefined> {
@@ -368,9 +374,10 @@ export class OpenAICompatibleProvider implements Provider {
   ): Promise<ProviderResponse> {
     const models = [model, ...(this.fallbackModel && this.fallbackModel !== model ? [this.fallbackModel] : [])];
     let lastErr: unknown;
+    const level = this.thinkingLevel;
     for (const m of models) {
       try {
-        return await this.streamWithRetries(m, messages, tools, onText, signal);
+        return await this.streamWithRetries(m, messages, tools, onText, level, signal);
       } catch (err) {
         lastErr = err;
         if (signal?.aborted) throw err;
@@ -386,11 +393,23 @@ export class OpenAICompatibleProvider implements Provider {
     messages: ProviderMessage[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
+    level: ThinkingLevel,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
+    const thinkingKey = JSON.stringify([model, level]);
+    let retryWithoutThinking = false;
     for (let attempt = 0; ; attempt++) {
+      const sent = level === "off" ? "off" : this.reasoningStyle === "none" ? "unsupported"
+        : retryWithoutThinking || this.rejectedThinking.has(thinkingKey) ? "rejected" : level;
+      const reasoning = sent !== "off" && sent !== "unsupported" && sent !== "rejected";
+      const hadCacheKey = this.promptCacheKey !== false;
       try {
-        return await this.streamOnce(model, messages, tools, onText, signal);
+        const fields = reasoning
+          ? (this.reasoningStyle === "openrouter" ? { reasoning: { effort: sent } } : { reasoning_effort: sent })
+          : {};
+        const response = await this.streamOnce(model, messages, tools, onText, fields, signal);
+        if (retryWithoutThinking) this.rejectedThinking.add(thinkingKey);
+        return { ...response, model, thinking: { requested: level, sent } };
       } catch (err) {
         const pErr =
           err instanceof ProviderError
@@ -399,13 +418,13 @@ export class OpenAICompatibleProvider implements Provider {
         // Some gateways reject unknown fields with a generic 400 that never names
         // prompt_cache_key: if we sent the key, drop it for this instance and
         // retry the same request without it (a genuinely bad request fails again).
-        if ((pErr.status === 400 || pErr.status === 422) && this.promptCacheKey !== false) {
+        if ((pErr.status === 400 || pErr.status === 422) && hadCacheKey) {
           this.promptCacheKey = false;
           continue;
         }
         // Same self-healing for thinking fields a gateway rejects outright.
-        if ((pErr.status === 400 || pErr.status === 422) && this.reasoningSent && !this.thinkingDropped) {
-          this.thinkingDropped = true;
+        if ((pErr.status === 400 || pErr.status === 422) && reasoning) {
+          retryWithoutThinking = true;
           continue;
         }
         if (!pErr.retryable || pErr.emitted || attempt >= this.maxRetries) throw pErr;
@@ -419,6 +438,7 @@ export class OpenAICompatibleProvider implements Provider {
     messages: ProviderMessage[],
     tools: ToolDefinition[],
     onText: (delta: string) => void,
+    thinkingFields: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     if (signal?.aborted) throw new ProviderError("Request aborted by user");
@@ -451,7 +471,7 @@ export class OpenAICompatibleProvider implements Provider {
           ...(this.reportStreamUsage ? { stream_options: { include_usage: true } } : {}),
           ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
           ...(this.temperature !== undefined ? { temperature: this.temperature } : {}),
-          ...this.thinkingBodyFields(),
+          ...thinkingFields,
         }),
         signal: controller.signal,
       });

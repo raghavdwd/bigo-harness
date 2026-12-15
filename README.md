@@ -165,6 +165,7 @@ Research-backed harness discipline (full report: [reports/Prompt engineering too
 - **Token budget:** leaner dynamic context (README excerpt 1.2k chars, tree ≤80 entries, skills catalog descriptions ≤120 chars, instruction files ≤4k each), trimmed tool descriptions, tool outputs capped at 12k chars, and mechanical history compaction — past ~120k chars of conversation, older tool results are truncated to 1k (recent 6 kept full; session files retain originals, re-read on demand).
 - **Prompt caching:** BigO loads the project tree and README through tools when needed. It keeps a stable prompt and appends to model history between compaction checkpoints. Tool results are limited to 8,000 characters in model context, while the transcript retains the original tool output. A context checkpoint is saved when history crosses the budget, so resuming reuses the same shortened history. On OpenRouter the system prompt also carries an ephemeral `cache_control` marker.
 - **Usage and cost:** `/usage` shows the session's reported cache reads, uncached input, cache writes, output, and cost. BigO records usage from turns, completed subagents, memory reflection, and suggestions when available. Estimates use cached-input and cache-write prices when the provider publishes them. Provider-reported costs take precedence. A new session starts a new usage total.
+- **TUI context meter:** the status bar shows the latest request's input tokens over the model's context limit, with cache reads and writes for that request. The model picker shows context limits and the most recent reading for each model used in the session. `~` marks an estimate and `?` marks unavailable data. Use `/context` for exact reported counts, `/context <tokens>` for a saved display override for the selected model, or `/context auto` to restore provider metadata. Automatic compaction and `/compact` show **Compacting context window…** while the summary runs.
 
 ## Self-learning (memory)
 
@@ -175,6 +176,17 @@ BigO learns per project, locally, in plain files you can audit:
 - **Your controls** — `/remember <text>` saves a lesson, `/memory` lists the index, and `/memory forget <text>` or `/memory clear` removes lessons. BigO reads the latest saved memory at the start of each turn and keeps it stable during that turn. Use `/memory refresh` to wait for pending reflection. Use `/learning on|off` to control new learning for the session, or disable it with `--no-learning` / `BIGO_LEARNING=0`.
 - **Skill distillation (Phase 2):** `/learn skill` (or `bigo --learn-skill`) analyzes recent successful episodes and drafts one reusable workflow into `.bigo/skills/<slug>/SKILL.md` through the normal diff-permission flow — learned skills then compete with hand-written ones in discovery. `/learn refine <name>` revises a project skill against recent episodes (minimal, evidence-backed edits, only for skills inside the working directory). If nothing is worth saving, it creates nothing.
 - **Offline prompt optimization (Phase 3, GEPA-lite):** `bigo learn --curate` turns recent successful episodes into eval tasks in `~/.bigo/evals/<project>.jsonl` (add a `"check": "<shell command>"` field to a line to score by exit code; without one, clean completion without tool errors passes). `bigo learn --optimize` runs the baseline and up to 3 model-proposed prompt addenda on the eval set inside throwaway copies of the project, and only offers to apply a variant that beats the baseline (more passes, ties broken by fewer tokens) — confirm interactively or with `--yes`. Winners are saved as versioned files under `~/.bigo/projects/<project>/prompts/` (`v1.md`, `v2.md`, …) with the active version tracked per project; `bigo learn --rollback` steps back. The active addendum loads below AGENTS.md/memory and above nothing else — your custom instructions still outrank it. `bigo learn --stats` prints per-model success/cost stats from episodes, and the model picker marks the best-history model for the current provider with `★ suggested`.
+
+### Instruction-following benchmarks
+
+```bash
+bigo learn --bench --provider <provider> --model <model>
+bigo learn --bench-json --provider <provider> --model <model> > benchmark.json
+```
+
+The suite tests a queued correction, a long file read, conversation compaction, and stale memory. It checks required reads, exact file contents and changed paths, and the model's final answer. Reports include the pass rate, individual failures, elapsed time, tokens, and known costs for the selected model. JSON reports use `null` when total cost is unavailable and include the unpriced request count. A failed case makes the command exit with status 1.
+
+Each case runs the real agent loop against a fresh temporary fixture with local file tools. Project instructions, existing memory, and fallback models are excluded. Pass `--instructions <text>` to compare a prompt change, `--max-steps <n>` to lower the 15-step cap per case, or `--max-cost <usd>` to share a measured-cost cap across the suite. The compaction case sends a synthetic long conversation and needs a model with enough input context for it.
 
 ## Skills
 
@@ -292,7 +304,7 @@ bigo --print "<task>"     stdout = model's text only (tools → stderr)
 
 REPL commands: `/help`, `/model [id]`, `/thinking [level]`, `/tools`, `/session`, `/rewind [<n>]`, `/undo`, `/clear`, `/exit`.
 
-**Thinking levels:** `/thinking <level>` (TUI and REPL) or **Ctrl+T** in the TUI cycles `off → low → medium → high`. The level is sent as `reasoning: {effort}` to OpenRouter and `reasoning_effort` to OpenAI/Groq/Together/DeepSeek/Command Code; Mistral/Ollama/LM Studio/custom don't accept it (nothing is sent). Gateways that reject the field get one automatic retry without it. The level persists in `~/.bigo/config.json` and shows in the status bar as `think:<level>`.
+**Thinking levels:** Use `/thinking <level>` in the TUI or REPL, or **Ctrl+T** in the TUI to cycle `off → low → medium → high`. `off` leaves the provider's default reasoning behavior in effect. The selected level persists in `~/.bigo/config.json`. The status bar shows the selection, any different setting used for the last request, and whether BigO omitted the setting because the backend lacks support or rejected it.
 System prompt includes the cwd, a shallow file tree, and `AGENTS.md`/`README.md` when present.
 
 ## Project structure

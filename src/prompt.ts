@@ -88,6 +88,8 @@ export interface BuildPromptOptions {
   includeSubagents?: boolean;
   /** List available skills. Default true. */
   includeSkills?: boolean;
+  /** Include discovered AGENTS.md files. Default true. */
+  includeInstructions?: boolean;
   /** Include the learned-memory index. Default true. */
   includeMemory?: boolean;
   /** Session's learned-memory snapshot. An empty string captures an empty index. */
@@ -208,7 +210,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     }
   }
 
-  const instructions = discoverInstructionFiles(cwd, env);
+  const instructions = opts.includeInstructions === false ? [] : discoverInstructionFiles(cwd, env);
   if (instructions.length) {
     parts.push(
       "",

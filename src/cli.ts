@@ -4,7 +4,7 @@ import { createElement } from "react";
 import readline from "node:readline";
 import { render } from "ink";
 import { runAgent } from "./agent/loop.js";
-import { priceUsage, type AskQuestionFn, type Provider } from "./agent/types.js";
+import { createCostLedger, priceUsage, type AskQuestionFn, type Provider } from "./agent/types.js";
 import {
   DEFAULT_MAX_STEPS,
   DEFAULT_RETRIES,
@@ -57,6 +57,7 @@ import {
 } from "./learning/memory.js";
 import { buildToolSummary, reflectAndSave } from "./learning/reflection.js";
 import { curateEvalTasks, evalsFile, loadEvalTasks } from "./learning/evals.js";
+import { INSTRUCTION_BENCHMARK_SUITE, runInstructionBenchmarks } from "./learning/instructionBenchmarks.js";
 import { optimizePrompts } from "./learning/optimize.js";
 import {
   getActivePromptVersion,
@@ -110,6 +111,8 @@ Options:
   --no-learning       disable self-learning (episode log + learned memory)
   --learn-skill       distill a reusable skill from recent episodes, then exit
   --learn-curate      curate eval tasks from successful episodes
+  learn --bench       run the instruction-following benchmarks for the selected model
+  learn --bench-json  run the benchmarks and emit a JSON report
   --learn-optimize    score prompt variants on the eval set; apply only on a win (--yes to skip confirm)
   --learn-stats       print per-model success/cost stats from episodes
   --learn-rollback    roll back the active optimized prompt to the previous version
@@ -147,6 +150,7 @@ interface Args {
   noLearning: boolean;
   learnSkill: boolean;
   learnCurate: boolean;
+  learnBench?: "text" | "json";
   learnOptimize: boolean;
   learnStats: boolean;
   learnRollback: boolean;
@@ -180,6 +184,8 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--no-learning") args.noLearning = true;
     else if (a === "--learn-skill") args.learnSkill = true;
     else if (a === "--learn-curate" || a === "--curate") args.learnCurate = true;
+    else if (a === "--bench") args.learnBench = "text";
+    else if (a === "--bench-json") args.learnBench = "json";
     else if (a === "--learn-optimize" || a === "--optimize") args.learnOptimize = true;
     else if (a === "--learn-stats" || a === "--stats") args.learnStats = true;
     else if (a === "--learn-rollback" || a === "--rollback") args.learnRollback = true;
@@ -307,7 +313,7 @@ async function main(): Promise<void> {
   const args = parseArgs(argv);
   if (
     args.task === "learn" &&
-    (args.learnCurate || args.learnOptimize || args.learnStats || args.learnRollback)
+    (args.learnCurate || args.learnBench || args.learnOptimize || args.learnStats || args.learnRollback)
   ) {
     args.task = undefined;
   }
@@ -370,7 +376,7 @@ async function main(): Promise<void> {
     return;
   }
   const missingChatGPT = Boolean(initialDef.usesChatGPTAuth && !isSignedInWithChatGPT(process.env));
-  if (missingChatGPT && (args.task || args.init || args.learnSkill || args.learnOptimize)) {
+  if (missingChatGPT && (args.task || args.init || args.learnSkill || args.learnBench || args.learnOptimize)) {
     console.error(
       `Not signed in with ChatGPT. Run \`bigo --chatgpt-login\` to connect your ChatGPT plan, ` +
         `or pick another provider with --provider (configured: ${
@@ -380,7 +386,7 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const missingKey = initialDef.requiresKey && !getEffectiveApiKey(initialDef);
-  if (missingKey && (args.task || args.init || args.learnSkill || args.learnOptimize)) {
+  if (missingKey && (args.task || args.init || args.learnSkill || args.learnBench || args.learnOptimize)) {
     console.error(
       `Missing ${initialDef.envKey} for provider ${initialDef.id}. Set ${initialDef.envKey} in your environment, ` +
         `pick another provider with --provider (configured: ${
@@ -418,7 +424,7 @@ async function main(): Promise<void> {
       p = createProvider(id, {
         timeoutMs: args.timeoutMs,
         maxRetries: args.retries,
-        fallbackModel: id === initialProviderId ? (args.fallbackModel ?? env.fallbackModel) : undefined,
+        fallbackModel: id === initialProviderId && !args.learnBench ? (args.fallbackModel ?? env.fallbackModel) : undefined,
       });
       p.setThinkingLevel?.(currentThinkingLevel);
       providerCache.set(id, p);
@@ -431,6 +437,32 @@ async function main(): Promise<void> {
     saveSelection({ thinkingLevel: level });
   };
   let provider = getProvider(initialProviderId);
+  if (args.learnBench) {
+    if (args.learnBench === "text") {
+      console.log(`${INSTRUCTION_BENCHMARK_SUITE} · ${initialProviderId} · ${model} · thinking ${currentThinkingLevel}`);
+    }
+    const pricing = await provider.getPricing?.(model).catch(() => undefined);
+    const result = await runInstructionBenchmarks({
+      provider,
+      model,
+      pricing,
+      costLedger: createCostLedger(args.maxCostUsd),
+      maxSteps: args.maxSteps,
+    }, args.instructions);
+    if (args.learnBench === "json") {
+      console.log(JSON.stringify({ provider: initialProviderId, thinking: currentThinkingLevel, ...result }, null, 2));
+    } else {
+      const costLabel = (usd: number | null | undefined) => usd == null ? "unavailable" : `$${usd.toFixed(4)}`;
+      for (const test of result.cases) {
+        console.log(`${test.pass ? "PASS" : "FAIL"} ${test.id} · ${test.elapsedMs} ms · ${test.tokens} tokens · cost ${costLabel(test.costUsd)}`);
+        for (const failure of [...(test.failures ?? []), ...(test.error ? [test.error] : [])]) console.log(`  ${failure}`);
+        if (test.changedFiles?.length) console.log(`  Changed files: ${test.changedFiles.join(", ")}`);
+      }
+      console.log(`${result.passed}/${result.total} passed (${Math.round(result.passRate * 100)}%) · ${result.elapsedMs} ms · ${result.totalTokens} tokens · cost ${costLabel(result.totalCostUsd)}${result.unpricedRequests ? ` · ${result.unpricedRequests} unpriced requests` : ""}`);
+    }
+    if (result.passed !== result.total) process.exitCode = 1;
+    return;
+  }
   const subagentManager = args.noSubagents ? undefined : new SubagentManager({ cwd });
   const sessionReadFiles = new Set<string>();
   const refreshProvider = (id: string) => {
@@ -485,7 +517,7 @@ async function main(): Promise<void> {
   const startupHistory = startupTranscript?.messages ?? [];
   let sessionTodos: TodoStore = deriveTodos(startupHistory);
   const resetTodosFromSession = () => {
-    sessionTodos = deriveTodos(session.loadContextMessages());
+    sessionTodos = deriveTodos(session.loadMessages());
     sessionReadFiles.clear();
   };
   let savedInstructions = saved.instructions;

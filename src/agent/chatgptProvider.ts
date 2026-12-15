@@ -2,8 +2,8 @@ import { DEFAULT_RETRIES, DEFAULT_TIMEOUT_MS, RETRY_BASE_MS, RETRY_MAX_MS, PROVI
 import { getChatGPTAccessToken, ChatGPTAuthError } from "../config/chatgptAuth.js";
 import type { ThinkingLevel } from "../thinking.js";
 import { repairOrphanedToolMessages } from "./context.js";
-import { ProviderError } from "./provider.js";
-import type { ModelInfo, Provider, ProviderMessage, ProviderResponse, ToolCall, ToolDefinition, Usage } from "./types.js";
+import { normalizeUsage, ProviderError } from "./provider.js";
+import { readContextWindow, type ModelInfo, type Provider, type ProviderMessage, type ProviderResponse, type ToolCall, type ToolDefinition, type Usage } from "./types.js";
 
 export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
 export const CHATGPT_STATIC_MODELS = ["gpt-5.5", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex", "gpt-5-codex", "gpt-5", "gpt-4o", "gpt-4o-mini"];
@@ -20,19 +20,6 @@ export interface ChatGPTProviderOptions {
 }
 
 type AnyRecord = Record<string, any>;
-
-function usageFrom(u: AnyRecord | undefined): Usage | undefined {
-  if (!u) return undefined;
-  const promptTokens = Number(u.input_tokens ?? u.prompt_tokens ?? 0);
-  const completionTokens = Number(u.output_tokens ?? u.completion_tokens ?? 0);
-  const cached = Number(u.input_tokens_details?.cached_tokens ?? u.prompt_tokens_details?.cached_tokens ?? 0) || undefined;
-  return {
-    promptTokens,
-    completionTokens,
-    lastPromptTokens: promptTokens,
-    ...(cached ? { cachedTokens: cached, uncachedTokens: Math.max(0, promptTokens - cached), cacheAccountedPromptTokens: promptTokens } : {}),
-  };
-}
 
 export function toResponsesInput(messages: ProviderMessage[]): { instructions?: string; input: AnyRecord[] } {
   const repaired = repairOrphanedToolMessages(messages);
@@ -93,6 +80,7 @@ export class ChatGPTResponsesProvider implements Provider {
   private sleepFn: (ms: number) => Promise<void>;
   private getToken: (opts?: { forceRefresh?: boolean }) => Promise<string>;
   private thinkingLevel: ThinkingLevel = "off";
+  private rejectedThinking = new Set<string>();
 
   constructor(opts: ChatGPTProviderOptions = {}) {
     this.fetchFn = opts.fetchFn ?? fetch;
@@ -138,7 +126,7 @@ export class ChatGPTResponsesProvider implements Provider {
         .map((x) => ({
           id: x.id,
           name: typeof x.m.display_name === "string" ? x.m.display_name : typeof x.m.name === "string" ? x.m.name : undefined,
-          contextLength: typeof x.m.context_window === "number" ? x.m.context_window : typeof x.m.context_length === "number" ? x.m.context_length : undefined,
+          contextLength: readContextWindow(x.m.context_window, x.m.context_length, x.m.max_context_length),
         } satisfies ModelInfo));
       return models.length ? models : CHATGPT_STATIC_MODELS.map((id) => ({ id }));
     } catch {
@@ -149,14 +137,24 @@ export class ChatGPTResponsesProvider implements Provider {
   async stream(model: string, messages: ProviderMessage[], tools: ToolDefinition[], onText: (delta: string) => void, signal?: AbortSignal): Promise<ProviderResponse> {
     let lastErr: unknown;
     let refreshed = false;
+    const requested = this.thinkingLevel;
+    const key = JSON.stringify([model, requested]);
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      const sent = this.rejectedThinking.has(key) ? "rejected" : requested;
       try {
-        return await this.streamOnce(model, messages, tools, onText, refreshed, signal);
+        const response = await this.streamOnce(model, messages, tools, onText, refreshed, sent === "rejected" ? "off" : sent, signal);
+        return { ...response, model, thinking: { requested, sent } };
       } catch (err) {
         lastErr = err;
         if (signal?.aborted) throw err;
         if (err instanceof ChatGPTAuthError) throw new ProviderError(err.message, 401, false);
         if (err instanceof ProviderError) {
+          if ((err.status === 400 || err.status === 422) && sent !== "off" && sent !== "rejected" &&
+              /reasoning|effort/i.test(err.message)) {
+            this.rejectedThinking.add(key);
+            attempt--;
+            continue;
+          }
           if (err.status === 401 && !refreshed) {
             refreshed = true;
             try {
@@ -178,7 +176,7 @@ export class ChatGPTResponsesProvider implements Provider {
     throw lastErr instanceof Error ? lastErr : new ProviderError(String(lastErr));
   }
 
-  private async streamOnce(model: string, messages: ProviderMessage[], tools: ToolDefinition[], onText: (delta: string) => void, forceRefresh: boolean, signal?: AbortSignal): Promise<ProviderResponse> {
+  private async streamOnce(model: string, messages: ProviderMessage[], tools: ToolDefinition[], onText: (delta: string) => void, forceRefresh: boolean, thinking: ThinkingLevel, signal?: AbortSignal): Promise<ProviderResponse> {
     if (signal?.aborted) throw new ProviderError("Request aborted by user");
     const token = await this.getToken(forceRefresh ? { forceRefresh: true } : undefined);
     const controller = new AbortController();
@@ -196,7 +194,7 @@ export class ChatGPTResponsesProvider implements Provider {
         store: false,
         ...(instructions ? { instructions } : {}),
         ...(tools.length ? { tools: toResponsesTools(tools) } : {}),
-        ...(this.thinkingLevel !== "off" ? { reasoning: { effort: this.thinkingLevel } } : {}),
+        ...(thinking !== "off" ? { reasoning: { effort: thinking } } : {}),
       };
       const res = await this.fetchFn(`${this.baseUrl}/responses`, {
         method: "POST",
@@ -249,7 +247,7 @@ export class ChatGPTResponsesProvider implements Provider {
           const c = ensureCall(String(ev.item.id ?? ev.item.call_id ?? ""), ev.item.call_id, ev.item.name);
           if (typeof ev.item.arguments === "string" && ev.item.arguments) c.function.arguments = ev.item.arguments;
         } else if (type === "response.completed") {
-          usage = usageFrom(ev.response?.usage) ?? usage;
+          if (ev.response?.usage) usage = normalizeUsage(ev.response.usage);
           if (Array.isArray(ev.response?.output)) completedOutput = ev.response.output;
         } else if (type === "response.failed" || type === "error") {
           const errObj = ev.response?.error ?? ev.error ?? {};

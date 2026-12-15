@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { runAgent } from "../agent/loop.js";
+import { compactSession } from "../agent/compact.js";
 import { priceUsage, type AskQuestionFn, type PermissionFn, type Provider, type Usage } from "../agent/types.js";
 import type { DraftImage } from "../images.js";
 import {
@@ -43,6 +44,7 @@ export interface AgentRunnerOptions {
 /** Bridges the agent loop's callbacks into TUI reducer actions, incl. keypress permissions. */
 export function useAgentRun(opts: AgentRunnerOptions) {
   const abortRef = useRef<AbortController | null>(null);
+  const manualCompactionRef = useRef<AbortController | null>(null);
   const queueRef = useRef<PermissionQueue | null>(null);
   const sessionAllowRef = useRef(new Set<string>());
   const readFilesRef = useRef(new Set<string>());
@@ -55,11 +57,19 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   }, []);
   const syncTodos = useCallback((session: SessionStore) => {
     todosSessionRef.current = session.id;
-    bumpTodos(deriveTodos(session.loadContextMessages()));
+    // Full transcript, not context: compaction drops old tool calls from
+    // context, but todos must survive it (and a restart) until clear/rewind.
+    bumpTodos(deriveTodos(session.loadMessages()));
   }, [bumpTodos]);
   const resetTodos = useCallback(() => {
+    todosSessionRef.current = null;
     bumpTodos(createTodoStore());
   }, [bumpTodos]);
+  // Seed the panel from the resumed session on mount / session switch,
+  // before any prompt is sent.
+  useEffect(() => {
+    if (todosSessionRef.current !== opts.session.id) syncTodos(opts.session);
+  }, [opts.session.id, opts.session, syncTodos]);
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
   const steeringQueueRef = useRef<string[]>([]);
@@ -84,6 +94,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     suggestionGenRef.current++;
     clearSteering();
     abortRef.current?.abort();
+    manualCompactionRef.current?.abort();
     managerRef.current?.cancelAll();
   }, [clearSteering]);
 
@@ -113,9 +124,32 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   const wakeRef = useRef<() => void>(() => {});
 
+  const compact = useCallback(async () => {
+    if (abortRef.current || manualCompactionRef.current) return;
+    const controller = new AbortController();
+    manualCompactionRef.current = controller;
+    const o = optsRef.current;
+    let resetMetrics = false;
+    o.dispatch({ type: "compaction", active: true });
+    try {
+      const result = await compactSession(o.session, {
+        provider: o.getProvider(),
+        model: o.getModel(),
+        signal: controller.signal,
+      });
+      resetMetrics = Boolean(result);
+      if (result?.usage) o.dispatch({ type: "usage_recorded", usage: result.usage });
+      return controller.signal.aborted ? undefined : result;
+    } finally {
+      manualCompactionRef.current = null;
+      o.dispatch({ type: "compaction", active: false, resetMetrics });
+      queueMicrotask(() => wakeRef.current());
+    }
+  }, []);
+
   const run = useCallback(async (task: string, runOpts?: { displayText?: string; recordSession?: boolean; images?: readonly DraftImage[] }) => {
     // Ref guard (not state): duplicate Enter events in one batch see stale state.
-    if (abortRef.current) return;
+    if (abortRef.current || manualCompactionRef.current) return;
     const suggestionGen = ++suggestionGenRef.current;
     const o = optsRef.current;
     const recordExtraUsage = (usage: Usage) => {
@@ -165,6 +199,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     let completed = false;
     try {
       const model = o.getModel();
+      const providerId = o.getProviderId();
       const provider = o.getProvider();
       const manager = getManager();
       // Background results that landed after the previous turn ended are
@@ -196,6 +231,8 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         getVolatileSection: () =>
           `${scratchpadSection(o.session.scratchDir)}${todoSection(todosRef.current.items)}`,
         onStepUsage: (usage) => o.dispatch({ type: "step_usage", usage }),
+        onRequestMetrics: (metrics) => o.dispatch({ type: "request_metrics", providerId, selectedModel: model, metrics }),
+        onCompaction: (active) => o.dispatch({ type: "compaction", active }),
         memorySnapshot,
         history,
         maxSteps: o.getMaxSteps(),
@@ -219,7 +256,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         onImageWarning: (text) => o.dispatch({ type: "system", text }),
         subagentManager: manager,
         getProvider: o.getProviderById,
-        providerId: o.getProviderId(),
+        providerId,
         onSubagentEvent: (e) => {
           if (e.type === "start") {
             o.dispatch({
@@ -380,7 +417,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   }, [clearSteering]);
 
   wakeRef.current = () => {
-    if (abortRef.current) return;
+    if (abortRef.current || manualCompactionRef.current) return;
     const task = steeringQueueRef.current.shift();
     if (task !== undefined) {
       setQueuedMessages(steeringQueueRef.current.slice());
@@ -398,7 +435,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   return {
     run,
+    compact,
     abort,
+    isCompacting: () => manualCompactionRef.current !== null,
     waitForMemory: () => reflectionChainRef.current,
     isRunning: () => abortRef.current !== null,
     backgroundCurrentBash: () => optsRef.current.backgroundTasks?.backgroundForeground() ?? null,

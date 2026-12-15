@@ -90,6 +90,26 @@ describe("compactSession", () => {
     const provider = { stream: async () => ({ content: "s", toolCalls: [], usage: { promptTokens: 1, completionTokens: 1 } }) };
     expect(await compactSession(session, { provider: provider as never, model: "fake" })).toBeNull();
   });
+
+  it("leaves the saved context intact when compaction is cancelled", async () => {
+    const session = new SessionStore("compact-cancel");
+    const message = spam(100);
+    session.appendMessage(message);
+    const controller = new AbortController();
+    const result = await compactSession(session, {
+      provider: {
+        async stream() {
+          controller.abort();
+          throw new Error("aborted");
+        },
+      },
+      model: "fake",
+      keepRecentChars: 0,
+      signal: controller.signal,
+    });
+    expect(result).toBeNull();
+    expect(session.loadContextMessages()).toEqual([message]);
+  });
 });
 
 it("preserves recent multiline user instructions when summarization falls back to excerpts", () => {

@@ -132,6 +132,18 @@ export interface ProviderResponse {
   usage?: Usage;
   /** Provider finish reason ("stop" | "tool_calls" | "length" | ...), when reported. Absent = unknown. */
   finishReason?: string;
+  model?: string;
+  thinking?: { requested: ThinkingLevel; sent: ThinkingLevel | "unsupported" | "rejected" };
+}
+
+export interface RequestMetrics {
+  model: string;
+  pending?: boolean;
+  promptTokens?: number;
+  estimated?: boolean;
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
+  thinking?: ProviderResponse["thinking"];
 }
 
 export interface ModelInfo {
@@ -139,6 +151,13 @@ export interface ModelInfo {
   name?: string;
   contextLength?: number;
   pricing?: Pricing;
+}
+
+export function readContextWindow(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const tokens = typeof value === "string" ? Number(value) : value;
+    if (typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0) return tokens;
+  }
 }
 
 /** A model backend. The loop only depends on this interface, so tests can fake it. */

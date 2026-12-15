@@ -32,6 +32,7 @@ import {
   formatCost,
   formatMaxSteps,
   parseMaxStepsArg,
+  requestKey,
   formatTokens,
   historyNext,
   historyPrevious,
@@ -46,6 +47,23 @@ function applyAll(state: TuiState, actions: Parameters<typeof tuiReducer>[1][]) 
 }
 
 describe("tui reducer", () => {
+  it("keeps per-model readings and counts streamed usage once when a turn ends", () => {
+    const usage = { promptTokens: 120, completionTokens: 12, cachedTokens: 40 };
+    const s = applyAll(createInitialState(), [
+      { type: "submit", text: "work" },
+      { type: "step_usage", usage },
+      { type: "request_metrics", providerId: "a", selectedModel: "main", metrics: { model: "main", promptTokens: 120, cachedTokens: 40 } },
+      { type: "request_metrics", providerId: "a", selectedModel: "main", metrics: { model: "fallback", promptTokens: 150, cachedTokens: 0 } },
+      { type: "turn_done", usage },
+    ]);
+    expect(s.usage).toEqual(usage);
+    expect(s.liveUsage).toBeUndefined();
+    expect(s.requests[requestKey("a", "main")]).toMatchObject({ model: "main", promptTokens: 120, cachedTokens: 40 });
+    expect(s.requests[requestKey("a", "fallback")]).toMatchObject({ model: "fallback", promptTokens: 150, cachedTokens: 0 });
+    expect(s.requests[requestKey("b", "main")]).toBeUndefined();
+    expect(s.recentRequest?.metrics.model).toBe("fallback");
+  });
+
   it("runs a full turn: submit → stream → tool → done moves entries to static", () => {
     const s = applyAll(createInitialState(), [
       { type: "submit", text: "fix it" },
@@ -172,7 +190,8 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("hello")).toEqual([]);
     expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
     expect(filterSlashCommands("/u").map((c) => c.name)).toEqual(["/usage", "/undo"]);
-    expect(filterSlashCommands("/")).toHaveLength(29);
+    expect(filterSlashCommands("/")).toHaveLength(30);
+    expect(filterSlashCommands("/con").map((command) => command.name)).toContain("/context");
   });
 
   it("parses /max arguments", () => {
@@ -767,7 +786,7 @@ describe("thinking level controls", () => {
 
     try {
       await vi.waitFor(() => expect(frame).toContain("Type a message"));
-      expect(frame).not.toContain("think:");
+      expect(frame).toContain("think:off");
       stdin.write("\x14"); // Ctrl+T: off → low
       await vi.waitFor(() => expect(changes).toEqual(["low"]));
       await vi.waitFor(() => expect(frame).toContain("think:low"));
@@ -855,6 +874,79 @@ describe("run interruption", () => {
     } finally {
       instance.unmount();
       vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("context compaction indicator", () => {
+  it.each([true, false])("shows compaction until the summary completes (automatic=%s)", async (automatic) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-context-status-"));
+    vi.stubEnv("BIGO_HOME", cwd);
+    const session = new SessionStore("context-status-test");
+    for (let i = 0; i < 4; i++) session.appendMessage({ role: "assistant", content: "x".repeat(30_000) });
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let frame = "";
+    stdout.on("data", (chunk) => {
+      const output = stripVTControlCharacters(chunk.toString());
+      if (output.trim()) frame = output;
+    });
+    const summary = Promise.withResolvers<ProviderResponse>();
+    const provider: Provider = {
+      listModels: async () => [{ id: "primary", contextLength: 100_000 }, { id: "fallback", contextLength: 80_000 }],
+      stream: vi.fn<Provider["stream"]>()
+        .mockReturnValueOnce(summary.promise)
+        .mockResolvedValueOnce({
+          model: "fallback",
+          content: "Task complete",
+          toolCalls: [],
+          usage: { promptTokens: 20_000, completionTokens: 20, cachedTokens: 2000, costUsd: 0.01 },
+        }),
+    };
+    const instance = render(createElement(App, {
+      getProvider: () => provider,
+      providerStatuses: [],
+      initialProviderId: "openai",
+      initialTheme: getTheme("midnight", cwd)!,
+      cwd,
+      buildPrompt: () => "system",
+      session,
+      initialModel: "primary",
+      initialPermissionMode: "plan",
+      alternateScreen: true,
+      maxSteps: 2,
+      suggestionsEnabled: false,
+      learningEnabled: false,
+      resumed: false,
+    }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+
+    try {
+      await vi.waitFor(() => expect(frame).toContain("ctx ?/100k"));
+      const input = automatic ? "Continue the task" : "/compact";
+      stdin.write(input);
+      await vi.waitFor(() => expect(frame).toContain(input));
+      stdin.write("\r");
+      await vi.waitFor(() => expect(frame).toContain("Compacting context window"));
+      expect(frame).not.toContain("ctx 90k");
+      summary.resolve({ content: "Short summary", toolCalls: [], usage: { promptTokens: 90_000, completionTokens: 10 } });
+      await vi.waitFor(() => expect(frame).toContain(automatic ? "Task complete" : "Context compacted"));
+      expect(frame).not.toContain("Compacting context window");
+      if (automatic) {
+        expect(frame).toContain("ctx 20k/80k (25%)");
+        expect(frame).toContain("cache 10% (2.0k)");
+        expect(frame).toContain("fallback");
+        expect(frame).toContain("session 110k tok");
+      } else {
+        expect(frame).toContain("ctx ?/100k");
+        stdin.write("/context 64000");
+        await vi.waitFor(() => expect(frame).toContain("/context 64000"));
+        stdin.write("\r");
+        await vi.waitFor(() => expect(frame).toContain("ctx ?/64k"));
+      }
+    } finally {
+      instance.unmount();
+      vi.unstubAllEnvs();
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 });
@@ -971,7 +1063,7 @@ describe("component smoke renders", () => {
         width: 100,
       }),
     );
-    expect(frame).toContain("Thinking… 3s");
+    expect(frame).toContain("Running… 3s");
     expect(frame).toContain("openrouter/free");
     expect(frame).toContain("ask");
     expect(frame).not.toContain("Ctrl+B");
@@ -1018,6 +1110,57 @@ describe("component smoke renders", () => {
       createElement(TodoPanel, { store: { items: [], nextId: 1 }, width: 80 }),
     );
     expect(frame).not.toContain("▤");
+  });
+
+  it("seeds the todo panel from a resumed session on mount, before any prompt", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-todo-restart-"));
+    const prevHome = process.env.AI_HARNESS_HOME;
+    process.env.AI_HARNESS_HOME = home;
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let frame = "";
+    stdout.on("data", (chunk) => {
+      const out = stripVTControlCharacters(chunk.toString());
+      if (out.trim()) frame = out;
+    });
+    let instance: ReturnType<typeof render> | undefined;
+    try {
+      const session = new SessionStore("todo-restart-tui");
+      session.appendMessage({ role: "user", content: "do the work" });
+      session.appendMessage({
+        role: "assistant",
+        content: null,
+        tool_calls: [{
+          id: "t1", type: "function",
+          function: { name: "todo", arguments: JSON.stringify({ action: "add", text: "Survive restart" }) },
+        }],
+      });
+      session.appendMessage({ role: "tool", content: "ok", tool_call_id: "t1", name: "todo" });
+      // Pre-restart compaction must not lose todos either.
+      session.appendCompaction(2, { role: "user", content: "summary" }, [{ role: "user", content: "continue" }]);
+
+      instance = render(createElement(App, {
+        getProvider: () => { throw new Error("seed should not need a provider"); },
+        providerStatuses: [],
+        initialProviderId: "custom",
+        initialTheme: getTheme("midnight", "/tmp/todo-restart-project")!,
+        cwd: "/tmp/todo-restart-project",
+        buildPrompt: () => "",
+        session,
+        initialModel: "test-model",
+        initialPermissionMode: "plan",
+        alternateScreen: true,
+        maxSteps: 1,
+        resumed: true,
+      }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+      await vi.waitFor(() => expect(frame).toContain("Survive restart"));
+      expect(frame).toContain("▤ Tasks 0/1");
+    } finally {
+      instance?.unmount();
+      if (prevHome === undefined) delete process.env.AI_HARNESS_HOME;
+      else process.env.AI_HARNESS_HOME = prevHome;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("renders the subagent bar with selection, focus hints, and opened detail", async () => {
@@ -1079,10 +1222,9 @@ describe("component smoke renders", () => {
         usage: {
           promptTokens: 4900,
           completionTokens: 300,
-          cachedTokens: 1862,
-          cacheCreationTokens: 240,
           costUsd: 0.0012,
         },
+        request: { model: "gpt-5.5", promptTokens: 4900, cachedTokens: 1862, cacheCreationTokens: 240 },
         permissionMode: "ask",
         width: 160,
       }),
@@ -1101,12 +1243,33 @@ describe("component smoke renders", () => {
         tick: 0,
         model: "gpt-5.5",
         usage: { promptTokens: 4900, completionTokens: 300 },
-        lastPromptTokens: 60_000,
+        request: { model: "gpt-5.5", promptTokens: 60_000 },
         contextWindow: 200_000,
         permissionMode: "ask",
         width: 160,
       }),
     );
-    expect(frame).toContain("ctx 30%");
+    expect(frame).toContain("ctx 60k/200k (30%)");
+  });
+
+  it("keeps metrics visible in a narrow terminal and distinguishes estimates, unknown limits, and cache misses", async () => {
+    const frame = await renderFrame(createElement(StatusBar, {
+      running: true,
+      compacting: true,
+      elapsedMs: 0,
+      tick: 0,
+      model: "primary",
+      request: { model: "fallback", promptTokens: 1200, estimated: true, cachedTokens: 0,
+        thinking: { requested: "high", sent: "rejected" } },
+      usage: { promptTokens: 18_000, completionTokens: 500 },
+      thinkingLevel: "high",
+      permissionMode: "ask",
+      width: 52,
+    }), 52);
+    expect(frame).toContain("Compacting context window");
+    expect(frame).toContain("ctx ~1.2k/?");
+    expect(frame).toContain("cache 0% (0)");
+    expect(frame).toContain("think:high rejected");
+    expect(frame).not.toContain("200k");
   });
 });
