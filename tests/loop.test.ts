@@ -20,7 +20,7 @@ class FakeProvider implements Provider {
 
 let dir: string;
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-loop-"));
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "harness-loop-")));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 

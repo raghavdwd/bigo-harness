@@ -9,7 +9,7 @@ let dir: string;
 let outside: string;
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-test-"));
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "harness-test-")));
   outside = fs.mkdtempSync(path.join(os.tmpdir(), "harness-outside-"));
 });
 afterEach(() => {
