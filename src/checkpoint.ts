@@ -7,6 +7,8 @@ import {
   CHECKPOINT_MAX_FILE_BYTES,
   CHECKPOINT_MAX_FILES_PER_TURN,
   CHECKPOINT_MAX_TOTAL_BYTES,
+  IGNORED_DIRS,
+  MAX_WALK_DEPTH,
 } from "./config/constants.js";
 
 export interface CheckpointFileEntry {
@@ -24,6 +26,7 @@ export interface CheckpointMeta {
   turnSeq: number;
   /** Context message count before this turn's user message (rewind target). */
   startMessageCount: number;
+  startTranscriptCount?: number;
   /** Number of `clear` events before this turn; rewinds never cross epochs. */
   clearEpoch: number;
   at: string;
@@ -41,6 +44,18 @@ export interface CheckpointMeta {
 }
 
 const META_FILE = "meta.json";
+
+export interface CheckpointRestoreAction {
+  path: string;
+  kind: "restore" | "delete";
+  source?: string;
+  currentVersion: string;
+  snapshotVersion?: string;
+}
+
+function fileVersion(stat: fs.Stats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+}
 
 function hashRel(rel: string): string {
   return createHash("sha256").update(rel).digest("hex").slice(0, 16);
@@ -67,6 +82,7 @@ function isValidMeta(parsed: unknown): parsed is CheckpointMeta {
     /^[a-f0-9]{8}$/.test(m.id) &&
     Number.isInteger(m.turnSeq) && (m.turnSeq as number) >= 1 &&
     Number.isInteger(m.startMessageCount) && (m.startMessageCount as number) >= 0 &&
+    (m.startTranscriptCount === undefined || (Number.isInteger(m.startTranscriptCount) && (m.startTranscriptCount as number) >= 0)) &&
     Number.isInteger(m.clearEpoch) && (m.clearEpoch as number) >= 0 &&
     typeof m.at === "string" &&
     typeof m.promptPreview === "string" &&
@@ -275,7 +291,7 @@ export class CheckpointStore {
   }
 
   /** Create a fresh turn checkpoint meta (not yet persisted). */
-  newTurn(promptPreview: string, tool: string, startMessageCount = 0, clearEpoch = 0): CheckpointMeta {
+  newTurn(promptPreview: string, tool: string, startMessageCount = 0, clearEpoch = 0, startTranscriptCount?: number): CheckpointMeta {
     return {
       id: createHash("sha256")
         .update(`${this.sessionId}:${Date.now()}:${Math.random()}`)
@@ -283,6 +299,7 @@ export class CheckpointStore {
         .slice(0, 8),
       turnSeq: this.nextSeq(),
       startMessageCount,
+      startTranscriptCount,
       clearEpoch,
       at: new Date().toISOString(),
       promptPreview: promptPreview.replace(/\s+/g, " ").trim().slice(0, 120),
@@ -294,6 +311,85 @@ export class CheckpointStore {
   private blobPath(meta: CheckpointMeta, blob: string): string | null {
     if (!BLOB_RE.test(blob)) return null;
     return path.join(this.turnDir(meta), "blobs", blob);
+  }
+
+  readSnapshot(meta: CheckpointMeta, entry: CheckpointFileEntry): Buffer | undefined {
+    if (!entry.existed) return Buffer.alloc(0);
+    const file = entry.blob && this.blobPath(meta, entry.blob);
+    if (!file) return;
+    try {
+      return fs.readFileSync(file);
+    } catch {
+      return undefined;
+    }
+  }
+
+  planRestore(metas: readonly CheckpointMeta[], cwd: string): CheckpointRestoreAction[] {
+    const targets = new Map<string, { meta: CheckpointMeta; file: CheckpointFileEntry } | null>();
+    const snapshots = metas.map((meta) => {
+      const entries = new Map<string, CheckpointFileEntry>();
+      for (const file of meta.files) {
+        const rel = confine(cwd, file.rel);
+        if (rel) entries.set(rel, file);
+      }
+      return { meta, entries };
+    });
+    const candidates = new Set<string>();
+    if (metas.some((meta) => meta.isBash && !meta.bashTruncated)) {
+      for (const rel of walkFiles(cwd)) candidates.add(rel);
+      for (const { entries } of snapshots) {
+        for (const rel of entries.keys()) {
+          const dirs = rel.split("/").slice(0, -1);
+          if (dirs.length <= MAX_WALK_DEPTH && dirs.every((dir) => !IGNORED_DIRS.has(dir))) candidates.add(rel);
+        }
+      }
+    }
+    for (const { meta, entries } of snapshots) {
+      for (const [rel, file] of entries) if (!targets.has(rel)) targets.set(rel, { meta, file });
+      if (!meta.isBash || meta.bashTruncated) continue;
+      const existing = new Set(meta.bashExisting ?? entries.keys());
+      for (const rel of candidates) if (!targets.has(rel) && !existing.has(rel)) targets.set(rel, null);
+    }
+    const actions: CheckpointRestoreAction[] = [];
+    for (const [rel, snapshot] of [...targets].sort(([a], [b]) => a.localeCompare(b))) {
+      const target = resolveWithin(cwd, rel);
+      const current = fs.statSync(target, { throwIfNoEntry: false });
+      const currentVersion = current ? fileVersion(current) : "";
+      if (!snapshot?.file.existed) {
+        if (current?.isFile()) actions.push({ path: rel, kind: "delete", currentVersion });
+        continue;
+      }
+      const { meta, file } = snapshot;
+      const source = file.blob && this.blobPath(meta, file.blob);
+      const stat = source ? fs.statSync(source, { throwIfNoEntry: false }) : undefined;
+      if (!source || !stat?.isFile() || stat.size > CHECKPOINT_MAX_FILE_BYTES || (current && !current.isFile())) {
+        throw new Error(`Cannot restore ${rel} from checkpoint #${meta.turnSeq}.`);
+      }
+      if (current?.size === stat.size && fs.readFileSync(target).equals(fs.readFileSync(source))) continue;
+      actions.push({ path: rel, kind: "restore", source, currentVersion, snapshotVersion: fileVersion(stat) });
+    }
+    return actions;
+  }
+
+  applyRestorePlan(actions: readonly CheckpointRestoreAction[], cwd: string): string[] {
+    const files: string[] = [];
+    for (const { path: rel, kind, source, currentVersion, snapshotVersion } of actions) {
+      const target = resolveWithin(cwd, rel);
+      const current = fs.statSync(target, { throwIfNoEntry: false });
+      const snapshot = source ? fs.statSync(source, { throwIfNoEntry: false }) : undefined;
+      if ((current ? fileVersion(current) : "") !== currentVersion ||
+        (snapshot ? fileVersion(snapshot) : undefined) !== snapshotVersion) {
+        throw new Error(`${rel} changed while applying the rewind. Open a fresh preview before retrying.`);
+      }
+      if (kind === "delete") {
+        fs.unlinkSync(target);
+      } else if (source) {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.copyFileSync(source, target);
+      }
+      files.push(rel);
+    }
+    return files;
   }
 
   /**

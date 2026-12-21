@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
 import { MAX_REQUEST_IMAGE_BYTES, MAX_REQUEST_IMAGES, type DraftImage } from "../images.js";
+import { walkFiles } from "../tools/paths.js";
 import { readClipboardImage } from "./clipboard.js";
+import { formatFileMention, matchMentionFiles, parseFileMentions } from "./fileMentions.js";
 import { ICONS } from "./icons.js";
 import { useTheme } from "./theme.js";
 import {
@@ -40,6 +42,14 @@ export function InputBox({
   showStartupHints,
   historyScopeKey,
   seedHistory,
+  cwd,
+  onFileMenuChange,
+  initialDraft = "",
+  recalledPrompt,
+  onRecallApplied,
+  onDraftChange,
+  onEscape,
+  plainText = false,
 }: {
   disabled: boolean;
   placeholder: string;
@@ -61,11 +71,19 @@ export function InputBox({
   historyScopeKey?: string;
   /** History to seed on scope change (e.g. the session's own past commands). */
   seedHistory?: string[];
+  cwd?: string;
+  onFileMenuChange?: (open: boolean) => void;
+  initialDraft?: string;
+  recalledPrompt?: { text: string };
+  onRecallApplied?: () => void;
+  onDraftChange?: (text: string) => void;
+  onEscape?: () => void;
+  plainText?: boolean;
 }) {
   const theme = useTheme();
   const col = theme.colors;
   const { rows } = useWindowSize();
-  const [draft, setDraft] = useState({ value: "", cursor: 0 });
+  const [draft, setDraft] = useState(() => ({ value: initialDraft, cursor: initialDraft.length }));
   const draftRef = useRef(draft);
   const { value, cursor } = draft;
   const verticalColumn = useRef<number | null>(null);
@@ -80,6 +98,10 @@ export function InputBox({
   }, [historyScopeKey]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [menuDismissedFor, setMenuDismissedFor] = useState<string | null>(null);
+  const [fileIndex, setFileIndex] = useState<{ cwd: string; paths: string[] } | null>(null);
+  const [fileSelection, setFileSelection] = useState(0);
+  const fileSelectionRef = useRef(0);
+  const [fileMenuDismissedFor, setFileMenuDismissedFor] = useState<string | null>(null);
   const [images, setImages] = useState<DraftImage[]>([]);
   const [clipboardStatus, setClipboardStatus] = useState("");
   const [submitStatus, setSubmitStatus] = useState("");
@@ -93,24 +115,78 @@ export function InputBox({
   }, [suggestionText]);
   useEffect(() => () => pasteRef.current?.abort(), [disabled]);
 
-  const commands = filterSlashCommands(value, extraSlashCommands);
+  const commands = plainText ? [] : filterSlashCommands(value, extraSlashCommands);
   const menuOpen = !disabled && !images.length && commands.length > 0 && menuDismissedFor !== value;
   const suggestionVisible = !disabled && !images.length && !value && !!suggestionText && !suggestionDismissedLocal;
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));
   const [menuStart, menuEnd] = windowRange(commands.length, selected, 8);
   const lineStart = cursor > 0 ? value.lastIndexOf("\n", cursor - 1) + 1 : 0;
 
+  const mentions = useMemo(() => cwd ? parseFileMentions(value) : [], [cwd, value]);
+  const hasMentions = mentions.length > 0;
+  useEffect(() => {
+    if (!cwd || !hasMentions) {
+      if (fileIndex) setFileIndex(null);
+      return;
+    }
+    if (!disabled && fileIndex?.cwd !== cwd) {
+      setFileIndex({ cwd, paths: walkFiles(cwd).filter((file) => !/[\x00-\x1f\x7f]/.test(file)) });
+    }
+  }, [cwd, disabled, fileIndex, hasMentions]);
+  const files = useMemo(() => new Set(fileIndex?.cwd === cwd ? fileIndex?.paths : []), [cwd, fileIndex]);
+  const activeMention = mentions.find(({ start, end }) => cursor > start && cursor <= end);
+  const query = activeMention && !files.has(activeMention.path) ? activeMention.path : undefined;
+  const fileMatches = useMemo(
+    () => query === undefined || fileIndex?.cwd !== cwd ? [] : matchMentionFiles(fileIndex?.paths ?? [], query),
+    [cwd, fileIndex, query],
+  );
+  const fileMenuOpen = !disabled && fileMatches.length > 0 && fileMenuDismissedFor !== value;
+  const selectedFile = Math.min(fileSelection, Math.max(0, fileMatches.length - 1));
+  const [fileStart, fileEnd] = windowRange(fileMatches.length, selectedFile, 5);
+  const references = [...new Set(mentions.filter((mention) => mention.complete && files.has(mention.path))
+    .map((mention) => formatFileMention(mention.path, mention.range)))];
+  useEffect(() => {
+    onFileMenuChange?.(fileMenuOpen);
+  }, [fileMenuOpen, onFileMenuChange]);
+
   const updateDraft = (value: string, cursor: number) => {
+    const changed = value !== draftRef.current.value;
     draftRef.current = { value, cursor };
     setDraft(draftRef.current);
+    if (changed) onDraftChange?.(value);
   };
 
   const setCursor = (at: number) => updateDraft(draftRef.current.value, at);
+
+  const selectFile = (index: number) => {
+    fileSelectionRef.current = index;
+    setFileSelection(index);
+  };
 
   const setText = (text: string, at = text.length) => {
     updateDraft(text, at);
     setSlashIndex(0);
     setMenuDismissedFor(null);
+    selectFile(0);
+    setFileMenuDismissedFor(null);
+  };
+
+  const applyRecall = useEffectEvent((text: string) => {
+    const draft = draftRef.current.value;
+    setText(draft.trim() ? `${draft}\n\n${text}` : text);
+    setHistCursor({ index: null, draft: "" });
+    onRecallApplied?.();
+  });
+  useEffect(() => {
+    if (recalledPrompt) applyRecall(recalledPrompt.text);
+  }, [recalledPrompt]);
+
+  const completeFileMention = () => {
+    if (!activeMention) return;
+    const { start, end, range } = activeMention;
+    const index = Math.min(fileSelectionRef.current, fileMatches.length - 1);
+    const token = formatFileMention(fileMatches[index], range);
+    setText(value.slice(0, start) + token + value.slice(end), start + token.length);
   };
 
   const acceptSuggestion = () => {
@@ -179,6 +255,7 @@ export function InputBox({
     (input, key) => {
       if (key.eventType === "release") return;
       const { value, cursor } = draftRef.current;
+      const pickingFile = fileMenuOpen && value === draft.value && cursor === draft.cursor;
       const lineStart = cursor > 0 ? value.lastIndexOf("\n", cursor - 1) + 1 : 0;
       const nextNewline = value.indexOf("\n", cursor);
       const lineEnd = nextNewline === -1 ? value.length : nextNewline;
@@ -200,7 +277,7 @@ export function InputBox({
             if (!value && !images.length) onExit();
             return;
           case "v":
-            void pasteImage();
+            if (!plainText) void pasteImage();
             return;
           case "u":
             setText(value.slice(0, lineStart) + value.slice(cursor), lineStart);
@@ -226,7 +303,9 @@ export function InputBox({
       }
 
       if (key.escape) {
-        if (pasteRef.current) {
+        if (pickingFile) {
+          setFileMenuDismissedFor(value);
+        } else if (pasteRef.current) {
           pasteRef.current.abort();
           pasteRef.current = null;
           setClipboardStatus("");
@@ -238,13 +317,15 @@ export function InputBox({
         else if (suggestionVisible) {
           setSuggestionDismissedLocal(true);
           onDismissSuggestion?.();
-        }
+        } else onEscape?.();
         return;
       }
 
       if (key.tab) {
         if (key.shift) {
           onCyclePermissionMode?.();
+        } else if (pickingFile) {
+          completeFileMention();
         } else if (menuOpen) {
           const cmd = commands[selected];
           const next = cmd.name === "/model" ? `${cmd.name} ` : cmd.name;
@@ -257,7 +338,8 @@ export function InputBox({
 
       if (key.return) {
         if (pasteRef.current) return;
-        const completions = !images.length && menuDismissedFor !== value ? filterSlashCommands(value, extraSlashCommands) : [];
+        if (pickingFile) return completeFileMention();
+        const completions = !plainText && !images.length && menuDismissedFor !== value ? filterSlashCommands(value, extraSlashCommands) : [];
         const cmd = completions[Math.min(slashIndex, completions.length - 1)];
         if (cmd) {
           if (value !== cmd.name) {
@@ -272,7 +354,10 @@ export function InputBox({
       if (key.upArrow || key.downArrow) {
         if (key.shift || key.meta) return; // modified arrows scroll the transcript (App-level)
         const direction = key.upArrow ? -1 : 1;
-        if (menuOpen) {
+        if (pickingFile) {
+          const index = Math.min(fileSelectionRef.current, fileMatches.length - 1);
+          selectFile((index + direction + fileMatches.length) % fileMatches.length);
+        } else if (menuOpen) {
           setSlashIndex((i) => (i + direction + commands.length) % commands.length);
         } else if ((key.upArrow && lineStart > 0) || (key.downArrow && lineEnd < value.length)) {
           verticalColumn.current ??= cursor - lineStart;
@@ -333,6 +418,21 @@ export function InputBox({
 
   return (
     <Box flexDirection="column" marginTop={1}>
+      {fileMenuOpen && (
+        <Box flexDirection="column" paddingLeft={2}>
+          {fileMatches.slice(fileStart, fileEnd).map((file, index) => {
+            const selected = fileStart + index === selectedFile;
+            return (
+              <Box key={file} backgroundColor={selected ? col.selectionBg : undefined} paddingX={1}>
+                <Text bold={selected} color={selected ? col.text : col.muted} wrap="truncate-middle">
+                  {selected ? `${ICONS.prompt} ` : "  "}{file}
+                </Text>
+              </Box>
+            );
+          })}
+          <Text color={col.muted} wrap="truncate-end">↑↓ select · Tab/Enter insert · Esc close</Text>
+        </Box>
+      )}
       {menuOpen && (
         <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
           {commands.slice(menuStart, menuEnd).map((cmd, j) => {
@@ -393,6 +493,11 @@ export function InputBox({
             </Text>
           )}
       </Box>
+      {references.length > 0 && (
+        <Box paddingX={1}>
+          <Text color={col.muted} wrap="truncate-end">Files · {references.join(" · ")}</Text>
+        </Box>
+      )}
       {submitStatus && (
         <Box paddingX={1}>
           <Text color={col.warning} wrap="truncate-end">{submitStatus}</Text>
@@ -407,6 +512,7 @@ export function InputBox({
         <Box paddingX={1}>
           <Text color={col.muted} wrap="truncate-end">
             <Text color={col.text}>/</Text> commands{"   "}
+            {cwd && <><Text color={col.text}>@</Text> files{"   "}</>}
             <Text color={col.text}>/help</Text> shortcuts
           </Text>
         </Box>

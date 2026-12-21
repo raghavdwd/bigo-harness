@@ -21,6 +21,8 @@ export type Entry = (
       callId?: string;
       detailOnly?: boolean;
       argsSummary: string;
+      command?: string;
+      filePath?: string;
       status: ToolStatus;
       resultPreview?: string;
       /** Full result text, shown only when the user expands with Ctrl+O. */
@@ -42,6 +44,7 @@ export type Entry = (
 ) & { workId?: number };
 
 export interface PendingPermission {
+  requestId?: number;
   toolName: string;
   argsSummary: string;
   preview?: string;
@@ -96,11 +99,12 @@ export type TuiAction =
   | { type: "turn_start" }
   | { type: "steering_delivered"; messages: string[] }
   | { type: "stream_delta"; text: string }
-  | { type: "tool_start"; name: string; argsSummary: string; callId?: string }
+  | { type: "tool_start"; name: string; argsSummary: string; callId?: string; command?: string; filePath?: string }
   | { type: "tool_preview"; preview: string }
   | { type: "tool_result"; name: string; result: string; isError: boolean; callId?: string }
   | {
       type: "permission_pending";
+      requestId?: number;
       toolName: string;
       argsSummary: string;
       preview?: string;
@@ -212,6 +216,7 @@ export function entriesFromMessages(messages: Message[], startId = 1, completedT
             kind: "tool",
             name: "bash",
             argsSummary: `${taskId} · ${status} — ${command}`,
+            command,
             status: /^exit 0(?:\s|$)/.test(status) ? "done" : "error",
             result,
             resultPreview: previewResult(result),
@@ -248,6 +253,8 @@ export function entriesFromMessages(messages: Message[], startId = 1, completedT
             kind: "tool",
             name: tc.function.name,
             argsSummary: summarizeArgs(tc.function.name, args),
+            ...(tc.function.name === "bash" && typeof args.command === "string" ? { command: args.command } : {}),
+            ...(typeof args.path === "string" ? { filePath: args.path } : {}),
             status: "running",
           });
         }
@@ -363,6 +370,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
             id, kind: "tool", name: action.name, callId: action.callId,
             detailOnly: action.name === "delegate" || action.name === "ask_question",
             argsSummary: action.argsSummary, status: "running",
+            ...(action.command === undefined ? {} : { command: action.command }),
+            ...(action.filePath === undefined ? {} : { filePath: action.filePath }),
           },
         ],
       };
@@ -409,6 +418,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         active,
         pendingPermission: {
           toolName: action.toolName,
+          requestId: action.requestId,
           argsSummary: action.argsSummary,
           preview: action.preview,
           ...(action.subagentLabel ? { subagentLabel: action.subagentLabel } : {}),
@@ -658,6 +668,11 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/mcp", description: "list MCP servers, approve/reconnect" },
   { name: "/providers", description: "search & select provider + model" },
   { name: "/sessions", description: "resume an older session" },
+  { name: "/changes", description: "inspect files changed since the latest turn checkpoint" },
+  { name: "/queue", description: "edit, reorder, or remove queued messages" },
+  { name: "/copy", description: "copy a reply, code block, or command" },
+  { name: "/pin", description: "pin a file diff or background log beside the transcript" },
+  { name: "/turns", description: "jump to a conversation turn" },
   { name: "/new", description: "start a new session" },
   { name: "/scratch", description: "list/clear session scratchpad" },
   { name: "/tasks", description: "list/cancel subagents" },
@@ -671,8 +686,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/usage", description: "show token usage and session cost" },
   { name: "/session", description: "show session id and file" },
   { name: "/todos", description: "show session task checklist" },
-  { name: "/rewind", description: "list checkpoints or rewind files+context to one" },
-  { name: "/undo", description: "rewind the most recent checkpoint" },
+  { name: "/rewind", description: "pick and preview a rewind checkpoint" },
+  { name: "/undo", description: "preview rewind to the most recent checkpoint" },
   { name: "/clear", description: "clear context for next task" },
   { name: "/compact", description: "summarize older context to free space" },
   { name: "/max", description: "step cap: /max to show, /max <n> to set, /max inf to reset" },

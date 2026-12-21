@@ -5,6 +5,7 @@ import {
   type AskQuestionFn,
   type CostLedger,
   type PermissionFn,
+  type PermissionDecision,
   type PermissionRequest,
   type Pricing,
   type Provider,
@@ -311,6 +312,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const session = opts.recordSession === false ? undefined : opts.session;
   if (opts.images?.length && !session) throw new Error("A saved session is required to send images.");
   const history = opts.history ?? opts.session?.loadContextMessages() ?? [];
+  const startTranscriptCount = session && (opts.agentDepth ?? 0) === 0 ? session.loadMessages().length : undefined;
   // Empty task = notification-driven wake-up turn: context already carries the trigger.
   const userMessage: Message | undefined = opts.task.trim() || opts.images?.length
     ? (session?.appendUserMessage(opts.task, opts.images) ?? { role: "user", content: opts.task })
@@ -405,6 +407,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       "",
       history.length,
       opts.session?.clearEpoch() ?? 0,
+      startTranscriptCount,
     );
   }
   const ownCapture = (toolName: string, validated: unknown, cwd: string): void => {
@@ -773,7 +776,7 @@ export function formatInvalidArgs(name: string, err: unknown): string {
   return `Error in ${name}: ${(err as Error).message}`;
 }
 
-async function requestPermission(opts: RunAgentOptions, request: PermissionRequest): Promise<boolean> {
+async function requestPermission(opts: RunAgentOptions, request: PermissionRequest): Promise<PermissionDecision> {
   const { signal } = opts;
   if (!signal) return opts.permission(request);
   if (signal.aborted) return false;
@@ -980,10 +983,11 @@ async function executeToolCall(
     preview = undefined; // preview is best-effort; execute() surfaces the real error
   }
 
-  const allowed = !tool.requiresPermission || await requestPermission(opts, { toolName: name, args, preview });
+  const decision = !tool.requiresPermission || await requestPermission(opts, { toolName: name, args, preview });
   if (opts.signal?.aborted) return done("[interrupted]", true);
-  if (!allowed) {
-    return done(`Permission denied for ${name} with args ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}.`, true);
+  if (decision !== true) {
+    const reason = decision ? ` User reason: ${decision.deniedReason.slice(0, DENIED_ARGS_PREVIEW_CHARS)}` : "";
+    return done(`Permission denied for ${name} with args ${JSON.stringify(args).slice(0, DENIED_ARGS_PREVIEW_CHARS)}.${reason}`, true);
   }
 
   // Shadow-copy mutation targets into the turn checkpoint before executing.

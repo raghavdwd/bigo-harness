@@ -1,20 +1,23 @@
-import type { PermissionRequest } from "../agent/types.js";
+import type { PermissionDecision, PermissionRequest } from "../agent/types.js";
 import { summarizeArgs, type TuiAction } from "./state.js";
 
 type Entry = {
   request: PermissionRequest;
-  resolve: (allow: boolean) => void;
+  id: number;
+  resolve: (decision: PermissionDecision) => void;
   onAbort?: () => void;
   settled: boolean;
 };
 
 export interface PermissionQueue {
-  enqueue(request: PermissionRequest): Promise<boolean>;
+  enqueue(request: PermissionRequest): Promise<PermissionDecision>;
   /** The prompt currently on screen, if any. */
-  active(): PermissionRequest | undefined;
-  answer(allow: boolean): void;
+  active(): (PermissionRequest & { id: number }) | undefined;
+  answer(decision: PermissionDecision): void;
   close(): void;
 }
+
+let nextRequestId = 0;
 
 /**
  * Serializes permission requests from concurrent subagents: one prompt on
@@ -34,11 +37,11 @@ export function createPermissionQueue(
     return index === 0;
   };
 
-  const settle = (entry: Entry, allow: boolean) => {
+  const settle = (entry: Entry, decision: PermissionDecision) => {
     if (entry.settled) return;
     entry.settled = true;
     if (entry.onAbort) entry.request.signal?.removeEventListener("abort", entry.onAbort);
-    entry.resolve(allow);
+    entry.resolve(decision);
   };
 
   const show = () => {
@@ -50,6 +53,7 @@ export function createPermissionQueue(
     const { toolName, args, preview, subagent } = entry.request;
     dispatch({
       type: "permission_pending",
+      requestId: entry.id,
       toolName,
       argsSummary: summarizeArgs(toolName, args),
       preview,
@@ -72,8 +76,8 @@ export function createPermissionQueue(
   return {
     enqueue(request) {
       if (closed || turnSignal.aborted || request.signal?.aborted) return Promise.resolve(false);
-      return new Promise<boolean>((resolve) => {
-        const entry: Entry = { request, resolve, settled: false };
+      return new Promise<PermissionDecision>((resolve) => {
+        const entry: Entry = { id: nextRequestId++, request, resolve, settled: false };
         entry.onAbort = () => {
           if (entry.settled) return;
           const wasVisible = drop(entry);
@@ -85,12 +89,12 @@ export function createPermissionQueue(
         if (entries.length === 1) show();
       });
     },
-    active: () => entries[0]?.request,
-    answer(allow) {
+    active: () => entries[0] ? { ...entries[0].request, id: entries[0].id } : undefined,
+    answer(decision) {
       const entry = entries[0];
       if (!entry) return;
       entries.shift();
-      settle(entry, allow);
+      settle(entry, decision);
       show();
     },
     close,

@@ -20,7 +20,7 @@ class FakeProvider implements Provider {
 
 let dir: string;
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-loop-"));
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "harness-loop-")));
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -91,6 +91,25 @@ describe("completion gate", () => {
     const result = await runAgent({ ...base(), provider, task: "change and verify", permission: async () => true, requireVerification: true });
     expect(result.text).toBe("verified done");
     expect(result.messages.some((m) => m.role === "user" && String(m.content).includes("[completion gate]"))).toBe(true);
+  });
+
+  it("accepts the first final answer after read-only Git inspection", async () => {
+    const command = [
+      "git status --short",
+      "echo '--- diff ---'",
+      "git diff --cached --stat",
+      "git log -1 --oneline",
+      "git rev-parse HEAD 2>/dev/null",
+      "git stash list",
+    ].join("; ");
+    const provider = new FakeProvider([
+      { content: "", toolCalls: [bashCall("b1", command)] },
+      { content: "Inspection complete", toolCalls: [] },
+    ]);
+    const stream = vi.spyOn(provider, "stream");
+    const result = await runAgent({ ...base(), provider, task: "inspect Git state", permission: async () => true, requireVerification: true });
+    expect(result.text).toBe("Inspection complete");
+    expect(stream).toHaveBeenCalledTimes(2);
   });
 
   it("flags unverified completion after nudges are exhausted", async () => {
@@ -497,6 +516,10 @@ describe("bash read accounting", () => {
     expect(isReadOnlyBashCommand("echo hi > a.txt")).toBe(false);
     expect(isReadOnlyBashCommand("rm a.txt")).toBe(false);
     expect(isReadOnlyBashCommand("cat a.txt && rm a.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("git status > status.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("git diff --output=patch.diff")).toBe(false);
+    expect(isReadOnlyBashCommand("git status && git stash push")).toBe(false);
+    expect(isReadOnlyBashCommand('git log "$(touch marker)"')).toBe(false);
   });
 
   it("extracts read paths and skips scripts/patterns", () => {

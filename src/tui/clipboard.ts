@@ -1,8 +1,26 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { getEnvValue } from "../config/env.js";
 import { promisify } from "node:util";
 import { IMAGE_MEDIA_TYPES, isImage, MAX_IMAGE_BYTES, type DraftImage } from "../images.js";
 
 const exec = promisify(execFile);
+
+export async function writeClipboardText(text: string): Promise<void> {
+  const wayland = getEnvValue("WAYLAND_DISPLAY") || getEnvValue("WAYLAND_SOCKET");
+  const [command, args] = process.platform === "darwin" ? ["pbcopy", []]
+    : process.platform === "win32" ? ["clip.exe", []]
+      : wayland ? ["wl-copy", []] : ["xclip", ["-selection", "clipboard", "-in"]];
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["pipe", "ignore", "ignore"], signal: AbortSignal.timeout(3000) });
+    child.once("error", () => reject(new Error(`Could not run ${command} to copy text.`)));
+    child.stdin.once("error", () => reject(new Error(`Could not write to ${command}.`)));
+    child.once("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${command} could not access the clipboard.`));
+    });
+    child.stdin.end(process.platform === "win32" ? Buffer.from(`\uFEFF${text}`, "utf16le") : text);
+  });
+}
 
 export async function readClipboardImage(signal: AbortSignal): Promise<DraftImage> {
   const wayland = Boolean(process.env.WAYLAND_DISPLAY || process.env.WAYLAND_SOCKET);

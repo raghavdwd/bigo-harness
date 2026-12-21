@@ -11,13 +11,19 @@ import { runAgent } from "../src/agent/loop.js";
 import type { Provider, ProviderResponse } from "../src/agent/types.js";
 import { TRANSCRIPT_PAGE_SIZE } from "../src/config/constants.js";
 import { bash } from "../src/tools/bash.js";
+import { BackgroundTaskManager, type BackgroundTaskInfo } from "../src/tools/background.js";
 import { Markdown } from "../src/tui/markdown.js";
 import { BIGO_LOGO_LINES } from "../src/tui/logo.js";
 import { App } from "../src/tui/App.js";
 import { SessionStore } from "../src/session.js";
+import { CheckpointStore } from "../src/checkpoint.js";
+import { copyChoices, conversationTurns } from "../src/tui/conversationActions.js";
+import { workspaceChanges } from "../src/tui/workspaceChanges.js";
 import { EntryView, estimateEntryLines, Transcript, TranscriptViewport } from "../src/tui/Transcript.js";
 import { findTranscriptMatches, locateTranscriptMatch } from "../src/tui/TranscriptSearch.js";
 import { CursorGlyph, InputBox } from "../src/tui/InputBox.js";
+import * as clipboard from "../src/tui/clipboard.js";
+import { formatFileMention, parseFileMentions } from "../src/tui/fileMentions.js";
 import { createMouseReader } from "../src/tui/mouse.js";
 import { StatusBar } from "../src/tui/StatusBar.js";
 import { TodoPanel, todoProgress } from "../src/tui/TodoPanel.js";
@@ -190,7 +196,8 @@ describe("slash menu + history helpers", () => {
     expect(filterSlashCommands("hello")).toEqual([]);
     expect(filterSlashCommands("/n").map((c) => c.name)).toEqual(["/new"]);
     expect(filterSlashCommands("/u").map((c) => c.name)).toEqual(["/usage", "/undo"]);
-    expect(filterSlashCommands("/")).toHaveLength(30);
+    expect(filterSlashCommands("/").map((command) => command.name))
+      .toEqual(expect.arrayContaining(["/changes", "/copy", "/queue", "/turns"]));
     expect(filterSlashCommands("/con").map((command) => command.name)).toContain("/context");
   });
 
@@ -359,6 +366,53 @@ describe("multiline input", () => {
       await vi.waitFor(() => expect(onSubmit.mock.calls).toEqual([["first\n  second\nthird\nlast", []]]));
     } finally {
       instance.unmount();
+    }
+  });
+});
+
+describe("file mentions", () => {
+  it("parses quoted paths and valid line ranges", () => {
+    const quoted = formatFileMention("src/auth helper.ts", ":40-85");
+    expect(quoted).toBe('@"src/auth helper.ts":40-85');
+    expect(parseFileMentions(`Read ${quoted}\nand @src/types.ts:5`)).toMatchObject([
+      { path: "src/auth helper.ts", range: ":40-85", complete: true },
+      { path: "src/types.ts", range: ":5", complete: true },
+    ]);
+    expect(parseFileMentions("See @src/auth.ts:85-40")[0].complete).toBe(false);
+    expect(parseFileMentions("Mail developer@example.com")).toEqual([]);
+    expect(parseFileMentions("/model @provider")).toEqual([]);
+  });
+
+  it("completes project paths in place and submits the selected file and range", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-file-mentions-"));
+    fs.mkdirSync(path.join(cwd, "src"));
+    fs.writeFileSync(path.join(cwd, "src", "auth.ts"), "");
+    fs.writeFileSync(path.join(cwd, "src", "authz helper.ts"), "");
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 24 });
+    let output = "";
+    stdout.on("data", (chunk) => { output += chunk.toString(); });
+    const onSubmit = vi.fn();
+    const instance = render(createElement(InputBox, {
+      cwd,
+      disabled: false,
+      placeholder: "Type a message",
+      onSubmit,
+      onExit: () => {},
+    }), { stdin, stdout, interactive: true, patchConsole: false });
+    try {
+      await vi.waitFor(() => expect(output).toContain("\x1b[?2004h"));
+      stdin.write("Review @auth:40-85");
+      await vi.waitFor(() => expect(output).toContain("Tab/Enter insert"));
+      stdin.write("\x1b[B");
+      stdin.write("\r");
+      await vi.waitFor(() => expect(output).toContain('Files · @"src/authz helper.ts":40-85'));
+      expect(onSubmit).not.toHaveBeenCalled();
+      stdin.write("\r");
+      await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledWith('Review @"src/authz helper.ts":40-85', []));
+    } finally {
+      instance.unmount();
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 });
@@ -1027,6 +1081,366 @@ describe("message queue", () => {
       instance.unmount();
       vi.unstubAllEnvs();
       fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+function renderWorkflow(stream: Provider["stream"], alternateScreen = true, columns = 100, backgroundTasks?: BackgroundTaskManager) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "bigo-tui-workflow-"));
+  vi.stubEnv("BIGO_HOME", path.join(cwd, "state"));
+  const session = new SessionStore("initial-session");
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns, rows: 24 });
+  let frame = "";
+  stdout.on("data", (chunk) => {
+    const text = stripVTControlCharacters(chunk.toString());
+    if (text.trim()) frame = text;
+  });
+  const instance = render(createElement(App, {
+    getProvider: () => ({ stream }),
+    providerStatuses: [],
+    initialProviderId: "custom",
+    initialTheme: getTheme("midnight", cwd)!,
+    cwd,
+    buildPrompt: () => "test system prompt",
+    session,
+    initialModel: "test-model",
+    initialPermissionMode: "ask",
+    alternateScreen,
+    maxSteps: 4,
+    backgroundTasks,
+    suggestionsEnabled: false,
+    learningEnabled: false,
+    resumed: false,
+  }), { stdin, stdout, debug: true, interactive: true, patchConsole: false });
+  const waitFor = (text: string) => vi.waitFor(() => expect(frame).toContain(text));
+  return {
+    session,
+    cwd,
+    stdin,
+    waitFor,
+    frame: () => frame,
+    click: (text: string) => {
+      const lines = frame.split("\n");
+      const row = lines.findIndex((line) => line.includes(text));
+      expect(row).toBeGreaterThanOrEqual(0);
+      const column = stringWidth(lines[row].slice(0, lines[row].indexOf(text)));
+      stdin.write(`\x1b[<0;${column + 1};${row + 1}M`);
+    },
+    send: async (text: string) => {
+      stdin.write(text);
+      await waitFor(text);
+      stdin.write("\r");
+    },
+    dispose: () => {
+      instance.unmount();
+      vi.unstubAllEnvs();
+      fs.rmSync(cwd, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("TUI workflow panels", () => {
+  it("previews rewind without modifying files, supports cancel, and restores on confirmation", async () => {
+    const ui = renderWorkflow(vi.fn());
+    try {
+      const store = new CheckpointStore(ui.session.id, ui.session.sessionsDir);
+      const file = path.join(ui.cwd, "keep.txt");
+      const added = path.join(ui.cwd, "added.txt");
+      fs.writeFileSync(file, "original");
+      ui.session.appendMessage({ role: "user", content: "Keep this prompt" });
+      const first = store.newTurn("First edit", "edit_file", 1, 0, 1);
+      store.captureFile(first, ui.cwd, "keep.txt");
+      store.save(first);
+      fs.writeFileSync(file, "changed");
+      ui.session.appendMessage({ role: "user", content: "Remove first edit" });
+      const second = store.newTurn("Second edit", "write_file", 2, 0, 2);
+      store.captureFile(second, ui.cwd, "added.txt");
+      store.save(second);
+      fs.writeFileSync(added, "added later");
+      ui.session.appendMessage({ role: "user", content: "Remove second edit" });
+      await ui.waitFor("Type a message");
+      await ui.send("/rewind");
+      await ui.waitFor("#1 · First edit");
+      ui.click("#1 · First edit");
+      await ui.waitFor("Preview rewind to #1");
+      await ui.waitFor("Keep 1 and remove 2 conversation message(s).");
+      await ui.waitFor("Delete  added.txt");
+      await ui.waitFor("Restore  keep.txt");
+      expect(fs.readFileSync(file, "utf8")).toBe("changed");
+      expect(ui.session.loadMessages()).toHaveLength(3);
+      ui.click("[Back]");
+      await ui.waitFor("Rewind session");
+      ui.stdin.write("\x1b");
+      await ui.waitFor("Type a message");
+      expect(fs.existsSync(added)).toBe(true);
+
+      await ui.send("/rewind 1");
+      await ui.waitFor("Preview rewind to #1");
+      ui.click("[Confirm rewind]");
+      await ui.waitFor("Rewound to checkpoint #1");
+      expect(fs.readFileSync(file, "utf8")).toBe("original");
+      expect(fs.existsSync(added)).toBe(false);
+      expect(ui.session.loadMessages().map((message) => message.content)).toEqual(["Keep this prompt"]);
+      expect(store.list()).toEqual([]);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("forwards a denial reason from approval review without writing the file", async () => {
+    const stream = vi.fn<Provider["stream"]>()
+      .mockResolvedValueOnce({
+        content: "",
+        toolCalls: [{
+          id: "write", type: "function",
+          function: { name: "write_file", arguments: JSON.stringify({ path: "demo.txt", content: "new line\n".repeat(60) }) },
+        }],
+      })
+      .mockResolvedValueOnce({ content: "Stopped the edit.", toolCalls: [] });
+    const ui = renderWorkflow(stream);
+    try {
+      await ui.waitFor("Type a message");
+      await ui.send("Create demo");
+      await ui.waitFor("Allow write_file");
+      ui.click("[v] Review");
+      await ui.waitFor("y Approve");
+      ui.stdin.write("\x1b[6~");
+      await ui.waitFor("Lines 17");
+      ui.click("[Deny with reason]");
+      await ui.waitFor("Reason for the agent");
+      await ui.send("Use the existing file");
+      await ui.waitFor("Stopped the edit.");
+      expect(stream.mock.calls[1][1]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: "tool", content: expect.stringContaining("User reason: Use the existing file") }),
+      ]));
+      expect(fs.existsSync(path.join(ui.cwd, "demo.txt"))).toBe(false);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("edits and removes queued messages before the provider receives them", async () => {
+    const first = Promise.withResolvers<ProviderResponse>();
+    const stream = vi.fn<Provider["stream"]>().mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ content: "Follow-up handled", toolCalls: [] });
+    const ui = renderWorkflow(stream);
+    try {
+      await ui.waitFor("Type a message");
+      await ui.send("Start work");
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+      await ui.send("Remove this");
+      await ui.waitFor("Queued messages (1)");
+      await ui.send("Original message");
+      await ui.waitFor("Queued messages (2)");
+      await ui.send("Move ahead");
+      await ui.waitFor("Queued messages (3)");
+      await ui.send("/queue");
+      await ui.waitFor("Shift+↑↓ move");
+      ui.stdin.write("\x1b[3~");
+      await ui.waitFor("❯ Original message");
+      ui.stdin.write("\r");
+      await ui.waitFor("Edit queued message 1");
+      await ui.waitFor("Original message");
+      ui.stdin.write("\x15");
+      await ui.waitFor("Replace the message");
+      await ui.send("Revised message");
+      await ui.waitFor("Shift+↑↓ move");
+      ui.stdin.write("\x1b[B");
+      await ui.waitFor("❯ Move ahead");
+      ui.stdin.write("\x1b[1;2A");
+      await vi.waitFor(() => expect(ui.frame().indexOf("❯ Move ahead")).toBeLessThan(ui.frame().indexOf("Revised message")));
+      ui.stdin.write("\x1b");
+      await ui.waitFor("Queued messages (2)");
+      first.resolve({ content: "Initial reply", toolCalls: [] });
+      await ui.waitFor("Follow-up handled");
+      const delivered = stream.mock.calls[1][1].filter((message) => message.role === "user").map((message) => message.content);
+      expect(delivered.slice(0, 3)).toEqual(["Start work", "Move ahead", "Revised message"]);
+      expect(delivered).not.toContain("Remove this");
+      expect(delivered).not.toContain("Original message");
+    } finally {
+      first.resolve({ content: "", toolCalls: [] });
+      ui.dispose();
+    }
+  });
+
+  it("switches sessions with Ctrl+R and restores the unsent draft", async () => {
+    const ui = renderWorkflow(vi.fn());
+    try {
+      const second = new SessionStore("other-session");
+      second.saveDraft("Other unsent text", ui.cwd);
+      await ui.waitFor("Type a message");
+      ui.stdin.write("Draft from the first session");
+      await ui.waitFor("Draft from the first session");
+      ui.stdin.write("\x12");
+      await ui.waitFor("Resume session");
+      await ui.waitFor("Draft · Other unsent text");
+      ui.stdin.write("other-session");
+      await ui.waitFor("Search: other-session");
+      ui.stdin.write("\r");
+      await ui.waitFor("❯ Other unsent text");
+      expect(ui.session.loadDraft()).toBe("Draft from the first session");
+      ui.stdin.write("\x12");
+      await ui.waitFor("Resume session");
+      ui.stdin.write("initial-session");
+      await ui.waitFor("Search: initial-session");
+      ui.stdin.write("\r");
+      await ui.waitFor("❯ Draft from the first session");
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it.each([false, true])("opens earlier turns from the outline (fullscreen=%s)", async (fullscreen) => {
+    const stream = vi.fn<Provider["stream"]>()
+      .mockResolvedValueOnce({ content: "First response.", toolCalls: [] })
+      .mockResolvedValueOnce({ content: "Second response.", toolCalls: [] });
+    const ui = renderWorkflow(stream, fullscreen);
+    try {
+      await ui.waitFor("Type a message");
+      await ui.send("First prompt");
+      await ui.waitFor("First response.");
+      await ui.send("Second prompt");
+      await ui.waitFor("Second response.");
+      await ui.send("/turns");
+      await ui.waitFor("Conversation turns");
+      if (fullscreen) {
+        ui.click("1 · First prompt");
+      } else {
+        ui.stdin.write("\x1b[B");
+        await ui.waitFor("❯ 1 · First prompt");
+        ui.stdin.write("\r");
+      }
+      await ui.waitFor(fullscreen ? "First prompt" : "Conversation turn");
+      await ui.waitFor("First response.");
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("shows checkpoint changes and opens the selected file's diff", async () => {
+    const ui = renderWorkflow(vi.fn());
+    try {
+      const store = new CheckpointStore(ui.session.id, ui.session.sessionsDir);
+      const checkpoint = store.newTurn("Update the example", "edit_file");
+      const file = path.join(ui.cwd, "example.txt");
+      fs.writeFileSync(file, "before\n");
+      store.captureFile(checkpoint, ui.cwd, "example.txt");
+      store.captureFile(checkpoint, ui.cwd, "empty.txt");
+      store.save(checkpoint);
+      fs.writeFileSync(file, "after\n");
+      fs.writeFileSync(path.join(ui.cwd, "empty.txt"), "");
+      expect(workspaceChanges(store, checkpoint, ui.cwd)).toMatchObject([
+        { path: "empty.txt", status: "added", additions: 0, deletions: 0 },
+        { path: "example.txt", status: "modified", additions: 1, deletions: 1 },
+      ]);
+      await ui.waitFor("Type a message");
+      await ui.send("/changes");
+      await ui.waitFor("example.txt · modified · +1 -1");
+      ui.click("example.txt · modified");
+      await ui.waitFor("+after");
+      ui.click("[Pin diff]");
+      await ui.waitFor("Ctrl+P hide");
+      await ui.waitFor("Type a message");
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("groups prompts and exposes the reply, fenced code, and exact shell command", () => {
+    const entries: Entry[] = [
+      { id: 1, kind: "user", text: "First task" },
+      { id: 2, kind: "tool", name: "bash", command: "npm test -- --run", argsSummary: "npm test…", status: "done" },
+      { id: 3, kind: "user", text: "[completion gate] Verify first." },
+      { id: 4, kind: "assistant", text: "Use this.\n\n```ts\nconst ok = true;\n```" },
+      { id: 5, kind: "user", text: "Second task" },
+    ];
+    expect(conversationTurns(entries).map(({ entries }) => entries.map(({ id }) => id))).toEqual([[1, 2, 4], [5]]);
+    expect(copyChoices(entries).map(({ text }) => text)).toEqual([
+      entries[3].text, "const ok = true;\n", "npm test -- --run",
+    ]);
+  });
+
+  it("focuses a shell tool, expands its result, and copies its exact command", async () => {
+    const command = "echo exact-shell-output";
+    const stream = vi.fn<Provider["stream"]>().mockResolvedValueOnce({
+      content: "",
+      toolCalls: [{ id: "shell", type: "function", function: { name: "bash", arguments: JSON.stringify({ command }) } }],
+    }).mockResolvedValueOnce({ content: "Shell reply.", toolCalls: [] });
+    const copy = vi.spyOn(clipboard, "writeClipboardText").mockResolvedValue();
+    const ui = renderWorkflow(stream);
+    try {
+      await ui.waitFor("Type a message");
+      await ui.send("Run an example");
+      await ui.waitFor("Allow bash");
+      ui.click("[v] Review");
+      await ui.waitFor("[Approve]");
+      ui.click("[Approve]");
+      await ui.waitFor("Shell reply.");
+      ui.stdin.write("\x07");
+      await ui.waitFor("b copy code");
+      ui.stdin.write("\x1b[A");
+      await ui.waitFor("Enter expand/collapse");
+      ui.stdin.write("\r");
+      await ui.waitFor("[exit 0]");
+      ui.stdin.write("c");
+      await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(command));
+      ui.stdin.write("\x1b");
+      await ui.waitFor("Type a message");
+    } finally {
+      ui.dispose();
+      copy.mockRestore();
+    }
+  });
+
+  it("recalls a clicked prompt without sending it or replacing the current draft", async () => {
+    const stream = vi.fn<Provider["stream"]>().mockResolvedValue({ content: "Got it.", toolCalls: [] });
+    const ui = renderWorkflow(stream);
+    try {
+      await ui.waitFor("Type a message");
+      await ui.send("An earlier prompt");
+      await ui.waitFor("Got it.");
+      ui.stdin.write("Keep this draft");
+      await ui.waitFor("Keep this draft");
+      ui.click("An earlier prompt");
+      await ui.waitFor("e edit prompt");
+      ui.stdin.write("e");
+      await vi.waitFor(() => expect(ui.session.loadDraft()).toBe("Keep this draft\n\nAn earlier prompt"));
+      expect(stream).toHaveBeenCalledTimes(1);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("keeps a wide pinned log visible while typing and shows new output", async () => {
+    const background = new BackgroundTaskManager();
+    const task: BackgroundTaskInfo = {
+      id: "bash-live",
+      command: "demo server",
+      status: "running",
+      startedAt: Date.now(),
+      output: "Initial log",
+      backgrounded: true,
+    };
+    vi.spyOn(background, "list").mockImplementation(() => [task]);
+    vi.spyOn(background, "get").mockImplementation((id) => id === task.id ? task : undefined);
+    const ui = renderWorkflow(vi.fn(), true, 140, background);
+    try {
+      await ui.waitFor("Type a message");
+      await ui.send("/pin");
+      await ui.waitFor("Log · bash-live");
+      ui.click("Log · bash-live");
+      await ui.waitFor("Initial log");
+      task.output += "\nNew log output";
+      await ui.waitFor("New log output");
+      ui.stdin.write("Still composing");
+      await ui.waitFor("Still composing");
+      expect(ui.frame()).toContain("New log output");
+      ui.stdin.write("\x10");
+      await vi.waitFor(() => expect(ui.frame()).not.toContain("New log output"));
+      expect(ui.session.loadDraft()).toBe("Still composing");
+    } finally {
+      ui.dispose();
     }
   });
 });

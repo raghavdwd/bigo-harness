@@ -8,6 +8,7 @@ import { Markdown, estimateMarkdownTableLines, readMarkdownTable } from "./markd
 import { formatElapsed } from "./StatusBar.js";
 import { imageAttachmentLabel, type Entry } from "./state.js";
 import { useTheme } from "./theme.js";
+import { MouseTarget } from "./MouseTarget.js";
 import type { Theme, ThemeColors } from "./themes.js";
 
 const WORDMARK_MIN_WIDTH = 48;
@@ -322,15 +323,17 @@ export function PermissionPrompt({
   toolName,
   argsSummary,
   subagentLabel,
+  onReview,
 }: {
   toolName: string;
   argsSummary: string;
   subagentLabel?: string;
+  onReview?: () => void;
 }) {
   const theme = useTheme();
   const c = theme.colors;
   return (
-    <Box marginTop={1} borderLeft borderLeftColor={c.warning} paddingX={1}>
+    <Box marginTop={1} borderLeft borderLeftColor={c.warning} paddingX={1} flexWrap="wrap">
       <Text>
         <Text color={c.warning} bold aria-hidden>{ICONS.question} </Text>
         {subagentLabel && (
@@ -345,6 +348,9 @@ export function PermissionPrompt({
           {toolName === "bash" ? " · [A]lways allow this command" : ""} · [n]o{" "}
         </Text>
       </Text>
+      <MouseTarget onClick={onReview}>
+        <Text color={c.accent}>[v] Review</Text>
+      </MouseTarget>
     </Box>
   );
 }
@@ -478,6 +484,8 @@ interface PageMeasurement {
   expanded: boolean;
   hintId?: number;
   focusedId?: number;
+  selectedId?: number;
+  expandedId?: number;
   firstToolMargin: number;
   height: number;
 }
@@ -496,7 +504,9 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   focusedEntryRef,
   foldCompletedWork = false,
   expandedWorkId,
-  workNodes,
+  entryNodes,
+  selectedEntryId,
+  expandedEntryId,
 }: TranscriptProps & {
   offset: number;
   viewportHeight?: number;
@@ -506,8 +516,11 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   focusedEntryRef?: RefObject<DOMElement | null>;
   foldCompletedWork?: boolean;
   expandedWorkId?: number;
-  workNodes?: Map<number, DOMElement>;
+  entryNodes?: Map<number, DOMElement>;
+  selectedEntryId?: number;
+  expandedEntryId?: number;
 }) {
+  const { colors } = useTheme();
   const screenReaderEnabled = useIsScreenReaderEnabled();
   const windowed = viewportHeight !== undefined && !screenReaderEnabled;
   const completedPages = useMemo(() => transcriptPages(entries), [entries]);
@@ -535,16 +548,19 @@ export const TranscriptViewport = memo(function TranscriptViewport({
       const expanded = showFullResults && pageEntries.some((entry) => entry.kind === "tool" || entry.kind === "subagent");
       const hintId = expanded ? undefined : pageEntries.find((entry) => entry.id === hintEntryId)?.id;
       const focusedId = pageEntries.find((entry) => entry.id === focusedEntryId)?.id;
+      const selectedId = pageEntries.find((entry) => entry.id === selectedEntryId)?.id;
+      const expandedId = selectedId === expandedEntryId ? selectedId : undefined;
       const cached = windowed ? measurements.current.get(first) : undefined;
       const height = cached && cached.width === width && cached.expanded === expanded &&
-        cached.hintId === hintId && cached.focusedId === focusedId && cached.firstToolMargin === firstToolMargin &&
+        cached.hintId === hintId && cached.focusedId === focusedId && cached.selectedId === selectedId &&
+        cached.expandedId === expandedId && cached.firstToolMargin === firstToolMargin &&
         (cached.entries === pageEntries || (cached.entries.length === pageEntries.length &&
           cached.entries.every((entry, index) => entry === pageEntries[index])))
         ? cached.height
         : undefined;
-      return [{ first, entries: pageEntries, width, expanded, hintId, focusedId, firstToolMargin, height }];
+      return [{ first, entries: pageEntries, width, expanded, hintId, focusedId, selectedId, expandedId, firstToolMargin, height }];
     });
-  }, [completedPages, activePages, width, showFullResults, hintEntryId, focusedEntryId, windowed, layoutVersion,
+  }, [completedPages, activePages, width, showFullResults, hintEntryId, focusedEntryId, selectedEntryId, expandedEntryId, windowed, layoutVersion,
     foldCompletedWork, visible]);
 
   useLayoutEffect(() => {
@@ -591,19 +607,21 @@ export const TranscriptViewport = memo(function TranscriptViewport({
                 entry={entry}
                 spinner={(entry.kind === "tool" || entry.kind === "subagent") && entry.status === "running" ? spinner : ""}
                 width={width}
-                showFullResults={workSummary ? entry.id === expandedWorkId : expanded || focused || entry.workId !== undefined}
+                showFullResults={workSummary ? entry.id === expandedWorkId :
+                  entry.id === selectedEntryId ? entry.id === expandedEntryId : expanded || focused || entry.workId !== undefined}
                 showExpandHint={entry.id === hintId}
                 toolMarginTop={index === 0 ? firstToolMargin : toolSpacing(pageEntries[index - 1])}
               />
             );
-            return focused || (workSummary && workNodes) ? (
+            return focused || entryNodes ? (
               <Box
                 key={entry.id}
+                backgroundColor={entry.id === selectedEntryId ? colors.selectionBg : undefined}
                 ref={(node) => {
                   if (focused && focusedEntryRef) focusedEntryRef.current = node;
-                  if (workSummary && workNodes) {
-                    if (node) workNodes.set(entry.id, node);
-                    else workNodes.delete(entry.id);
+                  if (entryNodes) {
+                    if (node) entryNodes.set(entry.id, node);
+                    else entryNodes.delete(entry.id);
                   }
                 }}
                 flexDirection="column"

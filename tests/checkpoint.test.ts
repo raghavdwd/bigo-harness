@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CheckpointStore } from "../src/checkpoint.js";
-import { CrossEpochRewindError, rewindTo } from "../src/rewind.js";
+import { CrossEpochRewindError, previewRewind, RewindPreviewChangedError, rewindTo } from "../src/rewind.js";
 import { SessionStore } from "../src/session.js";
 
 let home: string;
@@ -132,6 +132,61 @@ describe("session rewind events", () => {
     write("a.txt", "changed");
     expect(rewindTo(store, s, proj, meta)).toBeUndefined();
     expect(fs.readFileSync(path.join(proj, "a.txt"), "utf8")).toBe("changed");
+  });
+
+  it("previews and restores distinct files from the selected and later checkpoints", () => {
+    const session = new SessionStore("multi-turn-rewind");
+    const store = new CheckpointStore(session.id, session.sessionsDir);
+    write("first.txt", "original first");
+    write("second.txt", "original second");
+    const first = store.newTurn("change first", "edit_file");
+    store.captureFile(first, proj, "first.txt");
+    store.save(first);
+    write("first.txt", "changed first");
+    const second = store.newTurn("change second", "edit_file");
+    store.captureFile(second, proj, "first.txt");
+    store.captureFile(second, proj, "second.txt");
+    store.captureFile(second, proj, "new.txt");
+    store.save(second);
+    write("first.txt", "changed again");
+    write("second.txt", "changed second");
+    write("new.txt", "created");
+    session.appendMessage({ role: "user", content: "change the files" });
+
+    const preview = previewRewind(store, session, proj, first)!;
+    expect(preview.checkpoints).toEqual([first.id, second.id]);
+    expect(preview.files.map(({ path, kind }) => [path, kind])).toEqual([
+      ["first.txt", "restore"], ["new.txt", "delete"], ["second.txt", "restore"],
+    ]);
+    write("second.txt", "a more recent edit");
+    expect(() => rewindTo(store, session, proj, first, preview)).toThrow(RewindPreviewChangedError);
+    expect(fs.readFileSync(path.join(proj, "first.txt"), "utf8")).toBe("changed again");
+    expect(session.loadMessages()).toHaveLength(1);
+    const updated = previewRewind(store, session, proj, first)!;
+    rewindTo(store, session, proj, first, updated);
+    expect(fs.readFileSync(path.join(proj, "first.txt"), "utf8")).toBe("original first");
+    expect(fs.readFileSync(path.join(proj, "second.txt"), "utf8")).toBe("original second");
+    expect(fs.existsSync(path.join(proj, "new.txt"))).toBe(false);
+    expect(session.loadMessages()).toEqual([]);
+  });
+
+  it("keeps the full pre-turn history when rewinding across compaction", () => {
+    const session = new SessionStore("compacted-rewind");
+    const original = [
+      { role: "user" as const, content: "keep question" },
+      { role: "assistant" as const, content: "keep answer" },
+    ];
+    for (const message of original) session.appendMessage(message);
+    const store = new CheckpointStore(session.id, session.sessionsDir);
+    const first = store.newTurn("change", "edit_file", 2, 0, 2);
+    store.save(first);
+    session.appendMessage({ role: "user", content: "remove question" });
+    session.appendCompaction(2, { role: "user", content: "summary" }, [{ role: "user", content: "remove question" }]);
+    session.appendMessage({ role: "assistant", content: "remove answer" });
+    expect(previewRewind(store, session, proj, first)?.removedMessages).toBe(2);
+    rewindTo(store, session, proj, first);
+    expect(session.loadMessages()).toEqual(original);
+    expect(session.loadContextMessages()).toEqual(original);
   });
 
   it("cross-epoch: rewind before the last clear is refused", () => {

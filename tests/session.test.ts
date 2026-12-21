@@ -21,6 +21,23 @@ afterEach(() => {
 });
 
 describe("session store", () => {
+  it("keeps private text drafts per session and exposes a preview for draft-only sessions", () => {
+    const first = new SessionStore("first-draft");
+    const second = new SessionStore("second-draft");
+    first.saveDraft("first line\nsecond line", home);
+    second.saveDraft("other draft", home);
+    expect(new SessionStore(first.id).loadDraft()).toBe("first line\nsecond line");
+    expect(second.loadDraft()).toBe("other draft");
+    expect(first.loadMessages()).toEqual([]);
+    expect(listSessionsForProject(home)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.id, draftPreview: "first line second line" }),
+      expect.objectContaining({ id: second.id, draftPreview: "other draft" }),
+    ]));
+    first.saveDraft("", home);
+    expect(first.loadDraft()).toBe("");
+    expect(listSessionsForProject(home).find(({ id }) => id === first.id)?.draftPreview).toBeUndefined();
+  });
+
   it("persists messages and honours clear", () => {
     const s = new SessionStore("test-session");
     s.appendMessage({ role: "user", content: "hi" });
