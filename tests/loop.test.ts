@@ -93,6 +93,25 @@ describe("completion gate", () => {
     expect(result.messages.some((m) => m.role === "user" && String(m.content).includes("[completion gate]"))).toBe(true);
   });
 
+  it("accepts the first final answer after read-only Git inspection", async () => {
+    const command = [
+      "git status --short",
+      "echo '--- diff ---'",
+      "git diff --cached --stat",
+      "git log -1 --oneline",
+      "git rev-parse HEAD 2>/dev/null",
+      "git stash list",
+    ].join("; ");
+    const provider = new FakeProvider([
+      { content: "", toolCalls: [bashCall("b1", command)] },
+      { content: "Inspection complete", toolCalls: [] },
+    ]);
+    const stream = vi.spyOn(provider, "stream");
+    const result = await runAgent({ ...base(), provider, task: "inspect Git state", permission: async () => true, requireVerification: true });
+    expect(result.text).toBe("Inspection complete");
+    expect(stream).toHaveBeenCalledTimes(2);
+  });
+
   it("flags unverified completion after nudges are exhausted", async () => {
     const provider = new FakeProvider([{ content: "", toolCalls: [writeCall("w1", "a.ts")] }, { content: "done", toolCalls: [] }, { content: "done", toolCalls: [] }, { content: "done", toolCalls: [] }]);
     const result = await runAgent({ ...base(), provider, task: "change only", permission: async () => true, requireVerification: true });
@@ -497,6 +516,10 @@ describe("bash read accounting", () => {
     expect(isReadOnlyBashCommand("echo hi > a.txt")).toBe(false);
     expect(isReadOnlyBashCommand("rm a.txt")).toBe(false);
     expect(isReadOnlyBashCommand("cat a.txt && rm a.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("git status > status.txt")).toBe(false);
+    expect(isReadOnlyBashCommand("git diff --output=patch.diff")).toBe(false);
+    expect(isReadOnlyBashCommand("git status && git stash push")).toBe(false);
+    expect(isReadOnlyBashCommand('git log "$(touch marker)"')).toBe(false);
   });
 
   it("extracts read paths and skips scripts/patterns", () => {

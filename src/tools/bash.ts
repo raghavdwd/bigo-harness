@@ -11,26 +11,36 @@ import { resolveWithin } from "./paths.js";
 import type { ToolSpec } from "./registry.js";
 
 const READ_ONLY_BASH_CMDS = new Set(["cat", "head", "tail", "sed", "grep", "wc", "nl"]);
+const READ_ONLY_GIT_SUBCOMMANDS = new Set(["status", "diff", "log", "show", "rev-parse"]);
 
 interface BashSegment {
   cmd: string;
   args: string[];
 }
 
-// Split on ;, &&, || and newlines outside quotes; null on pipes/redirects/substitution.
-function splitShellSegments(command: string): string[] | null {
+// Split on shell list operators and reject constructs that may run another command or write to a file.
+function splitShellSegments(command: string, allowDiscardStderr: boolean): string[] | null {
   const segments: string[] = [];
   let cur = "";
   let quote: string | null = null;
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (quote) {
+      if (quote === '"' && (c === "`" || command.startsWith("$(", i))) return null;
       cur += c;
       if (c === quote) quote = null;
       continue;
     }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if (c === "\\") { cur += c + (command[i + 1] ?? ""); i++; continue; }
+    const discardStderr = "2>/dev/null";
+    if (allowDiscardStderr && (cur === "" || /\s$/.test(cur)) && command.startsWith(discardStderr, i)) {
+      const next = command[i + discardStderr.length];
+      if (next === undefined || /[\s;&|]/.test(next)) {
+        i += discardStderr.length - 1;
+        continue;
+      }
+    }
     if (c === "|" && command[i + 1] !== "|") return null;
     if (c === "<" || c === ">" || c === "`") return null;
     if (c === "$" && command[i + 1] === "(") return null;
@@ -79,8 +89,8 @@ function expandVars(token: string, vars: Map<string, string>): string {
 }
 
 // Segments that are pure VAR=val assignments carry into later segments (e.g. R=dir; sed -n '1p' $R/f).
-function parseReadOnlySegments(command: string): BashSegment[] | null {
-  const rawSegments = splitShellSegments(command);
+function parseReadOnlySegments(command: string, forInspection = false): BashSegment[] | null {
+  const rawSegments = splitShellSegments(command, forInspection);
   if (!rawSegments?.length) return null;
   const vars = new Map<string, string>();
   const out: BashSegment[] = [];
@@ -94,8 +104,20 @@ function parseReadOnlySegments(command: string): BashSegment[] | null {
     }
     if (!tokens.length) continue;
     const cmd = path.basename(tokens[0]);
-    if (!READ_ONLY_BASH_CMDS.has(cmd)) return null;
     const args = tokens.slice(1);
+    if (forInspection && (cmd === "echo" || cmd === "git")) {
+      if (cmd === "git") {
+        const [subcommand, stashAction] = args;
+        if (!READ_ONLY_GIT_SUBCOMMANDS.has(subcommand) && !(subcommand === "stash" && stashAction === "list")) return null;
+        if (args.some((arg) => {
+          const option = arg.split("=", 1)[0];
+          return option.startsWith("--o") && "--output".startsWith(option);
+        })) return null;
+      }
+      out.push({ cmd, args });
+      continue;
+    }
+    if (!READ_ONLY_BASH_CMDS.has(cmd)) return null;
     if (args.includes("--in-place")) return null;
     if (cmd === "sed" && args.some((t) => /^-[A-Za-z]*i[A-Za-z]*$/.test(t))) return null;
     out.push({ cmd, args });
@@ -104,7 +126,7 @@ function parseReadOnlySegments(command: string): BashSegment[] | null {
 }
 
 export function isReadOnlyBashCommand(command: string): boolean {
-  return parseReadOnlySegments(command) !== null;
+  return parseReadOnlySegments(command, true) !== null;
 }
 
 export function bashReadPaths(command: string, cwd: string): string[] {

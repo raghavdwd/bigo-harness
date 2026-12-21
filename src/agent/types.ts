@@ -189,7 +189,8 @@ export type PermissionRequest = {
   subagent?: { id: string; type: string };
 };
 
-export type PermissionFn = (req: PermissionRequest) => Promise<boolean>;
+export type PermissionDecision = boolean | { deniedReason: string };
+export type PermissionFn = (req: PermissionRequest) => Promise<PermissionDecision>;
 
 export interface AskQuestionRequest {
   question: string;

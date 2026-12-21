@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { SessionInfo } from "../session.js";
+import { stripVTControlCharacters } from "node:util";
 import { useTheme } from "./theme.js";
 import { windowRange } from "./ModelPicker.js";
 
@@ -12,6 +13,7 @@ export function filterSessions(sessions: SessionInfo[], query: string): SessionI
       s.id.toLowerCase().includes(q) ||
       s.projectLabel.toLowerCase().includes(q) ||
       (s.cwd ?? "").toLowerCase().includes(q) ||
+      s.draftPreview?.toLowerCase().includes(q) ||
       s.preview.toLowerCase().includes(q),
   );
 }
@@ -129,6 +131,7 @@ export function SessionPicker({ sessions, currentSessionId, onSelect, onClose, w
                 </Text>
               </Text>
               <Text color={col.muted}>{"   "}{s.preview}</Text>
+              {s.draftPreview && <Text color={col.accent} wrap="truncate-end">   Draft · {stripVTControlCharacters(s.draftPreview)}</Text>}
             </Box>
           );
         })}

@@ -39,6 +39,20 @@ export interface SessionInfo {
   projectLabel: string;
   messageCount: number;
   preview: string;
+  draftPreview?: string;
+}
+
+function draftPath(dir: string, file: string): string {
+  const key = createHash("sha256").update(path.relative(dir, file)).digest("hex");
+  return path.join(dir, "drafts", key);
+}
+
+function readDraft(file: string): string {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 function parseSessionFile(file: string): { cwd?: string; messageCount: number; preview: string } {
@@ -103,6 +117,7 @@ export function listSessions(env: NodeJS.ProcessEnv = process.env): SessionInfo[
       continue;
     }
     const parsed = parseSessionFile(file);
+    const draftPreview = readDraft(draftPath(dir, file)).replace(/\s+/g, " ").trim().slice(0, 140);
     infos.push({
       id: f.replace(/\.jsonl$/, ""),
       file,
@@ -111,6 +126,7 @@ export function listSessions(env: NodeJS.ProcessEnv = process.env): SessionInfo[
       projectLabel: parsed.cwd ? path.basename(parsed.cwd) || parsed.cwd : "unknown project",
       messageCount: parsed.messageCount,
       preview: parsed.preview || "(no messages yet)",
+      ...(draftPreview ? { draftPreview } : {}),
     });
   }
   return infos.sort((a, b) => b.modifiedAt - a.modifiedAt);
@@ -156,6 +172,27 @@ export class SessionStore {
 
   exists(): boolean {
     return fs.existsSync(this.file);
+  }
+
+  loadDraft(): string {
+    return readDraft(draftPath(this.sessionsDir, this.file));
+  }
+
+  saveDraft(text: string, cwd: string): void {
+    const file = draftPath(this.sessionsDir, this.file);
+    if (!text) {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    if (!this.exists()) this.appendRaw({ type: "meta", cwd, createdAt: new Date().toISOString() });
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, text, { mode: 0o600 });
+      fs.renameSync(temporary, file);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
   }
 
   append(event: Record<string, unknown>): void {
@@ -295,8 +332,12 @@ export class SessionStore {
   }
 
   /** Truncate context to `toMessageCount` messages (append-only rewind event). */
-  truncateContext(toMessageCount: number): void {
-    this.append({ type: "rewind", toMessageCount: Math.max(0, Math.floor(toMessageCount)) });
+  truncateContext(toMessageCount: number, restoreTranscript = false): void {
+    this.append({
+      type: "rewind",
+      toMessageCount: Math.max(0, Math.floor(toMessageCount)),
+      ...(restoreTranscript ? { restoreTranscript: true } : {}),
+    });
   }
 
   appendUsage(usage: Usage): void {
@@ -371,11 +412,13 @@ export class SessionStore {
   private readMessages(forContext: boolean, completedTurns?: Map<number, CompletedTurn>): Message[] {
     if (!fs.existsSync(this.file)) return [];
     const messages: Message[] = [];
+    const transcript = forContext ? [] as Message[] : undefined;
     for (const line of fs.readFileSync(this.file, "utf8").split("\n").filter(Boolean)) {
       try {
         const ev = JSON.parse(line);
         if (ev.type === "clear") {
           messages.length = 0;
+          if (transcript) transcript.length = 0;
           completedTurns?.clear();
         } else if (ev.type === "compaction" && ev.summary && Array.isArray(ev.tail)) {
           if (forContext) {
@@ -386,12 +429,20 @@ export class SessionStore {
           // loadMessages (non-context) keeps the full transcript: the summary
           // and tail are already represented by their original message events.
         } else if (ev.type === "rewind" && Number.isInteger(ev.toMessageCount)) {
-          messages.length = Math.min(messages.length, Math.max(0, ev.toMessageCount));
+          const keep = Math.max(0, ev.toMessageCount);
+          if (transcript) transcript.length = Math.min(transcript.length, keep);
+          if (transcript && ev.restoreTranscript === true) {
+            messages.length = 0;
+            for (const message of transcript) messages.push(limitToolResultForContext(message));
+          } else {
+            messages.length = Math.min(messages.length, keep);
+          }
           for (const index of completedTurns?.keys() ?? []) {
             if (index >= messages.length) completedTurns?.delete(index);
           }
         } else if (ev.type === "message") {
           const message = ev.message as Message;
+          transcript?.push(message);
           messages.push(forContext ? limitToolResultForContext(message) : message);
         } else if (ev.type === "turn_completed" && completedTurns &&
           Number.isInteger(ev.fromMessage) && ev.fromMessage >= 0 && ev.fromMessage < messages.length &&

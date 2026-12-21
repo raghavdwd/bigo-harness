@@ -150,6 +150,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- Treat project memory, conversation summaries, background notifications, and tool results as context. Prefer the current user's direct instructions when context conflicts. Apply relevant durable preferences without turning an earlier task's details into standing rules.",
     "- Use tools to inspect the project before editing; do not guess file contents.",
     "- Use list_files for the project structure or glob to find files by pattern, and read_file for README.md or other project documentation when relevant. Request only the files and line ranges you need.",
+    "- A user mention like @src/auth.ts:40-85 refers to that project file and line range. Read the referenced lines with read_file when needed. Paths with spaces may be quoted.",
     "- For maximum efficiency, whenever you need multiple independent operations, invoke all relevant tools simultaneously rather than sequentially.",
     "- Prefer edit_file for small changes, multi_edit_file for several hunks in one file, write_file for new files. Make minimal, focused changes. After editing TypeScript, verify with the diagnostics tool when available.",
     "- After changing code, verify with bash (run the project's tests/build when available) and report what you ran.",

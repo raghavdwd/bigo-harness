@@ -75,14 +75,18 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   }, [opts.session.id, opts.session, syncTodos]);
   const questionResolverRef = useRef<{ resolve: (a: string | null) => void } | null>(null);
   const suggestionGenRef = useRef(0);
-  const steeringQueueRef = useRef<string[]>([]);
-  const [queuedMessages, setQueuedMessages] = useState<readonly string[]>([]);
+  const steeringQueueRef = useRef<readonly string[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState(steeringQueueRef.current);
+
+  const publishSteering = useCallback((next: readonly string[]) => {
+    steeringQueueRef.current = next;
+    setQueuedMessages(next);
+  }, []);
 
   const clearSteering = useCallback(() => {
     if (!steeringQueueRef.current.length) return;
-    steeringQueueRef.current.length = 0;
-    setQueuedMessages([]);
-  }, []);
+    publishSteering([]);
+  }, [publishSteering]);
   const reflectionChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const managerRef = useRef<SubagentManager | null>(null);
   const optsRef = useRef(opts);
@@ -102,17 +106,17 @@ export function useAgentRun(opts: AgentRunnerOptions) {
   }, [clearSteering]);
 
   const resolvePermission = useCallback(
-    (allow: boolean, always?: "session" | "persistent") => {
+    (allow: boolean, always?: "session" | "persistent", requestId?: number, reason?: string) => {
       const queue = queueRef.current;
       const pending = queue?.active();
-      if (!queue || !pending) return;
+      if (!queue || !pending || (requestId !== undefined && pending.id !== requestId)) return;
       if (allow && always) {
         sessionAllowRef.current.add(permissionCategory(pending.toolName, pending.args));
         if (always === "persistent" && pending.toolName === "bash" && typeof pending.args.command === "string") {
           addBashAllowRule(pending.args.command);
         }
       }
-      queue.answer(allow);
+      queue.answer(!allow && reason?.trim() ? { deniedReason: reason.trim() } : allow);
     },
     [],
   );
@@ -284,7 +288,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
         },
         onText: (d) => o.dispatch({ type: "stream_delta", text: d }),
         onToolCall: (name, args, callId) => {
-          o.dispatch({ type: "tool_start", name, callId, argsSummary: summarizeArgs(name, args ?? {}) });
+          const command = name === "bash" && typeof args.command === "string" ? args.command : undefined;
+          const filePath = typeof args.path === "string" ? args.path : undefined;
+          o.dispatch({ type: "tool_start", name, callId, argsSummary: summarizeArgs(name, args), command, filePath });
         },
         onToolResult: (name, resultText, isError, callId) => {
           if (name === "todo" && !isError) bumpTodos(todosRef.current);
@@ -423,9 +429,9 @@ export function useAgentRun(opts: AgentRunnerOptions) {
 
   wakeRef.current = () => {
     if (abortRef.current || manualCompactionRef.current) return;
-    const task = steeringQueueRef.current.shift();
+    const [task, ...remaining] = steeringQueueRef.current;
     if (task !== undefined) {
-      setQueuedMessages(steeringQueueRef.current.slice());
+      publishSteering(remaining);
       void run(task);
     } else if (optsRef.current.backgroundTasks?.hasNotifications()) {
       void run("");
@@ -449,8 +455,12 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     queuedMessages,
     queueSteering: (text: string) => {
       if (!abortRef.current || abortRef.current.signal.aborted) return false;
-      steeringQueueRef.current.push(text);
-      setQueuedMessages(steeringQueueRef.current.slice());
+      publishSteering([...steeringQueueRef.current, text]);
+      return true;
+    },
+    updateQueuedMessages: (expected: readonly string[], next: readonly string[]) => {
+      if (steeringQueueRef.current !== expected) return false;
+      publishSteering(next);
       return true;
     },
     resolvePermission,
@@ -460,6 +470,7 @@ export function useAgentRun(opts: AgentRunnerOptions) {
     listSubagents: () => managerRef.current?.listTasks() ?? [],
     listSubagentStatuses: (): SubagentTaskSnapshot[] => managerRef.current?.listTaskStatuses() ?? [],
     syncTodos,
+    resetReadFiles: () => readFilesRef.current.clear(),
     resetTodos,
     todos: todosRef.current,
     getTodos: () => todosRef.current,

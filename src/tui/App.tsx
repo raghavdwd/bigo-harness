@@ -1,4 +1,5 @@
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Box, renderToString, Text, useApp, useBoxMetrics, useInput, useWindowSize, type DOMElement } from "ink";
 import { addUsage, readContextWindow, type ModelInfo, type Provider } from "../agent/types.js";
@@ -9,8 +10,8 @@ import { getProviderDef, listProviderStatuses, type ProviderDef, type ProviderSt
 import { nextThinkingLevel, parseThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "../thinking.js";
 import { listSessionsForProject, SessionStore, type SessionInfo } from "../session.js";
 import { clearScratch, formatScratchList, listScratch } from "../scratch.js";
-import { CheckpointStore } from "../checkpoint.js";
-import { CrossEpochRewindError, formatCheckpointList, rewindTo } from "../rewind.js";
+import { CheckpointStore, type CheckpointMeta } from "../checkpoint.js";
+import { previewRewind, RewindPreviewChangedError, rewindTo, type RewindPreview } from "../rewind.js";
 import { formatTodos } from "../todo.js";
 import { buildInitTask, getInitFilePath, hasInitFile } from "../init.js";
 import {
@@ -36,7 +37,9 @@ import { PermissionsPicker } from "./PermissionsPicker.js";
 import { QuestionPrompt } from "./QuestionPrompt.js";
 import { EntryView, isExpandableEntry, PermissionPrompt, Transcript, TranscriptViewport } from "./Transcript.js";
 import { locateTranscriptMatch, MatchExcerpt, TranscriptSearch, type TranscriptMatch } from "./TranscriptSearch.js";
-import { useTranscriptMouse } from "./mouse.js";
+import { hitTest, terminalBounds, useTranscriptMouse } from "./mouse.js";
+import { dispatchMouseClick, MouseTargetContext, type MouseTargets } from "./MouseTarget.js";
+import { PinnedView, type Pin } from "./PinnedView.js";
 import { SessionPicker } from "./SessionPicker.js";
 import { SkillsPicker } from "./SkillsPicker.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -68,6 +71,12 @@ import { BackgroundBar } from "./BackgroundBar.js";
 import { SubagentBar } from "./SubagentBar.js";
 import type { SubagentTaskSnapshot } from "../subagents/manager.js";
 import { useAgentRun } from "./useAgent.js";
+import { ActionMenu, ApprovalReview, DiffPage, Panel, TurnPreview } from "./Panels.js";
+import { writeClipboardText } from "./clipboard.js";
+import { conversationTurns, copyChoices, entryCopyText, replyCopyChoices, type ConversationTurn } from "./conversationActions.js";
+import { parseFileMentions } from "./fileMentions.js";
+import { openWorkspaceFile, workspaceChanges, type WorkspaceChange } from "./workspaceChanges.js";
+import { RewindPanel, type RewindPanelState } from "./RewindPanel.js";
 
 export interface AppProps {
   getProvider: (providerId: string) => Provider;
@@ -106,17 +115,21 @@ Keyboard shortcuts
   Shift+Tab · Permissions       Ctrl+C · Interrupt or exit
   Ctrl+D · Exit an empty prompt  Ctrl+B · Move running bash to background
   Ctrl+T · Cycle thinking level (off → low → medium → high)
+  Ctrl+R · Switch sessions and keep your draft
+  Ctrl+G · Focus transcript     Ctrl+P · Show or hide pinned preview
+  @ · Find project files        @path:40-85 · Reference lines
 
 Commands
-  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /mcp · /rewind <n> · /undo · /clear · /exit
+  Session                   /new · /sessions · /session · /usage · /scratch · /mouse · /mcp · /rewind [n] · /undo · /clear · /exit
   Model and settings        /providers · /provider · /model · /context · /permissions · /theme · /thinking [level]
-  Project                   /init · /instructions · /tools · /tasks · /skills
+  Project                   /init · /instructions · /tools · /tasks · /skills · /changes
+  Conversation              /queue · /copy · /turns · /pin
   Memory and skills         /remember · /memory · /learning · /learn
 
 Type / to browse commands and their descriptions.`;
 
 export function App(props: AppProps) {
-  const { exit } = useApp();
+  const { exit, suspendTerminal } = useApp();
   const { columns, rows: height } = useWindowSize();
   const gutter = columns >= 100 ? 2 : columns >= 40 ? 1 : 0;
   const width = columns - gutter * 2;
@@ -161,9 +174,11 @@ export function App(props: AppProps) {
   thinkingLevelRef.current = thinkingLevel;
   const [sessionList, setSessionList] = useState<SessionInfo[]>([]);
   const [activeSession, setActiveSession] = useState(props.session);
+  const [rewindVersion, setRewindVersion] = useState(0);
+  const initialDraft = useMemo(() => activeSession.loadDraft(), [activeSession]);
   const sessionSeedHistory = useMemo(
     () => seedHistoryFromMessages(activeSession.loadContextMessages()),
-    [activeSession],
+    [activeSession, rewindVersion],
   );
   const [showFullResults, setShowFullResults] = useState(false);
   const [mouseEnabled, setMouseEnabled] = useState(true);
@@ -192,10 +207,29 @@ export function App(props: AppProps) {
   const [learningEnabled, setLearningEnabled] = useState(props.learningEnabled ?? true);
   const [scrollTopLine, setScrollTopLine] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [panel, setPanel] = useState<"changes" | "queue" | "copy" | "turns" | "pin" | "rewind" | null>(null);
+  const [rewindPanel, setRewindPanel] = useState<RewindPanelState>({ checkpoints: [] });
+  const [selectionId, setSelectionId] = useState<number>();
+  const [expandedEntryId, setExpandedEntryId] = useState<number>();
+  const [recalledPrompt, setRecalledPrompt] = useState<{ text: string; sessionId: string }>();
+  const [focusedReply, setFocusedReply] = useState<string>();
+  const [pin, setPin] = useState<Pin>();
+  const [pinVisible, setPinVisible] = useState(false);
+  const [pinOffset, setPinOffset] = useState<number>();
+  const pinRef = useRef<DOMElement>(null);
+  const mouseTargets = useRef<MouseTargets>(new Map());
+  const entryNodes = useRef(new Map<number, DOMElement>());
+  const [approvalReviewId, setApprovalReviewId] = useState<number>();
+  const [changeReport, setChangeReport] = useState<{ label: string; files: WorkspaceChange[] }>({ label: "", files: [] });
+  const [openChange, setOpenChange] = useState<string>();
+  const [queueEdit, setQueueEdit] = useState<{ index: number; snapshot: readonly string[]; draft: string }>();
+  const [viewedTurn, setViewedTurn] = useState<ConversationTurn>();
+  const [panelNotice, setPanelNotice] = useState("");
+  const editorOpen = useRef(false);
   const [openedMatch, setOpenedMatch] = useState<{ entry: Entry; match: TranscriptMatch; offset: number; rows: number } | null>(null);
   const [expandedWorkId, setExpandedWorkId] = useState<number>();
   const [workJumpId, setWorkJumpId] = useState<number>();
-  const workNodes = useRef(new Map<number, DOMElement>());
   const focusedEntryRef = useRef<DOMElement>(null);
   const viewportRef = useRef<DOMElement>(null);
   const contentRef = useRef<DOMElement>(null);
@@ -217,6 +251,18 @@ export function App(props: AppProps) {
     ...createInitialStateWithWelcome(project, props.resumed, props.initialEntries ?? []),
     usage: props.session.loadUsage(),
   }));
+  const transcriptEntries = useMemo(() => [...state.entries, ...state.active], [state.entries, state.active]);
+  const selectable = useMemo(() => transcriptEntries.filter((entry) => entry.kind !== "system" && entry.kind !== "welcome"), [transcriptEntries]);
+  const selectedEntry = selectable.find((entry) => entry.id === selectionId);
+  const pinnedSideBySide = Boolean(pin && pinVisible && props.alternateScreen && width >= 100);
+  const pinWidth = pinnedSideBySide ? Math.floor(width * 0.36) : width;
+  const transcriptWidth = pinnedSideBySide ? width - pinWidth - 1 : width;
+  const pinRows = pinnedSideBySide ? Math.max(1, height - 12) : Math.max(1, Math.min(6, height - 12));
+  const pinnedTask = pin?.kind === "log" ? props.backgroundTasks?.get(pin.id) : undefined;
+  const pinText = pin && pin.kind !== "log" ? pin.text : pinnedTask?.output || "(Waiting for output)";
+  const pinLines = useMemo(() => stripVTControlCharacters(pinText).replace(/[\r\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").split("\n"), [pinText]);
+  const pinMaxOffset = Math.max(0, pinLines.length - pinRows);
+  const pinTop = Math.min(pinOffset ?? (pin?.kind === "log" ? pinMaxOffset : 0), pinMaxOffset);
 
   // The double-Esc arm never outlives the turn it was pressed in.
   useEffect(() => { if (!state.running) clearEscapeArm(); }, [state.running, clearEscapeArm]);
@@ -426,12 +472,159 @@ export function App(props: AppProps) {
       firstTask?.kind === "user" ? firstTask.text : undefined));
   };
 
+  const openSessions = () => {
+    setSessionList(listSessionsForProject(props.cwd));
+    setSessionPickerOpen(true);
+  };
+
+  const refreshChanges = () => {
+    const store = new CheckpointStore(activeSession.id, activeSession.sessionsDir);
+    const checkpoint = store.latest();
+    setChangeReport(checkpoint ? {
+      label: `From checkpoint #${checkpoint.turnSeq}${checkpoint.promptPreview ? ` · ${checkpoint.promptPreview}` : ""}`,
+      files: workspaceChanges(store, checkpoint, props.cwd),
+    } : { label: "", files: [] });
+  };
+
+  const closePanel = () => {
+    setPanel(null);
+    setOpenChange(undefined);
+    setQueueEdit(undefined);
+    setViewedTurn(undefined);
+    setFocusedReply(undefined);
+    setPanelNotice("");
+    setRewindPanel({ checkpoints: [] });
+  };
+
+  const launchEditor = (file: string, deleted = false) => {
+    if (editorOpen.current) return;
+    if (deleted || runner.isRunning()) {
+      setPanelNotice(deleted ? "This file was deleted." : "Wait for the active turn before editing.");
+      return;
+    }
+    editorOpen.current = true;
+    setPanelNotice("");
+    void suspendTerminal(() => openWorkspaceFile(props.cwd, file))
+      .then(() => { if (panel === "changes") refreshChanges(); })
+      .catch((err: Error) => setPanelNotice(err.message))
+      .finally(() => { editorOpen.current = false; });
+  };
+
+  const choosePin = (next: Pin) => {
+    setPin(next);
+    setPinOffset(undefined);
+    setPinVisible(true);
+  };
+
+  const scrollPin = (delta: number) => {
+    const next = Math.min(pinMaxOffset, Math.max(0, pinTop + delta));
+    setPinOffset(pin?.kind === "log" && next === pinMaxOffset ? undefined : next);
+  };
+
+  const focusEntry = (entry: Entry, jump: boolean) => {
+    setSelectionId(entry.id);
+    setExpandedEntryId(undefined);
+    setPanelNotice("");
+    setOpenedMatch(null);
+    if (entry.workId !== undefined) setExpandedWorkId(entry.workId);
+    if (jump && props.alternateScreen) setWorkJumpId(entry.id);
+    else if (!props.alternateScreen) setScrollTopLine(0);
+  };
+
+  const clearTranscriptFocus = () => {
+    setSelectionId(undefined);
+    setExpandedEntryId(undefined);
+    setPanelNotice("");
+  };
+
+  const copyText = (text: string) => {
+    void writeClipboardText(text)
+      .then(() => setPanelNotice("Copied to clipboard."))
+      .catch((err: Error) => setPanelNotice(err.message));
+  };
+
+  const selectRewind = (meta: CheckpointMeta, state: RewindPanelState) => {
+    const store = new CheckpointStore(activeSession.id, activeSession.sessionsDir);
+    try {
+      const preview = previewRewind(store, activeSession, props.cwd, meta);
+      if (!preview) throw new Error(`Checkpoint #${meta.turnSeq} is no longer available.`);
+      setRewindPanel({ ...state, preview });
+      setPanel("rewind");
+      setPanelNotice("");
+    } catch (err) {
+      if (panel === "rewind") setPanelNotice((err as Error).message);
+      else dispatch({ type: "system", text: `Could not preview rewind: ${(err as Error).message}` });
+    }
+  };
+
+  const confirmRewind = (preview: RewindPreview) => {
+    if (runner.isRunning() || runner.isCompacting() || props.backgroundTasks?.hasRunning() ||
+      runner.listSubagentStatuses().some((task) => task.status === "running")) {
+      setPanelNotice("Wait for active agent or background tasks before rewinding.");
+      return;
+    }
+    const store = new CheckpointStore(activeSession.id, activeSession.sessionsDir);
+    try {
+      const outcome = rewindTo(store, activeSession, props.cwd, preview.meta, preview);
+      if (!outcome) throw new Error(`Checkpoint #${preview.meta.turnSeq} is no longer available.`);
+      closePanel();
+      clearTranscriptFocus();
+      runner.resetReadFiles();
+      runner.syncTodos(activeSession);
+      setRewindVersion((version) => version + 1);
+      setScrollTopLine(null);
+      setExpandedWorkId(undefined);
+      setOpenedMatch(null);
+      if (pin?.kind === "diff") {
+        setPin(undefined);
+        setPinVisible(false);
+      }
+      const transcript = activeSession.loadTranscript();
+      const replay = entriesFromMessages(transcript.messages, 2, transcript.completedTurns);
+      dispatch({
+        type: "load_transcript",
+        entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
+        nextId: replay.length + 2,
+        usage: activeSession.loadUsage(),
+      });
+      dispatch({
+        type: "system",
+        text: `Rewound to checkpoint #${preview.meta.turnSeq} · changed ${outcome.restoredFiles.length} file(s) · kept ${outcome.truncatedTo} message(s).`,
+      });
+    } catch (err) {
+      if (err instanceof RewindPreviewChangedError) {
+        selectRewind(preview.meta, rewindPanel);
+        setPanelNotice(err.message);
+      } else {
+        setPanelNotice(`Rewind failed: ${(err as Error).message}`);
+      }
+    }
+  };
+
   const handleSubmit = (raw: string, images: readonly DraftImage[]) => {
     const multiline = raw.includes("\n");
     const trimmed = raw.trim();
     if (!trimmed && !images.length) return;
     if (runner.isCompacting()) return "Wait for context compaction to finish.";
     if (state.pendingPermission || state.pendingQuestion) return "Respond to the prompt above first.";
+    if (!multiline && !images.length) {
+      switch (trimmed) {
+        case "/changes":
+          if (runner.isRunning()) return "Wait for the active turn to finish before reviewing changes.";
+          refreshChanges();
+          setPanel("changes");
+          return;
+        case "/queue":
+        case "/copy":
+        case "/turns":
+          setPanel(trimmed === "/queue" ? "queue" : trimmed === "/copy" ? "copy" : "turns");
+          return;
+        case "/pin":
+          refreshChanges();
+          setPanel("pin");
+          return;
+      }
+    }
     if (runner.isRunning()) {
       if (images.length || (!multiline && trimmed.startsWith("/"))) {
         return "Press Enter again once the agent is idle to send commands or images.";
@@ -738,8 +931,7 @@ export function App(props: AppProps) {
           });
           return;
         case "/sessions":
-          setSessionList(listSessionsForProject(props.cwd));
-          setSessionPickerOpen(true);
+          openSessions();
           return;
         case "/tasks": {
           const bgTasks = props.backgroundTasks?.list() ?? [];
@@ -824,6 +1016,7 @@ export function App(props: AppProps) {
           return;
         }
         case "/new": {
+          clearTranscriptFocus();
           runner.cancelAllSubagents();
           const store = new SessionStore();
           runner.resetTodos();
@@ -912,48 +1105,16 @@ export function App(props: AppProps) {
         case "/undo": {
           const store = new CheckpointStore(activeSession.id, activeSession.sessionsDir);
           const metas = store.list();
-          const doRewind = (seq: number) => {
-            const meta = metas.find((m) => m.turnSeq === seq);
-            if (!meta) {
-              dispatch({ type: "system", text: `No checkpoint #${seq} (try /rewind to list).` });
-              return;
-            }
-            let outcome;
-            try {
-              outcome = rewindTo(store, activeSession, props.cwd, meta);
-            } catch (err) {
-              dispatch({
-                type: "system",
-                text: err instanceof CrossEpochRewindError ? err.message : `Rewind failed: ${(err as Error).message}`,
-              });
-              return;
-            }
-            if (!outcome) return;
-            runner.syncTodos(activeSession);
-            setScrollTopLine(null);
-            const transcript = activeSession.loadTranscript();
-            const replay = entriesFromMessages(transcript.messages, 2, transcript.completedTurns);
-            dispatch({
-              type: "load_transcript",
-              entries: [{ id: 1, kind: "welcome", project, resumed: true }, ...replay],
-              nextId: replay.length + 2,
-              usage: activeSession.loadUsage(),
-            });
-            dispatch({
-              type: "system",
-              text: `Rewound to checkpoint #${meta.turnSeq} ("${meta.promptPreview}") — restored ${outcome.restoredFiles.length} file(s)${outcome.restoredFiles.length ? `: ${outcome.restoredFiles.join(", ")}` : ""}; context truncated to ${outcome.truncatedTo} message(s).`,
-            });
-          };
-          if (cmd === "/undo") {
-            const latest = metas[metas.length - 1];
-            if (!latest) dispatch({ type: "system", text: "Nothing to undo — no checkpoints in this session." });
-            else doRewind(latest.turnSeq);
-          } else if (!arg) {
-            dispatch({ type: "system", text: formatCheckpointList(metas) });
+          const epoch = activeSession.clearEpoch();
+          const state = { checkpoints: metas.filter((meta) => meta.clearEpoch === epoch).reverse() };
+          if (cmd === "/rewind" && !arg) {
+            setRewindPanel(state);
+            setPanel("rewind");
           } else {
-            const seq = Number(arg);
-            if (!Number.isInteger(seq) || seq < 1) dispatch({ type: "system", text: "Usage: /rewind — list checkpoints; /rewind <n> — restore checkpoint #n." });
-            else doRewind(seq);
+            if (arg && (cmd === "/undo" || !/^[1-9]\d*$/.test(arg))) return "Usage: /rewind [checkpoint number] or /undo";
+            const meta = cmd === "/undo" ? state.checkpoints[0] : metas.find((item) => item.turnSeq === Number(arg));
+            if (!meta) return cmd === "/undo" ? "No checkpoint to undo." : `No checkpoint #${arg}. Use /rewind to open the picker.`;
+            selectRewind(meta, { ...state, direct: true });
           }
           return;
         }
@@ -990,7 +1151,7 @@ export function App(props: AppProps) {
   };
 
   const modalOpen = pickerOpen || themePickerOpen || sessionPickerOpen || permissionsPickerOpen ||
-    skillsPickerOpen || apiKeyDef !== null || state.pendingQuestion !== null;
+    skillsPickerOpen || apiKeyDef !== null || state.pendingQuestion !== null || panel !== null;
   const searchBlocked = modalOpen || state.pendingPermission !== null;
   const searchVisible = searchOpen && !searchBlocked;
   const reviewingSteps = state.pendingQuestion?.optionsOnly === true;
@@ -1019,6 +1180,10 @@ export function App(props: AppProps) {
   useEffect(() => {
     if (searchBlocked) setSearchOpen(false);
   }, [searchBlocked]);
+  const reviewingApproval = approvalReviewId !== undefined && approvalReviewId === state.pendingPermission?.requestId;
+  useEffect(() => {
+    if (!reviewingApproval) setApprovalReviewId(undefined);
+  }, [reviewingApproval]);
 
   useEffect(() => {
     if (!props.alternateScreen || (workJumpId === undefined && !openedMatch)) return;
@@ -1045,7 +1210,7 @@ export function App(props: AppProps) {
       state.active.find((entry) => entry.id === match.entryId);
     if (!entry) return;
     if (props.alternateScreen && entry.workId !== undefined) setExpandedWorkId(entry.workId);
-    const entryWidth = props.alternateScreen ? width : Math.max(1, width - 2);
+    const entryWidth = props.alternateScreen ? transcriptWidth : Math.max(1, width - 2);
     const frame = renderToString(
       <ThemeProvider theme={theme}>
         <EntryView entry={entry} spinner="" width={entryWidth} showFullResults />
@@ -1067,7 +1232,8 @@ export function App(props: AppProps) {
 
   // Global keys: permission answers + interrupt. Typing itself lives in InputBox.
   useInput((input, key) => {
-    if (searchVisible || key.eventType === "release" || (modalOpen && !reviewingSteps)) return;
+    if (searchVisible || reviewingApproval || key.eventType === "release" ||
+      (modalOpen && !reviewingSteps && !state.pendingPermission)) return;
     if (!key.escape) clearEscapeArm();
     if (!modalOpen && key.ctrl && input === "t") {
       applyThinkingLevel(nextThinkingLevel(thinkingLevelRef.current));
@@ -1089,14 +1255,84 @@ export function App(props: AppProps) {
       setSearchOpen(true);
       return;
     }
+    if (!modalOpen && !state.pendingPermission && key.ctrl && input === "r" && !runner.isRunning() && !runner.isCompacting()) {
+      openSessions();
+      return;
+    }
     if (state.pendingPermission && !key.escape) {
-      if (input === "y" || input === "Y") runner.resolvePermission(true);
-      else if (input === "A" && state.pendingPermission.toolName === "bash")
-        runner.resolvePermission(true, "persistent");
-      else if (input === "a") runner.resolvePermission(true, "session");
-      else if (input === "n" || input === "N") runner.resolvePermission(false);
+      const { requestId, toolName } = state.pendingPermission;
+      if (input === "y" || input === "Y") runner.resolvePermission(true, undefined, requestId);
+      else if (input === "A" && toolName === "bash") runner.resolvePermission(true, "persistent", requestId);
+      else if (input === "a") runner.resolvePermission(true, "session", requestId);
+      else if (input === "n" || input === "N") runner.resolvePermission(false, undefined, requestId);
+      else if (input === "v") setApprovalReviewId(requestId);
       else if (key.ctrl && input === "c") runner.abort();
       return;
+    }
+    if (!modalOpen && !state.pendingPermission && !subagentBarFocused) {
+      if (key.ctrl && input === "p") {
+        if (pin) setPinVisible((visible) => !visible);
+        else {
+          refreshChanges();
+          setPanel("pin");
+        }
+        return;
+      }
+      if (pin && pinVisible && key.ctrl && (key.pageUp || key.pageDown)) {
+        scrollPin((key.pageUp ? -1 : 1) * pinRows);
+        return;
+      }
+      if (key.ctrl && input === "g") {
+        if (selectedEntry) clearTranscriptFocus();
+        else if (selectable.length) focusEntry(selectable[selectable.length - 1], true);
+        return;
+      }
+      if (selectedEntry) {
+        if (key.escape || (key.ctrl && input === "c" && !state.running)) {
+          clearTranscriptFocus();
+          return;
+        }
+        if ((key.upArrow || key.downArrow) && !key.ctrl && !key.meta && !key.shift) {
+          const from = selectable.indexOf(selectedEntry);
+          const next = selectable[from + (key.upArrow ? -1 : 1)];
+          if (next) focusEntry(next, true);
+          return;
+        }
+        if (key.return && !key.shift) {
+          if (selectedEntry.kind === "work") toggleWork(selectedEntry.id);
+          else if (isExpandableEntry(selectedEntry)) {
+            setExpandedEntryId((id) => id === selectedEntry.id ? undefined : selectedEntry.id);
+          }
+          return;
+        }
+        if (!key.ctrl && !key.meta) {
+          if (input === "c") {
+            const text = entryCopyText(selectedEntry);
+            if (text) copyText(text);
+          }
+          if (input === "b" && selectedEntry.kind === "assistant") {
+            setFocusedReply(selectedEntry.text);
+            setPanel("copy");
+          }
+          if (input === "e") {
+            if (selectedEntry.kind === "user" && selectedEntry.text.trim()) {
+              setRecalledPrompt({ text: selectedEntry.text, sessionId: activeSession.id });
+              clearTranscriptFocus();
+            } else {
+              const file = selectedEntry.kind === "tool" ? selectedEntry.filePath
+                : selectedEntry.kind === "assistant" ? parseFileMentions(selectedEntry.text).find((mention) => mention.complete)?.path
+                  : undefined;
+              if (file) launchEditor(file);
+            }
+          }
+          if (input === "p" && selectedEntry.kind === "tool") {
+            const backgroundId = /\[(?:started in|moved to) background as ([\w-]+)/.exec(selectedEntry.result ?? "")?.[1];
+            if (backgroundId && props.backgroundTasks?.get(backgroundId)) choosePin({ kind: "log", id: backgroundId });
+            else if (selectedEntry.preview) choosePin({ kind: "diff", title: selectedEntry.filePath ?? selectedEntry.name, text: selectedEntry.preview });
+            else if (selectedEntry.result) choosePin({ kind: "text", title: selectedEntry.name, text: selectedEntry.result });
+          }
+        }
+      }
     }
     if (!state.pendingPermission && subagentBarFocused && !modalOpen && subagents.length) {
       const selected = subagents.find((t) => t.id === selectedSubagentId) ?? subagents[0];
@@ -1124,6 +1360,7 @@ export function App(props: AppProps) {
     }
     // Press Esc twice quickly to stop the run (like Ctrl-C, but without exiting).
     if ((!modalOpen || state.pendingPermission) && state.running && key.escape) {
+      if (fileMenuOpen && !searchBlocked && !subagentBarFocused) return;
       if (escapeArmedRef.current) {
         clearEscapeArm();
         runner.abort();
@@ -1134,7 +1371,7 @@ export function App(props: AppProps) {
       }
       return;
     }
-    if ((props.alternateScreen || inlineWork.length > 0) && canScrollTranscript) {
+    if ((props.alternateScreen || selectedEntry || inlineWork.length > 0) && canScrollTranscript) {
       const pageStep = Math.max(1, viewportHeight - 1);
       if (key.pageUp || ((key.ctrl || key.meta || key.shift) && key.upArrow)) {
         scrollTranscript(key.pageUp ? -pageStep : -3);
@@ -1153,23 +1390,186 @@ export function App(props: AppProps) {
     if (!modalOpen && (state.running || state.compacting) && key.ctrl && input === "c") runner.abort();
   });
 
-  useTranscriptMouse(props.alternateScreen && mouseEnabled, (direction) => {
-    if (canScrollTranscript) scrollTranscript(direction * 3);
-  }, (row) => {
-    if (!canScrollTranscript || row < 0 || row >= viewportHeight) return;
-    for (const [id, node] of workNodes.current) {
+  useTranscriptMouse(props.alternateScreen && mouseEnabled, (direction, row, column) => {
+    if (hitTest(pinRef.current, row, column)) scrollPin(direction * 3);
+    else if (canScrollTranscript && hitTest(viewportRef.current, row, column)) scrollTranscript(direction * 3);
+  }, (row, column) => {
+    if (dispatchMouseClick(mouseTargets.current, row, column)) return;
+    if (!canScrollTranscript) return;
+    if (!hitTest(viewportRef.current, row, column)) {
+      if (selectedEntry && !hitTest(pinRef.current, row, column)) clearTranscriptFocus();
+      return;
+    }
+    const y = row - (terminalBounds(viewportRef.current)?.top ?? 0) + scrollTop;
+    for (const [id, node] of entryNodes.current) {
       const top = transcriptEntryTop(node, contentRef.current);
-      if (top !== undefined && row + scrollTop === top + 1) {
-        toggleWork(id);
-        return;
-      }
+      if (top === undefined || y < top || y >= top + (node.yogaNode?.getComputedHeight() ?? 0)) continue;
+      const entry = selectable.find((item) => item.id === id);
+      if (!entry) return;
+      if (entry.kind === "work") toggleWork(id);
+      focusEntry(entry, false);
+      return;
     }
   });
 
   const spinner = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
   const elapsedMs = state.running && state.startedAt ? Date.now() - state.startedAt : 0;
-  const transcriptProps = { spinner, width, showFullResults };
+  const transcriptProps = { spinner, width: transcriptWidth, showFullResults };
   const queuedPreview = runner.queuedMessages.slice(0, 3);
+  const visiblePanel = !state.pendingPermission && !state.pendingQuestion ? panel : null;
+  const editingChange = changeReport.files.find((file) => file.path === openChange);
+  const outline = visiblePanel === "turns" ? conversationTurns([...state.entries, ...state.active]).reverse() : [];
+  const copyItems = visiblePanel === "copy"
+    ? focusedReply === undefined ? copyChoices(transcriptEntries) : replyCopyChoices(focusedReply)
+    : [];
+  const pinChoices: { label: string; pin: Pin }[] = visiblePanel === "pin" ? [
+    ...changeReport.files.map((file) => ({
+      label: `Diff · ${file.path}`,
+      pin: { kind: "diff" as const, title: file.path, text: file.diff },
+    })),
+    ...bgTasks.map((task) => ({
+      label: `Log · ${task.id} · ${task.command}`,
+      pin: { kind: "log" as const, id: task.id },
+    })),
+  ] : [];
+  const activePanel = reviewingApproval && state.pendingPermission ? (
+    <ApprovalReview
+      key={approvalReviewId}
+      permission={state.pendingPermission}
+      onClose={() => setApprovalReviewId(undefined)}
+      onAbort={runner.abort}
+      onDecision={(allow, reason) => {
+        runner.resolvePermission(allow, undefined, approvalReviewId, reason);
+        setApprovalReviewId(undefined);
+      }}
+    />
+  ) : visiblePanel === "rewind" ? (
+    <RewindPanel
+      state={rewindPanel}
+      onSelect={(meta) => selectRewind(meta, rewindPanel)}
+      onBack={() => {
+        setRewindPanel({ checkpoints: rewindPanel.checkpoints });
+        setPanelNotice("");
+      }}
+      onConfirm={confirmRewind}
+      onClose={closePanel}
+    />
+  ) : visiblePanel === "changes" ? (
+    editingChange ? (
+      <DiffPage
+        key={editingChange.path}
+        title={editingChange.path}
+        text={editingChange.diff}
+        hint="e Open in editor · p Pin diff · Esc file list"
+        onClose={() => { setOpenChange(undefined); setPanelNotice(""); }}
+        actions={[
+          { label: "Open in editor", run: () => launchEditor(editingChange.path, editingChange.status === "deleted") },
+          { label: "Pin diff", run: () => { choosePin({ kind: "diff", title: editingChange.path, text: editingChange.diff }); closePanel(); } },
+        ]}
+        onAction={(input, key) => {
+          if (key.ctrl || key.meta) return;
+          if (input === "e") launchEditor(editingChange.path, editingChange.status === "deleted");
+          if (input === "p") {
+            choosePin({ kind: "diff", title: editingChange.path, text: editingChange.diff });
+            closePanel();
+          }
+        }}
+      />
+    ) : (
+      <ActionMenu
+        title={`Changed files${changeReport.label ? ` · ${changeReport.label}` : ""}`}
+        items={changeReport.files.map((file) => `${file.path} · ${file.status}${file.additions === undefined ? "" : ` · +${file.additions} -${file.deletions}`}`)}
+        empty={changeReport.label ? "No changes found in the checkpointed files." : "No file checkpoint in this session."}
+        hint="↑↓ select · Enter diff · e Open in editor · Esc close"
+        onClose={closePanel}
+        onSelect={(index) => setOpenChange(changeReport.files[index].path)}
+        onAction={(index, input, key) => {
+          const file = changeReport.files[index];
+          if (!key.ctrl && !key.meta && input === "e") launchEditor(file.path, file.status === "deleted");
+        }}
+      />
+    )
+  ) : visiblePanel === "queue" ? (
+    queueEdit ? (
+      <Panel title={`Edit queued message ${queueEdit.index + 1}`} hint="Enter save · Shift+Enter new line · Esc back">
+        <InputBox
+          key={queueEdit.index}
+          disabled={false}
+          plainText
+          initialDraft={queueEdit.draft}
+          onDraftChange={(draft) => setQueueEdit((edit) => edit && { ...edit, draft })}
+          placeholder="Replace the message"
+          onEscape={() => setQueueEdit(undefined)}
+          onExit={() => setQueueEdit(undefined)}
+          onSubmit={(text) => {
+            if (!text.trim()) return "Enter a message or use Esc and Delete to remove it.";
+            const next = queueEdit.snapshot.map((message, index) => index === queueEdit.index ? text : message);
+            if (!runner.updateQueuedMessages(queueEdit.snapshot, next)) return "The queue changed. Press Esc to refresh.";
+            setQueueEdit(undefined);
+          }}
+        />
+      </Panel>
+    ) : (
+      <ActionMenu
+        title="Queued messages"
+        items={runner.queuedMessages}
+        empty="No messages waiting to be delivered."
+        hint="↑↓ select · Enter edit · Shift+↑↓ move · Del remove · Esc close"
+        onSelect={(index) => setQueueEdit({ index, snapshot: runner.queuedMessages, draft: runner.queuedMessages[index] })}
+        onClose={closePanel}
+        onAction={(index, _input, key) => {
+          const next = [...runner.queuedMessages];
+          if (key.backspace || key.delete) {
+            next.splice(index, 1);
+            runner.updateQueuedMessages(runner.queuedMessages, next);
+          } else if (key.shift && (key.upArrow || key.downArrow)) {
+            const destination = index + (key.upArrow ? -1 : 1);
+            if (destination < 0 || destination >= next.length) return;
+            [next[index], next[destination]] = [next[destination], next[index]];
+            if (runner.updateQueuedMessages(runner.queuedMessages, next)) return destination;
+          }
+        }}
+      />
+    )
+  ) : visiblePanel === "copy" ? (
+    <ActionMenu
+      title="Copy to clipboard"
+      items={copyItems.map((item) => item.label)}
+      empty="No reply, code block, or shell command available."
+      hint="↑↓ select · Enter copy · Esc close"
+      onClose={closePanel}
+      onSelect={(index) => copyText(copyItems[index].text)}
+    />
+  ) : visiblePanel === "pin" ? (
+    <ActionMenu
+      title="Pin a diff or background log"
+      items={pinChoices.map((item) => item.label)}
+      empty="No checkpoint changes or background tasks to pin."
+      hint="↑↓ select · Enter pin · Esc close"
+      onClose={closePanel}
+      onSelect={(index) => {
+        choosePin(pinChoices[index].pin);
+        closePanel();
+      }}
+    />
+  ) : visiblePanel === "turns" ? (
+    viewedTurn ? <TurnPreview entries={viewedTurn.entries} width={width} onClose={() => setViewedTurn(undefined)} /> : (
+      <ActionMenu
+        title="Conversation turns"
+        items={outline.map(({ prompt }, index) => `${outline.length - index} · ${prompt.text || "(image attachment)"}`)}
+        empty="No user turns in this session."
+        onClose={closePanel}
+        onSelect={(index) => {
+          const turn = outline[index];
+          if (!props.alternateScreen) return setViewedTurn(turn);
+          setOpenedMatch(null);
+          setExpandedWorkId(undefined);
+          setWorkJumpId(turn.prompt.id);
+          closePanel();
+        }}
+      />
+    )
+  ) : null;
 
   const controls = (
     <Box ref={props.alternateScreen ? undefined : controlsRef} flexDirection="column" flexShrink={0}>
@@ -1178,6 +1578,7 @@ export function App(props: AppProps) {
           toolName={state.pendingPermission.toolName}
           argsSummary={state.pendingPermission.argsSummary}
           subagentLabel={state.pendingPermission.subagentLabel}
+          onReview={reviewingApproval ? undefined : () => setApprovalReviewId(state.pendingPermission?.requestId)}
         />
       )}
       {themePickerOpen && (
@@ -1214,6 +1615,7 @@ export function App(props: AppProps) {
           onSelect={(info) => {
             setSessionPickerOpen(false);
             if (info.id === activeSession.id) return;
+            clearTranscriptFocus();
             runner.cancelAllSubagents();
             const store = new SessionStore(info.id);
             store.ensureMeta(props.cwd);
@@ -1296,7 +1698,20 @@ export function App(props: AppProps) {
           </Box>
         )}
         <InputBox
-          disabled={searchBlocked || searchVisible || subagentBarFocused || (state.compacting && !state.running)}
+          key={activeSession.id}
+          initialDraft={initialDraft}
+          recalledPrompt={recalledPrompt?.sessionId === activeSession.id ? recalledPrompt : undefined}
+          onRecallApplied={() => setRecalledPrompt(undefined)}
+          onDraftChange={(text) => {
+            try {
+              activeSession.saveDraft(text, props.cwd);
+            } catch (err) {
+              dispatch({ type: "system", text: `Could not save draft: ${(err as Error).message}` });
+            }
+          }}
+          cwd={props.cwd}
+          onFileMenuChange={setFileMenuOpen}
+          disabled={searchBlocked || searchVisible || Boolean(selectedEntry) || subagentBarFocused || (state.compacting && !state.running)}
           placeholder={
             subagentBarFocused
               ? "Subagents focused — ↑↓ select · Enter view · x/Ctrl-C stop · Esc back"
@@ -1319,7 +1734,7 @@ export function App(props: AppProps) {
           onCyclePermissionMode={cyclePermissionMode}
           interruptFeedback={escapeArmed && state.running ? "Press Esc again to stop the agent (or Ctrl-C)" : null}
           extraSlashCommands={skillCommands}
-          historyScopeKey={activeSession.id}
+          historyScopeKey={`${activeSession.id}:${rewindVersion}`}
           seedHistory={sessionSeedHistory}
           suggestionText={state.suggestion}
           onAcceptSuggestion={() => dispatch({ type: "suggestion_clear" })}
@@ -1359,7 +1774,33 @@ export function App(props: AppProps) {
     </Box>
   );
 
+  const pinnedView = pin && pinVisible && !activePanel && !searchVisible && (
+    <PinnedView
+      title={pin.kind !== "log" ? pin.title : `${pin.id} · ${pinnedTask?.status ?? "unavailable"} · ${pinnedTask?.command ?? ""}`}
+      lines={pinLines}
+      offset={pinTop}
+      diff={pin.kind === "diff"}
+      width={pinWidth}
+      rows={pinRows}
+      panelRef={pinRef}
+      onClose={() => setPinVisible(false)}
+    />
+  );
+  const selectionHint = selectedEntry && !searchBlocked && !searchVisible && (
+    <Text color={theme.colors.accent} wrap="truncate-end">
+      Transcript · ↑↓ select
+      {selectedEntry.kind === "work" || isExpandableEntry(selectedEntry) ? " · Enter expand/collapse" : ""}
+      {entryCopyText(selectedEntry) ? " · c copy" : ""}
+      {selectedEntry.kind === "assistant" ? " · b copy code" : ""}
+      {selectedEntry.kind === "user" && selectedEntry.text.trim() ? " · e edit prompt" : ""}
+      {selectedEntry.kind === "tool" && selectedEntry.filePath ? " · e open file" : ""}
+      {selectedEntry.kind === "tool" && (selectedEntry.preview || selectedEntry.result) ? " · p pin" : ""}
+      {" · Esc input"}
+    </Text>
+  );
+
   return (
+    <MouseTargetContext.Provider value={props.alternateScreen && mouseEnabled ? mouseTargets.current : null}>
     <ThemeProvider theme={theme}>
       <Box
         flexDirection="column"
@@ -1368,25 +1809,48 @@ export function App(props: AppProps) {
         maxHeight={props.alternateScreen ? height : undefined}
         overflowY={props.alternateScreen ? "hidden" : undefined}
       >
-        {props.alternateScreen ? (
-          <TranscriptViewport
-            {...transcriptProps}
-            entries={state.entries}
-            active={state.active}
-            offset={scrollTop}
-            viewportHeight={viewportHeight || height}
-            viewportRef={viewportRef}
-            contentRef={contentRef}
-            focusedEntryId={workJumpId ?? openedMatch?.entry.id}
-            focusedEntryRef={focusedEntryRef}
-            foldCompletedWork
-            expandedWorkId={expandedWorkId}
-            workNodes={workNodes.current}
-          />
-        ) : (
+        {props.alternateScreen ? (activePanel ?? (
+          <Box flexDirection="row" gap={pinnedSideBySide ? 1 : 0} flexShrink={1} minHeight={0}>
+            <TranscriptViewport
+              {...transcriptProps}
+              entries={state.entries}
+              active={state.active}
+              offset={scrollTop}
+              viewportHeight={viewportHeight || height}
+              viewportRef={viewportRef}
+              contentRef={contentRef}
+              focusedEntryId={workJumpId ?? selectedEntry?.id ?? openedMatch?.entry.id}
+              focusedEntryRef={focusedEntryRef}
+              foldCompletedWork
+              expandedWorkId={expandedWorkId}
+              entryNodes={entryNodes.current}
+              selectedEntryId={selectedEntry?.id}
+              expandedEntryId={expandedEntryId}
+            />
+            {pinnedSideBySide && pinnedView}
+          </Box>
+        )) : (
           <>
-            <Transcript {...transcriptProps} entries={inlineEntries} active={inlineActive} height={height} chromeLines={chromeLines} />
-            {inlineWork.length > 0 && (
+            <Transcript {...transcriptProps} entries={inlineEntries} active={activePanel ? [] : inlineActive} height={height} chromeLines={chromeLines} />
+            {activePanel}
+            {!activePanel && selectedEntry && (
+              <Box maxHeight={Math.max(3, height - chromeLines - 2)} overflowY="hidden">
+                <TranscriptViewport
+                  entries={selectedEntry.kind === "work" && selectedEntry.id === expandedWorkId
+                    ? state.entries.filter((entry) => entry.workId === selectedEntry.id) : [selectedEntry]}
+                  active={[]}
+                  width={width}
+                  spinner={spinner}
+                  selectedEntryId={selectedEntry.id}
+                  expandedEntryId={expandedEntryId}
+                  offset={scrollTop}
+                  viewportHeight={Math.max(3, height - chromeLines - 2)}
+                  viewportRef={viewportRef}
+                  contentRef={contentRef}
+                />
+              </Box>
+            )}
+            {!activePanel && !selectedEntry && inlineWork.length > 0 && (
               <Box flexDirection="column" maxHeight={Math.max(3, height - chromeLines)} overflowY="hidden">
                 <Text color={theme.colors.muted}>Work details · Ctrl+O closes · PgUp/PgDn scrolls</Text>
                 <TranscriptViewport
@@ -1402,7 +1866,7 @@ export function App(props: AppProps) {
                 />
               </Box>
             )}
-            {openedMatch && (
+            {!activePanel && !selectedEntry && openedMatch && (
               <Box flexDirection="column" borderStyle="round" borderColor={theme.colors.border}>
                 <Text color={theme.colors.muted} wrap="truncate-end">{openedMatch.match.label} · Search result</Text>
                 <MatchExcerpt match={openedMatch.match} />
@@ -1420,9 +1884,13 @@ export function App(props: AppProps) {
             )}
           </>
         )}
-        {controls}
+        {!pinnedSideBySide && pinnedView}
+        {selectionHint}
+        {(activePanel || selectedEntry) && panelNotice && <Text color={theme.colors.muted} wrap="truncate-end">{panelNotice}</Text>}
+        <Box display={activePanel ? "none" : "flex"} flexDirection="column" flexShrink={0}>{controls}</Box>
       </Box>
     </ThemeProvider>
+    </MouseTargetContext.Provider>
   );
 }
 
