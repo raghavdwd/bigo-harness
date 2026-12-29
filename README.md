@@ -29,6 +29,29 @@ npm start -- --no-tui                      # plain readline REPL instead
 npm test                                   # no API key needed
 ```
 
+## Agent Client Protocol (ACP)
+
+Build BigO with `npm run build`, then configure an ACP client such as Zed to launch `bigo --acp`. A custom agent entry in Zed's settings can look like this.
+
+```json
+{
+  "agent_servers": {
+    "BigO": {
+      "type": "custom",
+      "command": "bigo",
+      "args": ["--acp"]
+    }
+  }
+}
+```
+
+If the editor cannot find `bigo`, supply its absolute path. From a source checkout, you can instead set the command to `node` and the arguments to `["/absolute/path/to/bigo-harness/dist/cli.js", "--acp"]`.
+
+BigO uses its saved provider credentials or the environment of the client process. Add `--provider` and `--model` to the agent arguments to override the defaults. For the ChatGPT provider, run `bigo --chatgpt-login` from a terminal first.
+ACP clients with a model picker can select from the active provider's models for each session.
+
+ACP sessions start in **Ask** mode. The editor handles approvals and displays tool output. Each session uses the workspace directory supplied by the client. BigO supports streaming replies, text and image prompts, resource links, cancellation, and client-supplied stdio MCP servers. Use `--no-mcp` to disable MCP in that process. Reopening saved sessions through ACP is currently unavailable.
+
 ## TUI (v3)
 
 In a terminal, the Ink TUI opens with a five-row BIGO wordmark and the current project name. Narrow terminals show a compact mark. Type `/` for the command menu or `/help` for the keyboard reference. BigO uses the **alternate screen buffer** by default. Scroll through the transcript with the **mouse wheel**, **PageUp/PageDown**, or **Ctrl+↑/Ctrl+↓** (Shift+↑/↓ also works). To copy text with your mouse, run **`/mouse off`** — BigO stops reporting mouse events to itself so your terminal's native drag-selection works again (then copy with your terminal's shortcut, e.g. Ctrl+Shift+C; many terminals also allow Shift+drag selection while reporting stays on). `/mouse on` restores wheel scrolling; in `--inline` mode selection always works natively. The transcript stays where you scrolled while a reply streams and follows new output again when you return to the bottom. Exit with Ctrl+C or `/exit` to restore your shell. For native terminal scrollback, use `--inline` or `BIGO_ALT_SCREEN=0`.
@@ -291,6 +314,7 @@ you ──► CLI (REPL / one-shot)
 bigo                      interactive REPL
 bigo "<task>"             one-shot task
 bigo --print "<task>"     stdout = model's text only (tools → stderr)
+bigo --acp                Agent Client Protocol over stdio
   --model <id>                  model id for the selected provider
   --provider <id>               openrouter|openai|groq|together|deepseek|mistral|ollama|lmstudio|custom
   --instructions <text>         extra custom instructions for this session

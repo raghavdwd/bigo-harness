@@ -65,8 +65,8 @@ export function getDynamicTools(): ToolSpec[] {
   return dynamicTools;
 }
 
-function allTools(): ToolSpec[] {
-  return dynamicTools.length ? [...TOOLS, ...dynamicTools] : TOOLS;
+function allTools(scopedTools: readonly ToolSpec[] = dynamicTools): ToolSpec[] {
+  return scopedTools.length ? [...TOOLS, ...scopedTools] : TOOLS;
 }
 
 /** Tools only the main agent (depth 0) may use. */
@@ -75,16 +75,17 @@ export const MAIN_ONLY_TOOL_NAMES = new Set(["delegate", "subagent_status", "tod
 export interface ToolFilter {
   allowedTools?: ReadonlySet<string>;
   agentDepth?: number;
+  scopedTools?: readonly ToolSpec[];
 }
 
 export function getTool(name: string, filter?: ToolFilter): ToolSpec | undefined {
   if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && MAIN_ONLY_TOOL_NAMES.has(name)) return undefined;
   if (filter?.allowedTools && !filter.allowedTools.has(name)) return undefined;
-  return allTools().find((t) => t.name === name);
+  return allTools(filter?.scopedTools).find((t) => t.name === name);
 }
 
 export function getToolDefinitions(filter?: ToolFilter): ToolDefinition[] {
-  return allTools().filter((t) => {
+  return allTools(filter?.scopedTools).filter((t) => {
     if (filter?.agentDepth !== undefined && filter.agentDepth >= 1 && MAIN_ONLY_TOOL_NAMES.has(t.name)) return false;
     if (filter?.allowedTools && !filter.allowedTools.has(t.name)) return false;
     return true;

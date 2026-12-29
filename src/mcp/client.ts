@@ -67,21 +67,36 @@ abstract class JsonRpcPeer {
 
   protected abstract send(message: JsonRpcMessage): void | Promise<void>;
 
-  async request(method: string, params: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
+  async request(method: string, params: unknown, timeoutMs = DEFAULT_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
     const id = this.allocId();
     const promise = this.registerRequest(id, method, timeoutMs);
-    try {
-      await this.send({ jsonrpc: "2.0", id, method, params });
-    } catch (err) {
+    const removePending = () => {
       const pending = this.pending.get(id);
-      if (pending) {
-        this.pending.delete(id);
-        clearTimeout(pending.timer);
-        throw err instanceof Error ? err : new Error(String(err));
+      if (!pending) return;
+      this.pending.delete(id);
+      clearTimeout(pending.timer);
+      return pending;
+    };
+    const cancel = () => {
+      const pending = removePending();
+      if (!pending) return;
+      pending.reject(new Error("MCP request cancelled"));
+      try {
+        this.notify("notifications/cancelled", { requestId: id });
+      } catch {
+        // The transport may already be closed.
       }
-      throw err;
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const send = Promise.resolve().then(() => this.send({ jsonrpc: "2.0", id, method, params }));
+      const [result] = await Promise.all([promise, send]);
+      return result;
+    } finally {
+      removePending();
+      signal?.removeEventListener("abort", cancel);
     }
-    return promise;
   }
 
   notify(method: string, params?: unknown): void {
@@ -193,7 +208,7 @@ export class HttpTransport extends JsonRpcPeer {
     return /resource_metadata=["']([^"']+)["']/.exec(header ?? "")?.[1];
   }
 
-  private async post(message: JsonRpcMessage, timeoutMs: number): Promise<Response> {
+  private async post(message: JsonRpcMessage, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -205,7 +220,8 @@ export class HttpTransport extends JsonRpcPeer {
       if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
       const token = this.opts.tokenProvider ? await this.opts.tokenProvider.accessToken() : undefined;
       if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await this.fetchFn(this.opts.url, { method: "POST", headers, body: JSON.stringify(message), signal: controller.signal });
+      const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      const res = await this.fetchFn(this.opts.url, { method: "POST", headers, body: JSON.stringify(message), signal: requestSignal });
       const sid = res.headers.get("mcp-session-id");
       if (sid) this.sessionId = sid;
       return res;
@@ -219,10 +235,12 @@ export class HttpTransport extends JsonRpcPeer {
     await this.post(message, DEFAULT_TIMEOUT_MS).catch(() => undefined);
   }
 
-  override async request(method: string, params: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
+  override async request(method: string, params: unknown, timeoutMs = DEFAULT_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
     const id = this.allocId();
     const body = { jsonrpc: "2.0", id, method, params };
-    let res = await this.post(body, timeoutMs).catch((err) => {
+    let res = await this.post(body, timeoutMs, signal).catch((err) => {
+      signal?.throwIfAborted();
       throw new Error(
         `MCP HTTP request failed: ${err instanceof Error && err.name === "AbortError" ? `timed out after ${timeoutMs}ms` : String(err)}`,
       );
@@ -232,7 +250,7 @@ export class HttpTransport extends JsonRpcPeer {
       if (meta) this.opts.tokenProvider.setResourceMetadataUrl(meta);
       this.opts.tokenProvider.invalidate();
       await res.text().catch(() => "");
-      res = await this.post(body, timeoutMs);
+      res = await this.post(body, timeoutMs, signal);
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");

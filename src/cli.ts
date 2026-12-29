@@ -80,6 +80,7 @@ Usage:
   bigo update                     install the latest npm release globally
   bigo "<task>"                   run one task, then exit
   bigo --print "<task>"           one task; stdout is only the model's text
+  bigo --acp                      serve Agent Client Protocol over stdio
 
 Options:
   --model <id>        model id for the selected provider (default: $BIGO_MODEL or provider default)
@@ -125,6 +126,7 @@ REPL commands: /help /init /theme [name] /permissions [mode] /thinking [level] /
 
 interface Args {
   task?: string;
+  acp?: boolean;
   print: boolean;
   yes: boolean;
   model?: string;
@@ -170,6 +172,7 @@ function parseArgs(argv: string[]): Args {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") args.help = true;
+    else if (a === "--acp") args.acp = true;
     else if (a === "--print") args.print = true;
     else if (a === "--yes" || a === "-y") args.yes = true;
     else if (a === "--resume") args.resume = true;
@@ -321,6 +324,11 @@ async function main(): Promise<void> {
     console.log(HELP);
     return;
   }
+  if (args.acp && (args.task || args.print || args.init || args.sessionId || args.resume || args.continue ||
+    args.chatgptLogin || args.chatgptLogout || args.learnSkill || args.learnBench || args.learnStats ||
+    args.learnCurate || args.learnOptimize || args.learnRollback || args.tui || args.noTui)) {
+    throw new Error("--acp must be launched without a task, interactive mode, or a session command.");
+  }
   if (args.chatgptLogin) {
     const store = await loginWithChatGPT({
       onAuthorizeUrl: (url) => console.log(`Open this URL to sign in with ChatGPT:\n${url}`),
@@ -398,10 +406,12 @@ async function main(): Promise<void> {
   // Interactive launches proceed without a key: the TUI/REPL lets the user set one.
 
   let currentProviderId = initialProviderId;
-  let model =
+  const configuredModel =
     args.model ??
     env.defaultModel ??
-    (saved.providerId === initialProviderId ? saved.model : undefined) ??
+    (saved.providerId === initialProviderId ? saved.model : undefined);
+  let model =
+    configuredModel ??
     initialDef.defaultModel ??
     initialDef.staticModels[0] ??
     "";
@@ -437,6 +447,32 @@ async function main(): Promise<void> {
     saveSelection({ thinkingLevel: level });
   };
   let provider = getProvider(initialProviderId);
+  if (args.acp) {
+    const mode = args.permissionMode
+      ? parsePermissionMode(args.permissionMode)
+      : (args.yolo || args.yes ? "yolo" : "ask");
+    if (!mode) throw new Error(`Unknown permission mode: ${args.permissionMode}`);
+    const { runAcp } = await import("./acp.js");
+    await runAcp({
+      provider,
+      providerId: initialProviderId,
+      getProvider,
+      configuredModel,
+      defaultModel: model,
+      staticModels: initialDef.staticModels,
+      getContextWindow: (modelId) => saved.contextWindows?.[requestKey(initialProviderId, modelId)],
+      maxSteps: args.maxSteps,
+      maxCostUsd: args.maxCostUsd,
+      instructions: joinInstructions(env.instructions, saved.instructions, args.instructions),
+      mode,
+      noSubagents: args.noSubagents,
+      mcpEnabled: !args.noMcp && !["0", "false", "no", "off"].includes((env.mcp ?? "").toLowerCase()),
+      authError: missingChatGPT
+        ? "Run bigo --chatgpt-login in a terminal before using the ChatGPT provider."
+        : missingKey ? `Set ${initialDef.envKey} for provider ${initialDef.id} or select a configured provider.` : undefined,
+    });
+    return;
+  }
   if (args.learnBench) {
     if (args.learnBench === "text") {
       console.log(`${INSTRUCTION_BENCHMARK_SUITE} · ${initialProviderId} · ${model} · thinking ${currentThinkingLevel}`);

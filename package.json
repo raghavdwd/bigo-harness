@@ -31,6 +31,7 @@
     "verify": "npm run ci"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1",
     "ink": "^8.0.0",
     "react": "^19.3.1",
     "string-width": "^8.3.0",

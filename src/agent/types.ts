@@ -174,13 +174,14 @@ export interface Provider {
   /** Best-effort per-token pricing for cost estimates; undefined = unknown. */
   getPricing?(model: string): Promise<Pricing | undefined>;
   /** List models available from this backend (for provider/model pickers). */
-  listModels?(): Promise<ModelInfo[]>;
+  listModels?(signal?: AbortSignal): Promise<ModelInfo[]>;
   /** Set the reasoning/thinking effort for subsequent calls (no-op if unsupported). */
   setThinkingLevel?(level: ThinkingLevel): void;
 }
 
 export type PermissionRequest = {
   toolName: string;
+  callId?: string;
   signal?: AbortSignal;
   args: Record<string, unknown>;
   /** Human-readable preview (e.g. a diff) shown before the prompt. */

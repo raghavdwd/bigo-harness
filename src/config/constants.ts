@@ -13,6 +13,7 @@ export const DEFAULT_MAX_STEPS = Infinity;
 export const STEP_CONTINUE_BATCH = 25;
 export const DEFAULT_TIMEOUT_SEC = 120;
 export const DEFAULT_TIMEOUT_MS = DEFAULT_TIMEOUT_SEC * 1000;
+export const ACP_MODEL_DISCOVERY_TIMEOUT_MS = 8_000;
 export const DEFAULT_RETRIES = 2;
 export const RETRY_BASE_MS = 500;
 export const RETRY_MAX_MS = 8_000;

@@ -47,7 +47,7 @@ import { getTool, getToolDefinitions } from "../tools/registry.js";
 import { repairToolArguments } from "./provider.js";
 import { ZodError } from "zod";
 import { resolveWithin } from "../tools/paths.js";
-import type { ToolContext } from "../tools/registry.js";
+import type { ToolContext, ToolFilter, ToolSpec } from "../tools/registry.js";
 import type { BackgroundTaskManager } from "../tools/background.js";
 import type { SessionStore } from "../session.js";
 import { activeTodoItems, createTodoStore, type TodoStore } from "../todo.js";
@@ -247,6 +247,7 @@ export interface RunAgentOptions {
   recordSession?: boolean;
   /** Restrict this run to these tools (subagents). */
   allowedTools?: ReadonlySet<string>;
+  scopedTools?: readonly ToolSpec[];
   /** 0 = main agent, 1 = subagent (cannot delegate further). */
   agentDepth?: number;
   subagentManager?: SubagentManager;
@@ -271,8 +272,9 @@ export interface RunAgentOptions {
   onRequestMetrics?: (metrics: RequestMetrics) => void;
   onCompaction?: (active: boolean) => void;
   onImageWarning?: (message: string) => void;
-  onToolCall?: (name: string, args: Record<string, unknown>, callId: string) => void;
-  onToolResult?: (name: string, result: string, isError: boolean, callId: string) => void;
+  onToolCall?: (name: string, args: Record<string, unknown>, callId: string, subagentId?: string) => void;
+  onToolResult?: (name: string, result: string, isError: boolean, callId: string, subagentId?: string) => void;
+  reportSubagentTools?: boolean;
 }
 
 export interface RunAgentResult {
@@ -284,6 +286,7 @@ export interface RunAgentResult {
   costUsd?: number;
   interrupted?: boolean;
   stoppedAtStepLimit?: boolean;
+  finishReason?: string;
   /** Full message list for this run (used to resume subagents later). */
   messages: Message[];
   /** Turn-local messages, excluding prior history even after compaction. */
@@ -292,6 +295,10 @@ export interface RunAgentResult {
   userInputs: string[];
   /** Prompt tokens of the last provider request (ctx meter). */
   lastPromptTokens?: number;
+}
+
+function toolFilter(opts: RunAgentOptions): ToolFilter {
+  return { allowedTools: opts.allowedTools, agentDepth: opts.agentDepth ?? 0, scopedTools: opts.scopedTools };
 }
 
 /**
@@ -305,10 +312,8 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const stepBatch = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.floor(maxSteps) : STEP_CONTINUE_BATCH;
   const ledger = opts.costLedger ?? createCostLedger(opts.maxCostUsd);
   if (!opts.costLedger) opts = { ...opts, costLedger: ledger };
-  const tools = getToolDefinitions({
-    allowedTools: opts.allowedTools,
-    agentDepth: opts.agentDepth ?? 0,
-  });
+  const filter = toolFilter(opts);
+  const tools = getToolDefinitions(filter);
   const session = opts.recordSession === false ? undefined : opts.session;
   if (opts.images?.length && !session) throw new Error("A saved session is required to send images.");
   const history = opts.history ?? opts.session?.loadContextMessages() ?? [];
@@ -413,10 +418,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
   const ownCapture = (toolName: string, validated: unknown, cwd: string): void => {
     if (!captureLive || !turnCheckpoint || !checkpointStore) return;
     try {
-      const spec = getTool(toolName, {
-        allowedTools: opts.allowedTools,
-        agentDepth: opts.agentDepth ?? 0,
-      });
+      const spec = getTool(toolName, filter);
       if (!spec?.checkpointPaths) return;
       const filesBefore = turnCheckpoint.files.length;
       const wasBash = turnCheckpoint.isBash === true;
@@ -698,7 +700,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         if (!changed.length && opts.todos.items.every((i) => i.status === "completed" || i.status === "cancelled")) notes.push("all todos completed/cancelled but no files changed this turn (bash-only work?)");
         if (notes.length) triangulated = `${triangulated}\n[plan triangulation: ${notes.join("; ")}]`;
       }
-      return { ...result(triangulated, step), completed: true };
+      return { ...result(triangulated, step), completed: true, finishReason: response.finishReason };
     }
 
     // Parallel-safe calls (reads, web, delegate) run concurrently in batches;
@@ -706,10 +708,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
     let callIndex = 0;
     while (callIndex < response.toolCalls.length) {
       const call = response.toolCalls[callIndex];
-      const spec = getTool(call.function.name, {
-        allowedTools: opts.allowedTools,
-        agentDepth: opts.agentDepth ?? 0,
-      });
+      const spec = getTool(call.function.name, filter);
       const pushResult = (tc: (typeof response.toolCalls)[number], content: string) => {
         const toolMessage: Message = {
           role: "tool",
@@ -725,10 +724,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         let j = callIndex + 1;
         while (
           j < response.toolCalls.length &&
-          getTool(response.toolCalls[j].function.name, {
-            allowedTools: opts.allowedTools,
-            agentDepth: opts.agentDepth ?? 0,
-          })?.parallelSafe
+          getTool(response.toolCalls[j].function.name, filter)?.parallelSafe
         ) {
           group.push(response.toolCalls[j]);
           j++;
@@ -826,13 +822,11 @@ async function executeToolCall(
     }
   }
 
-  const tool = getTool(name, {
-    allowedTools: opts.allowedTools,
-    agentDepth: opts.agentDepth ?? 0,
-  });
+  const filter = toolFilter(opts);
+  const tool = getTool(name, filter);
   if (!tool) {
     return done(
-      `Unknown tool: ${name}. Available: ${getToolDefinitions({ allowedTools: opts.allowedTools, agentDepth: opts.agentDepth ?? 0 }).map((t) => t.function.name).join(", ")}`,
+      `Unknown tool: ${name}. Available: ${getToolDefinitions(filter).map((t) => t.function.name).join(", ")}`,
       true,
     );
   }
@@ -971,6 +965,8 @@ async function executeToolCall(
                 : undefined,
               signal: opts.signal,
               onSubagentEvent: opts.onSubagentEvent,
+              onSubagentToolCall: opts.reportSubagentTools ? opts.onToolCall : undefined,
+              onSubagentToolResult: opts.reportSubagentTools ? opts.onToolResult : undefined,
             },
           }
         : undefined,
@@ -983,7 +979,7 @@ async function executeToolCall(
     preview = undefined; // preview is best-effort; execute() surfaces the real error
   }
 
-  const decision = !tool.requiresPermission || await requestPermission(opts, { toolName: name, args, preview });
+  const decision = !tool.requiresPermission || await requestPermission(opts, { toolName: name, callId, args, preview });
   if (opts.signal?.aborted) return done("[interrupted]", true);
   if (decision !== true) {
     const reason = decision ? ` User reason: ${decision.deniedReason.slice(0, DENIED_ARGS_PREVIEW_CHARS)}` : "";

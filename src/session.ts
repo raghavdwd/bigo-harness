@@ -160,7 +160,7 @@ export class SessionStore {
   readonly scratchDir: string;
   private readonly imageDir: string;
 
-  constructor(id: string = newSessionId()) {
+  constructor(id: string = newSessionId(), private readonly cwd = process.cwd()) {
     this.id = id;
     const dir = sessionsDir();
     this.sessionsDir = dir;
@@ -198,7 +198,7 @@ export class SessionStore {
   append(event: Record<string, unknown>): void {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     if (!fs.existsSync(this.file)) {
-      const meta = { type: "meta", cwd: process.cwd(), createdAt: new Date().toISOString() };
+      const meta = { type: "meta", cwd: this.cwd, createdAt: new Date().toISOString() };
       fs.appendFileSync(this.file, `${JSON.stringify(meta)}\n`, "utf8");
     }
     fs.appendFileSync(this.file, `${JSON.stringify(event)}\n`, "utf8");

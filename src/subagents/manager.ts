@@ -1,4 +1,4 @@
-import { runAgent } from "../agent/loop.js";
+import { runAgent, type RunAgentOptions } from "../agent/loop.js";
 import type { AskQuestionFn, CostLedger, Message, PermissionFn, Provider, Usage } from "../agent/types.js";
 import { buildSystemPrompt } from "../prompt.js";
 import { loadActivePromptAddendum } from "../learning/prompts.js";
@@ -63,6 +63,8 @@ export interface SpawnContext {
   captureForCheckpoint?: (toolName: string, validated: unknown, cwd: string) => void;
   checkpoints?: import("../checkpoint.js").CheckpointStore;
   onSubagentEvent?: (event: SubagentEvent) => void;
+  onSubagentToolCall?: RunAgentOptions["onToolCall"];
+  onSubagentToolResult?: RunAgentOptions["onToolResult"];
 }
 
 interface TaskRecord {
@@ -331,13 +333,16 @@ export class SubagentManager {
         captureForCheckpoint: parent.captureForCheckpoint,
         readFiles: new Set<string>(),
         signal: controller.signal,
-        onToolCall: (name, args) => {
+        onToolCall: (name, args, callId) => {
+          parent.onSubagentToolCall?.(name, args, callId, info.id);
           info.activity = activityFor(name, args);
           record.toolCalls++;
           record.activities.push(info.activity);
           if (record.activities.length > 10) record.activities.shift();
           parent.onSubagentEvent?.({ type: "progress", task: { ...info }, activity: info.activity });
         },
+        onToolResult: (name, output, isError, callId) =>
+          parent.onSubagentToolResult?.(name, output, isError, callId, info.id),
         onText: (delta) => {
           record.partialText = (record.partialText + delta).slice(-2000);
         },

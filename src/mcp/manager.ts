@@ -83,7 +83,14 @@ export class McpManager {
   private loadErrors: string[] = [];
   private exitHook?: () => void;
 
-  constructor(private opts: { cwd: string; env?: NodeJS.ProcessEnv; fetchFn?: typeof fetch; onLog?: (line: string) => void }) {}
+  constructor(private opts: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    fetchFn?: typeof fetch;
+    onLog?: (line: string) => void;
+    clientServers?: readonly McpServerConfig[];
+    onTools?: (tools: ToolSpec[]) => void;
+  }) {}
 
   private log(line: string): void {
     this.opts.onLog?.(line);
@@ -93,7 +100,9 @@ export class McpManager {
     const { servers, errors } = loadMcpServers(this.opts.cwd, this.opts.env);
     this.loadErrors = errors;
     for (const e of errors) this.log(`[mcp] config error: ${e}`);
-    for (const config of servers) {
+    const configs = new Map(servers.map((server) => [server.name, server]));
+    for (const server of this.opts.clientServers ?? []) configs.set(server.name, server);
+    for (const config of configs.values()) {
       const entry: ServerEntry = { config, status: "down", tools: [], resources: [], prompts: [] };
       if (config.disabled) {
         entry.status = "disabled";
@@ -103,7 +112,7 @@ export class McpManager {
       }
       this.servers.set(config.name, entry);
     }
-    if (!this.exitHook) {
+    if (!this.exitHook && !this.opts.onTools) {
       this.exitHook = () => {
         for (const e of this.servers.values()) {
           if (e.transport instanceof StdioTransport) e.transport.terminateSync();
@@ -174,6 +183,7 @@ export class McpManager {
     entry.status = "connecting";
     entry.error = undefined;
     const transport = this.buildTransport(entry.config);
+    entry.transport = transport;
     transport.onNotification = (method) => {
       if (method === "notifications/tools/list_changed") {
         void this.refreshTools(name).catch((err) => this.log(`[mcp:${name}] tools refresh failed: ${(err as Error).message}`));
@@ -190,14 +200,18 @@ export class McpManager {
         },
         Math.min(timeout, 10_000),
       );
+      if (entry.transport !== transport) return;
       transport.notify("notifications/initialized", {});
-      entry.transport = transport;
-      entry.tools = await this.fetchTools(entry);
-      entry.resources = await this.fetchResources(entry).catch(() => []);
-      entry.prompts = await this.fetchPrompts(entry).catch(() => []);
+      const connected = { ...entry, transport };
+      const tools = await this.fetchTools(connected);
+      const resources = await this.fetchResources(connected).catch(() => []);
+      const prompts = await this.fetchPrompts(connected).catch(() => []);
+      if (entry.transport !== transport) return;
+      Object.assign(entry, { tools, resources, prompts });
       entry.status = "connected";
       this.publishTools();
     } catch (err) {
+      if (entry.transport !== transport) return;
       entry.status = "error";
       entry.error = (err as Error).message;
       entry.tools = [];
@@ -231,13 +245,14 @@ export class McpManager {
   async disconnect(name: string): Promise<void> {
     const entry = this.servers.get(name);
     if (!entry) return;
-    await entry.transport?.close().catch(() => undefined);
+    const transport = entry.transport;
     entry.transport = undefined;
     entry.tools = [];
     entry.resources = [];
     entry.prompts = [];
     entry.status = "down";
     this.publishTools();
+    await transport?.close().catch(() => undefined);
   }
 
   async shutdown(): Promise<void> {
@@ -280,13 +295,14 @@ export class McpManager {
     this.publishTools();
   }
 
-  async callTool(server: string, tool: string, args: Record<string, unknown>): Promise<string> {
+  async callTool(server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
     const entry = this.servers.get(server);
     if (!entry?.transport) throw new Error(`MCP server "${server}" is not connected`);
     const result = (await entry.transport.request(
       "tools/call",
       { name: tool, arguments: args },
       this.timeoutFor(entry.config),
+      signal,
     )) as {
       content?: Array<Record<string, unknown>>;
       structuredContent?: unknown;
@@ -311,13 +327,14 @@ export class McpManager {
     return text;
   }
 
-  async readResource(server: string, uri: string): Promise<string> {
+  async readResource(server: string, uri: string, signal?: AbortSignal): Promise<string> {
     const entry = this.servers.get(server);
     if (!entry?.transport) throw new Error(`MCP server "${server}" is not connected`);
     const result = (await entry.transport.request(
       "resources/read",
       { uri },
       this.timeoutFor(entry.config),
+      signal,
     )) as { contents?: Array<{ text?: string; blob?: string; mimeType?: string }> };
     const parts = (result.contents ?? []).map((c) =>
       c.text !== undefined ? c.text : c.blob ? "[binary resource omitted]" : JSON.stringify(c),
@@ -362,7 +379,7 @@ export class McpManager {
           requiresPermission: true,
           parallelSafe: true,
           preview: (args) => `MCP ${server}/${tool.name} ${JSON.stringify(args).slice(0, 200)}`,
-          execute: async (raw) => this.callTool(server, tool.name, (raw ?? {}) as Record<string, unknown>),
+          execute: async (raw, ctx) => this.callTool(server, tool.name, (raw ?? {}) as Record<string, unknown>, ctx.signal),
         });
       }
       if (entry.resources.length) {
@@ -383,11 +400,11 @@ export class McpManager {
           schema: z.object({ uri: z.string().min(1) }),
           requiresPermission: false,
           parallelSafe: true,
-          execute: async (raw) => this.readResource(server, z.object({ uri: z.string().min(1) }).parse(raw).uri),
+          execute: async (raw, ctx) => this.readResource(server, z.object({ uri: z.string().min(1) }).parse(raw).uri, ctx.signal),
         });
       }
     }
-    setDynamicTools(specs);
+    (this.opts.onTools ?? setDynamicTools)(specs);
   }
 }
 

@@ -1,7 +1,7 @@
 import readline from "node:readline";
 import { DENIED_ARGS_PREVIEW_CHARS, PERMISSION_PREVIEW_CHARS } from "./config/constants.js";
 import { loadSelection, saveSelection } from "./config/userConfig.js";
-import { getTool } from "./tools/registry.js";
+import { getTool, type ToolFilter } from "./tools/registry.js";
 import { truncate } from "./util.js";
 import type { PermissionFn } from "./agent/types.js";
 
@@ -92,8 +92,9 @@ export function decidePermission(
   args: Record<string, unknown>,
   sessionAllow: ReadonlySet<string>,
   persistentCommands: ReadonlySet<string> = new Set(),
+  filter?: ToolFilter,
 ): PermissionDecision {
-  const tool = getTool(toolName);
+  const tool = getTool(toolName, filter);
   if (!tool?.requiresPermission) return "allow";
   if (mode === "plan") return "deny";
   if (mode === "yolo") return "allow";

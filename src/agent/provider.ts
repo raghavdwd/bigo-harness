@@ -267,9 +267,9 @@ export class OpenAICompatibleProvider implements Provider {
     };
   }
 
-  async listModels(): Promise<ModelInfo[]> {
+  async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     if (!this.modelsCache) {
-      const pending = this.fetchModels();
+      const pending = this.fetchModels(signal);
       this.modelsCache = pending;
       pending.catch(() => {
         if (this.modelsCache === pending) this.modelsCache = undefined;
@@ -278,11 +278,11 @@ export class OpenAICompatibleProvider implements Provider {
     return this.modelsCache;
   }
 
-  private async fetchModels(): Promise<ModelInfo[]> {
+  private async fetchModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      return await this.fetchModelsPage(controller.signal);
+      return await this.fetchModelsPage(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
     } catch (err) {
       if (err instanceof ProviderError) throw err;
       const timedOut = controller.signal.aborted;

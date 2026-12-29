@@ -101,7 +101,7 @@ export class ChatGPTResponsesProvider implements Provider {
     return undefined;
   }
 
-  async listModels(): Promise<ModelInfo[]> {
+  async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     let token: string;
     try {
       token = await this.getToken();
@@ -111,6 +111,7 @@ export class ChatGPTResponsesProvider implements Provider {
     try {
       const res = await this.fetchFn(`${this.baseUrl}/models`, {
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        signal,
       });
       if (!res.ok) throw new Error(`models ${res.status}`);
       const json = (await res.json()) as AnyRecord;

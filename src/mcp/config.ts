@@ -26,7 +26,7 @@ export interface McpServerConfig {
   /** Per-request timeout in ms (default 30_000). */
   timeoutMs?: number;
   oauth?: McpOAuthConfig;
-  source: "global" | "project";
+  source: "global" | "project" | "client";
 }
 
 export function expandEnvVars(value: string, env: NodeJS.ProcessEnv): string {
@@ -132,7 +132,7 @@ function loadTrust(env: NodeJS.ProcessEnv): TrustStore {
 }
 
 export function isMcpServerApproved(server: McpServerConfig, cwd: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (server.source === "global") return true;
+  if (server.source !== "project") return true;
   return loadTrust(env)[path.resolve(cwd)]?.[server.name] === mcpTrustHash(server);
 }
 
