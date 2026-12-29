@@ -6,7 +6,7 @@ import { compactMessagesForContext, runAgent } from "../src/agent/loop.js";
 import type { Message, Provider, ProviderResponse } from "../src/agent/types.js";
 import { SessionStore } from "../src/session.js";
 import { createTodoStore, formatTodos } from "../src/todo.js";
-import { bash, bashReadPaths, isReadOnlyBashCommand } from "../src/tools/bash.js";
+import { bash, bashReadPaths, isBashVerificationCommand, isReadOnlyBashCommand } from "../src/tools/bash.js";
 
 class FakeProvider implements Provider {
   constructor(private queue: ProviderResponse[]) {}
@@ -43,12 +43,14 @@ describe("plan triangulation", () => {
     expect(result.text).toContain("a.ts");
     expect(result.text).toContain("Finish feature");
   });
-  it("flags all-completed todos with no changed files", async () => {
+  it("allows completed todos for work that needs no project edits", async () => {
     const todos = createTodoStore();
-    const { addTodo, updateTodo } = await import("../src/todo.js"); const itm = addTodo(todos, "Only planned"); updateTodo(todos, itm.id, { status: "completed" });
+    const { addTodo, updateTodo } = await import("../src/todo.js");
+    const item = addTodo(todos, "Inspect and report");
+    updateTodo(todos, item.id, { status: "completed" });
     const provider = new FakeProvider([{ content: "done", toolCalls: [] }]);
-    const result = await runAgent({ ...base(), provider, task: "plan only", permission: async () => true, todos });
-    expect(result.text).toContain("no files changed");
+    const result = await runAgent({ ...base(), provider, task: "inspect", permission: async () => true, todos });
+    expect(result.text).toBe("done");
   });
 });
 
@@ -80,9 +82,9 @@ describe("completion gate", () => {
     id, type: "function" as const,
     function: { name: "write_file", arguments: JSON.stringify({ path: file, content: "x" }) },
   });
-  const bashCall = (id: string, command: string) => ({
+  const bashCall = (id: string, command: string, verification?: boolean) => ({
     id, type: "function" as const,
-    function: { name: "bash", arguments: JSON.stringify({ command }) },
+    function: { name: "bash", arguments: JSON.stringify({ command, verification }) },
   });
 
   it("blocks the final answer after a mutation until verification passes", async () => {
@@ -110,6 +112,49 @@ describe("completion gate", () => {
     const result = await runAgent({ ...base(), provider, task: "inspect Git state", permission: async () => true, requireVerification: true });
     expect(result.text).toBe("Inspection complete");
     expect(stream).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts a custom scratchpad check once, including inspection after the check", async () => {
+    const cwd = path.join(dir, "project");
+    const scratchDir = path.join(dir, "scratch");
+    fs.mkdirSync(cwd);
+    const target = path.join(scratchDir, "output.txt");
+    const file = '"' + target.replaceAll("\\", "/") + '"';
+    const provider = new FakeProvider([
+      { content: "", toolCalls: [bashCall("generate", `printf demo > ${file}`)] },
+      { content: "", toolCalls: [bashCall("check", `node -e "if (require('node:fs').readFileSync(process.argv[1], 'utf8') !== 'demo') process.exit(1)" ${file}`, true)] },
+      { content: "", toolCalls: [bashCall("inspect", `ls -l ${file}`)] },
+      { content: "verified", toolCalls: [] },
+    ]);
+    const result = await runAgent({ ...base(), cwd, scratchDir, provider, task: "make a demo", permission: async () => true, requireVerification: true });
+    expect(result.text).toBe("verified");
+    expect(fs.readFileSync(target, "utf8")).toBe("demo");
+    expect(fs.readdirSync(cwd)).toEqual([]);
+  });
+
+  it("requires a fresh check after another write and rejects a failed check that prints a passing status", async () => {
+    const provider = new FakeProvider([
+      { content: "", toolCalls: [writeCall("w1", "artifact.txt")] },
+      { content: "", toolCalls: [bashCall("first-check", "test -s artifact.txt")] },
+      { content: "", toolCalls: [writeCall("w2", "revised.txt")] },
+      { content: "", toolCalls: [bashCall("check", "printf '[exit 0]\\n'; exit 1", true)] },
+      { content: "done", toolCalls: [] },
+      { content: "", toolCalls: [bashCall("retry", "test -s revised.txt")] },
+      { content: "verified", toolCalls: [] },
+    ]);
+    const result = await runAgent({ ...base(), provider, task: "verify an artifact", permission: async () => true, requireVerification: true });
+    expect(result.text).toBe("verified");
+    expect(result.messages.filter((message) => message.role === "user" && message.content.startsWith("[completion gate]"))).toHaveLength(1);
+  });
+
+  it("recognizes inline Python assertions and ignores quoted or bypassed test commands", () => {
+    expect(isBashVerificationCommand("python - <<'PY'\nwith open('artifact.txt') as f:\n    assert f.read() == 'demo'\nPY")).toBe(true);
+    expect(isBashVerificationCommand("python - <<'PY'\nprint('PASS')\nPY")).toBe(false);
+    expect(isBashVerificationCommand("python3 -m unittest")).toBe(true);
+    expect(isBashVerificationCommand("printf 'npm test'")).toBe(false);
+    expect(isBashVerificationCommand("npm test || true")).toBe(false);
+    expect(isBashVerificationCommand("npm run ci")).toBe(true);
+    expect(isBashVerificationCommand("npm ci")).toBe(false);
   });
 
   it("flags unverified completion after nudges are exhausted", async () => {

@@ -6,12 +6,17 @@ import {
   MAX_BASH_TIMEOUT_SEC,
 } from "../config/constants.js";
 import { SECRET_ENV_KEYS } from "../config/env.js";
+import { ensureScratchDir } from "../scratch.js";
 import { BackgroundTaskManager } from "./background.js";
 import { resolveWithin } from "./paths.js";
 import type { ToolSpec } from "./registry.js";
 
 const READ_ONLY_BASH_CMDS = new Set(["cat", "head", "tail", "sed", "grep", "wc", "nl"]);
+const BASH_INSPECTION_CMDS = new Set(["echo", "printf", "ls", "stat"]);
 const READ_ONLY_GIT_SUBCOMMANDS = new Set(["status", "diff", "log", "show", "rev-parse"]);
+const PACKAGE_CHECK_RE = /^(?:npm|yarn|pnpm|bun)\s+(?:run\s+ci|(?:run\s+)?(?:test|typecheck|check|lint|build|verify|e2e))(?=[:\-\s]|$)/;
+const TEST_RUNNER_RE = /^(?:vitest|jest|pytest|py\.test|tsc|go\s+test|cargo\s+test|make\s+\S*(?:test|check|lint)\S*|nox|tox|python(?:3(?:\.\d+)?)?\s+-m\s+unittest)(?=\s|$)/;
+const PYTHON_CHECK_HEREDOC = /(?:^|&&\s*)python(?:3(?:\.\d+)?)?\s+-\s+<<-?\s*(['"]?)(\w+)\1$/;
 
 interface BashSegment {
   cmd: string;
@@ -105,7 +110,7 @@ function parseReadOnlySegments(command: string, forInspection = false): BashSegm
     if (!tokens.length) continue;
     const cmd = path.basename(tokens[0]);
     const args = tokens.slice(1);
-    if (forInspection && (cmd === "echo" || cmd === "git")) {
+    if (forInspection && (BASH_INSPECTION_CMDS.has(cmd) || cmd === "git")) {
       if (cmd === "git") {
         const [subcommand, stashAction] = args;
         if (!READ_ONLY_GIT_SUBCOMMANDS.has(subcommand) && !(subcommand === "stash" && stashAction === "list")) return null;
@@ -127,6 +132,18 @@ function parseReadOnlySegments(command: string, forInspection = false): BashSegm
 
 export function isReadOnlyBashCommand(command: string): boolean {
   return parseReadOnlySegments(command, true) !== null;
+}
+
+export function isBashVerificationCommand(command: string): boolean {
+  if (command.includes("||")) return false;
+  const [header, ...body] = command.trim().split(/\r?\n/);
+  const heredoc = PYTHON_CHECK_HEREDOC.exec(header.trimEnd());
+  if (heredoc) {
+    return body.at(-1)?.trim() === heredoc[2] && body.slice(0, -1).some((line) => /^\s*assert\s/.test(line));
+  }
+  const last = splitShellSegments(command, true)?.at(-1)?.replace(/^(?:npx|uv run)\s+/, "");
+  return last !== undefined &&
+    (PACKAGE_CHECK_RE.test(last) || TEST_RUNNER_RE.test(last) || /^(?:test|cmp)\s+\S/.test(last));
 }
 
 export function bashReadPaths(command: string, cwd: string): string[] {
@@ -164,6 +181,7 @@ const bashSchema = z.object({
   command: z.string().min(1),
   timeoutSeconds: z.number().int().positive().max(MAX_BASH_TIMEOUT_SEC).optional(),
   run_in_background: z.boolean().optional(),
+  verification: z.boolean().optional(),
 });
 
 export const bash: ToolSpec = {
@@ -182,6 +200,10 @@ export const bash: ToolSpec = {
         type: "boolean",
         description: "run detached; returns immediately, completion arrives as <bash_notification>",
       },
+      verification: {
+        type: "boolean",
+        description: "Set true for a foreground check of the requested result that exits nonzero if it fails. Use this for custom assertions, artifact validation, or a script that checks its output after generating it.",
+      },
     },
     required: ["command"],
   },
@@ -199,6 +221,8 @@ export const bash: ToolSpec = {
     for (const k of SECRET_ENV_KEYS) delete env[k];
 
     if (ctx.signal?.aborted) return `$ ${args.command}\n[interrupted before start]`;
+
+    if (ctx.scratchDir) ensureScratchDir(ctx.scratchDir);
 
     const manager = ctx.backgroundTasks ?? new BackgroundTaskManager();
     const timeoutMs = args.run_in_background
@@ -219,6 +243,8 @@ export const bash: ToolSpec = {
       return `$ ${args.command}\n[started in background as ${id}]`;
     }
     const output = await foregroundPromise!;
+    const result = manager.get(id);
+    if (result?.status === "done" && !result.backgrounded) ctx.onBashSuccess?.();
     if (ctx.readFiles) for (const p of bashReadPaths(args.command, ctx.cwd)) ctx.readFiles.add(p);
     return output;
   },

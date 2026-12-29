@@ -54,7 +54,7 @@ import { activeTodoItems, createTodoStore, type TodoStore } from "../todo.js";
 import type { DraftImage } from "../images.js";
 import { prepareImageMessages } from "./imageMessages.js";
 import { limitToolResultForContext, repairOrphanedToolMessages } from "./context.js";
-import { isReadOnlyBashCommand } from "../tools/bash.js";
+import { isBashVerificationCommand, isReadOnlyBashCommand } from "../tools/bash.js";
 import { excerpt } from "../util.js";
 
 const COMPACT_MARKER = "…[older content truncated for context; re-read/re-run if needed]";
@@ -180,18 +180,10 @@ export function isSmallModel(model: string): boolean {
   return /(?:^|[-_/])(?:[0-9]+(?:\.[0-9]+)?b)(?:[-_]|$)|qwen[0-9.]*-coder-(?:7b|14b)|llama[-_ ]?(?:3|3\.1|3\.2)[-_ ]?8b|gemma[-_ ]?(?:2|3)[-_ ]?(?:2b|4b|9b|12b)|phi[-_ ]?(?:mini|small|3|4)/i.test(model);
 }
 
-const VERIFY_BASH_RE = /(?:\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+\S+|test\b)|\b(?:vitest|jest|pytest|py\.test|tsc|go\s+test|cargo\s+test|make\s+\S*(?:test|check|lint)\S*|nox|tox)\b|\b(?:test|typecheck|check|lint)\s*(?:$|[;&|]))/;
-
 interface VerifyTracker {
   mutationsSinceVerify: number;
   gateNudges: number;
   changedFiles: Set<string>;
-}
-
-function verificationPassed(name: string, cmd: string | undefined, output: string): boolean {
-  if (name === "diagnostics") return !/: error TS\d+:/.test(output);
-  if (name === "bash" && typeof cmd === "string" && VERIFY_BASH_RE.test(cmd)) return /\[exit 0\]/.test(output);
-  return false;
 }
 
 interface ProgressTracker {
@@ -254,7 +246,7 @@ export interface RunAgentOptions {
   getProvider?: (providerId: string) => Provider;
   providerId?: string;
   permissionMode?: PermissionMode;
-  /** Block the final answer after mutations until a verification passes after the last change (main agent). */
+  /** Block the final answer after mutations until a relevant check passes after the last change (main agent). */
   requireVerification?: boolean;
   /** Small-model profile: low temperature, sequential tool calls, context-size warning. Defaults to isSmallModel(model). */
   smallModel?: boolean;
@@ -678,8 +670,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         const m: Message = {
           role: "user",
           content:
-            "[completion gate] You changed files this turn but no verification has passed since the last change. " +
-            "Run `diagnostics`, or the project's test/typecheck command via bash (e.g. `npm run typecheck`, `npm test`), and fix any failures before giving a final answer. Do not claim completion from memory — check the world.",
+            "[completion gate] No passing check was recorded after the last change. " +
+            "Check the requested result with an appropriate test, typecheck, or artifact validation. " +
+            "For a custom foreground bash check, set verification: true and make it exit nonzero if the check fails.",
         };
         messages.push(m);
         session?.appendMessage(m);
@@ -688,7 +681,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
       }
       const unverified =
         opts.requireVerification && (opts.agentDepth ?? 0) === 0 && verify.mutationsSinceVerify > 0
-          ? `${lastText}\n[completion gate: ${verify.mutationsSinceVerify} change(s) this turn were never verified by a passing diagnostics/test run]`
+          ? `${lastText}\n[completion gate: ${verify.mutationsSinceVerify} change(s) this turn were never verified by a passing check]`
           : lastText;
       let triangulated = unverified;
       if ((opts.agentDepth ?? 0) === 0 && opts.todos && opts.todos.items.length) {
@@ -697,7 +690,6 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunAgentResult> {
         const notes: string[] = [];
         if (active.length) notes.push(`${active.length} todo(s) still active (${active.map((i) => i.text).join("; ")})`);
         if (changed.length && !opts.todos.items.some((i) => i.status === "completed")) notes.push(`changed files: ${changed.join(", ")} but no todo marked completed`);
-        if (!changed.length && opts.todos.items.every((i) => i.status === "completed" || i.status === "cancelled")) notes.push("all todos completed/cancelled but no files changed this turn (bash-only work?)");
         if (notes.length) triangulated = `${triangulated}\n[plan triangulation: ${notes.join("; ")}]`;
       }
       return { ...result(triangulated, step), completed: true, finishReason: response.finishReason };
@@ -888,11 +880,11 @@ async function executeToolCall(
     return done(formatInvalidArgs(name, err), true);
   }
 
+  const command = name === "bash" ? (validated as { command: string }).command : undefined;
+  const bashReadOnly = command !== undefined && isReadOnlyBashCommand(command);
+  const mutates = MUTATING_TOOLS.has(name) && !bashReadOnly;
   if (prog?.active) {
-    const bashCmd = (validated as { command?: unknown })?.command;
-    const bashRead =
-      name === "bash" && typeof bashCmd === "string" && isReadOnlyBashCommand(bashCmd);
-    if ((READ_ONLY_TOOLS.has(name) || bashRead) && prog.readsSinceMutation >= PROGRESS_GUARD_BLOCK_READS) {
+    if ((READ_ONLY_TOOLS.has(name) || bashReadOnly) && prog.readsSinceMutation >= PROGRESS_GUARD_BLOCK_READS) {
       return done(
         `Progress guard: ${prog.readsSinceMutation} read-only calls since the last edit/write with no mutation. Stop reading and implement (edit_file/write_file/bash), or give a final answer if no change is needed.`,
         true,
@@ -931,12 +923,14 @@ async function executeToolCall(
   const checkpoints =
     opts.checkpoints ??
     (opts.session ? new CheckpointStore(opts.session.id, opts.session.sessionsDir) : undefined);
+  let bashSucceeded = false;
   const toolCtx: ToolContext = {
     cwd: opts.cwd,
     signal: opts.signal,
     askQuestion: opts.askQuestion,
     scratchDir,
     backgroundTasks: opts.backgroundTasks,
+    onBashSuccess: command === undefined ? undefined : () => { bashSucceeded = true; },
     readFiles: opts.readFiles,
     todos: opts.todos ?? createTodoStore(),
     checkpoints,
@@ -992,24 +986,22 @@ async function executeToolCall(
   try {
     const output = await tool.execute(validated, toolCtx);
     if (verify) {
-      const cmd = (validated as { command?: unknown })?.command;
-      const bashReadOnly = name === "bash" && typeof cmd === "string" && isReadOnlyBashCommand(cmd);
-      if (verificationPassed(name, typeof cmd === "string" ? cmd : undefined, output)) {
+      const bashVerified = command !== undefined && bashSucceeded &&
+        ((validated as { verification?: boolean }).verification === true || isBashVerificationCommand(command));
+      if (bashVerified || (name === "diagnostics" && output === "No diagnostics found.")) {
         verify.mutationsSinceVerify = 0;
-      } else if (MUTATING_TOOLS.has(name) && !bashReadOnly) {
+      } else if (mutates) {
         verify.mutationsSinceVerify++;
       }
-      if (MUTATING_TOOLS.has(name) && !bashReadOnly && typeof (validated as { path?: unknown })?.path === "string") {
+      if (mutates && typeof (validated as { path?: unknown })?.path === "string") {
         verify.changedFiles.add((validated as { path: string }).path);
       }
     }
     if (prog?.active) {
-      const cmd = (validated as { command?: unknown })?.command;
-      const bashRead = name === "bash" && typeof cmd === "string" && isReadOnlyBashCommand(cmd);
-      if (MUTATING_TOOLS.has(name) && !bashRead) {
+      if (mutates) {
         prog.readsSinceMutation = 0;
         prog.seenReads.clear();
-      } else if (READ_ONLY_TOOLS.has(name) || bashRead) {
+      } else if (READ_ONLY_TOOLS.has(name) || bashReadOnly) {
         prog.readsSinceMutation++;
         if (name === "read_file") {
           const key = readKey(validated, opts.cwd);

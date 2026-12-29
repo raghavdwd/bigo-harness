@@ -13,6 +13,7 @@ import {
   SCRATCH_MAX_WRITE_BYTES,
 } from "../src/scratch.js";
 import { SessionStore } from "../src/session.js";
+import { bash } from "../src/tools/bash.js";
 import { scratchpad } from "../src/tools/scratchpad.js";
 import { getToolDefinitions } from "../src/tools/registry.js";
 import { BUILTIN_SUBAGENTS, READONLY_TOOL_NAMES } from "../src/subagents/registry.js";
@@ -63,15 +64,29 @@ describe("scratch helpers", () => {
 });
 
 describe("scratchpad tool", () => {
+  it("lists a fresh scratchpad as empty and exposes its absolute path", async () => {
+    expect(fs.existsSync(scratchDir)).toBe(false);
+    const output = await scratchpad.execute({ action: "list" }, ctx());
+    expect(output).toBe(`Scratchpad: ${fs.realpathSync(scratchDir)}\n(scratchpad empty)`);
+  });
+
+  it("makes the advertised directory available to the first shell command", async () => {
+    expect(fs.existsSync(scratchDir)).toBe(false);
+    const output = await bash.execute({ command: `test -d "${scratchDir.replaceAll("\\", "/")}"` }, ctx());
+    expect(output).toContain("[exit 0]");
+    expect(await scratchpad.execute({ action: "list" }, ctx())).toContain("(scratchpad empty)");
+  });
+
   it("writes, reads, lists subdirs, and deletes", async () => {
-    expect(
-      await scratchpad.execute({ action: "write", path: "run/try.ts", content: "console.log(1)" }, ctx()),
-    ).toContain("Wrote");
+    const out = await scratchpad.execute({ action: "write", path: "run/try.ts", content: "console.log(1)" }, ctx());
+    expect(out).toContain(`Absolute path: ${path.join(fs.realpathSync(scratchDir), "run", "try.ts")}`);
     expect(await scratchpad.execute({ action: "read", path: "run/try.ts" }, ctx())).toBe("console.log(1)");
     expect(await scratchpad.execute({ action: "list" }, ctx())).toContain("run/try.ts");
     expect(await scratchpad.execute({ action: "list", path: "run" }, ctx())).toContain("try.ts");
     expect(await scratchpad.execute({ action: "delete", path: "run/try.ts" }, ctx())).toContain("Deleted");
-    await expect(scratchpad.execute({ action: "read", path: "run/try.ts" }, ctx())).rejects.toThrow(/Not a file/);
+    await expect(scratchpad.execute({ action: "read", path: "run/try.ts" }, ctx())).rejects.toThrow(/file not found: .+? Use scratchpad write/);
+    await expect(scratchpad.execute({ action: "read", path: "run" }, ctx())).rejects.toThrow(/Not a file/);
+    await expect(scratchpad.execute({ action: "list", path: "missing" }, ctx())).rejects.toThrow(/directory not found/);
   });
 
   it("rejects escapes, oversize writes, and missing scratch context", async () => {

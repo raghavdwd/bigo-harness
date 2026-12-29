@@ -115,9 +115,10 @@ describe("instruction discovery", () => {
     expect(none).not.toContain("<todos>");
   });
 
-  it("tells the main agent to create a todo checklist for feature work and bug fixes", () => {
+  it("reserves the main-agent checklist for substantial work", () => {
     const prompt = buildSystemPrompt(home, { env });
-    expect(prompt).toContain("For feature work, bug fixes, or any task with 3+ steps, create a todo checklist first");
+    expect(prompt).toContain("For substantial work with multiple deliverables or dependent changes, create a todo checklist first");
+    expect(prompt).toContain("When the user leaves creative choices to you and the deliverable is clear, pick a direction and make it.");
 
     const subagentPrompt = buildSystemPrompt(home, { env, includeTodoRule: false });
     expect(subagentPrompt).not.toContain("create a todo checklist first");

@@ -90,14 +90,14 @@ export const diagnostics: ToolSpec = {
     }
     const realCwd = fs.realpathSync(ctx.cwd);
     const rel = args.path ? toPosixPath(path.relative(realCwd, resolveWithin(realCwd, args.path))) : undefined;
-    const { output } = await runTsc(realCwd, ctx.signal);
+    const { code, output } = await runTsc(realCwd, ctx.signal);
     const lines = output
       .split("\n")
       .map((l) => l.replace(/^([^()]+\.tsx?)(?=\()/, (m) => m.replace(/\\/g, "/")))
       .filter((l) => l.trim() !== "");
     const errorCount = lines.filter((l) => ERROR_LINE.test(l)).length;
     if (errorCount === 0) {
-      if (lines.length === 0) return "No diagnostics found.";
+      if (lines.length === 0) return code === 0 ? "No diagnostics found." : `TypeScript exited with code ${code}.`;
       return truncate(lines.join("\n"));
     }
     if (!rel) return truncate(lines.join("\n"));

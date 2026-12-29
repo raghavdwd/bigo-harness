@@ -28,7 +28,7 @@ const todoSchema = z
 export const todo: ToolSpec = {
   name: "todo",
   description:
-    'Session task checklist. Always use it at the start of feature work, bug fixes, and multi-step tasks (3+ steps): create the checklist first, add items as they are discovered, keep exactly one in_progress, mark completed immediately when done, and cancel items that are abandoned. Do not use it for trivial one-step tasks. Actions: add {text}, update {id, status?, text?}, list {}. Statuses: pending, in_progress, completed, cancelled. Every call returns the full checklist.',
+    'Session task checklist for substantial work with multiple deliverables or dependent changes. Add items as discovered, keep one in_progress at a time, and mark items completed or cancelled as you go. Small, self-contained tasks can proceed directly. Actions: add {text}, update {id, status?, text?}, list {}. Statuses: pending, in_progress, completed, cancelled. Every call returns the full checklist.',
   parameters: {
     type: "object",
     properties: {

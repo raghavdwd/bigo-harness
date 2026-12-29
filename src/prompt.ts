@@ -115,7 +115,7 @@ export function scratchpadSection(dir: string): string {
   return [
     "",
     `<scratchpad path="${dir}">`,
-    "Per-session scratchpad directory outside the project. Use the scratchpad tool there for temporary files, intermediate scripts/outputs, plans and notes instead of creating temp files in the working directory; bash can also access this absolute path. Contents are disposable and not part of the project: a new session (/new) starts with an empty scratchpad and /scratch clear empties it.",
+    "Per-session scratchpad directory outside the project. Use it for temporary scripts, outputs, and notes. The harness creates this directory on first use, including before the first bash command. Scratchpad writes report the absolute path for bash. A new session starts empty and /scratch clear empties it.",
     "</scratchpad>",
   ].join("\n");
 }
@@ -152,11 +152,12 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     "- Use list_files for the project structure or glob to find files by pattern, and read_file for README.md or other project documentation when relevant. Request only the files and line ranges you need.",
     "- A user mention like @src/auth.ts:40-85 refers to that project file and line range. Read the referenced lines with read_file when needed. Paths with spaces may be quoted.",
     "- For maximum efficiency, whenever you need multiple independent operations, invoke all relevant tools simultaneously rather than sequentially.",
-    "- Prefer edit_file for small changes, multi_edit_file for several hunks in one file, write_file for new files. Make minimal, focused changes. After editing TypeScript, verify with the diagnostics tool when available.",
-    "- After changing code, verify with bash (run the project's tests/build when available) and report what you ran.",
+    "- Prefer edit_file for small changes, multi_edit_file for several hunks in one file, write_file for new files. Make minimal, focused changes.",
+    "- Verify the deliverable with a relevant check. Use project tests or TypeScript diagnostics when relevant. For a custom check, including a generator that validates its own output before exiting, set verification: true on the foreground bash call and exit nonzero on failure. Reuse a passing check for the same result until it changes.",
+    "- When the user leaves creative choices to you and the deliverable is clear, pick a direction and make it. A small experiment or demo can go straight into the scratchpad with a quick output check.",
     ...(opts.includeTodoRule !== false
       ? [
-          "- For feature work, bug fixes, or any task with 3+ steps, create a todo checklist first and keep it updated as you go (add items as discovered, one in_progress at a time, complete items immediately).",
+          "- For substantial work with multiple deliverables or dependent changes, create a todo checklist first and keep it updated as you go. Skip the checklist for small, self-contained tasks.",
         ]
       : []),
     ...(opts.includeSubagents !== false
@@ -205,7 +206,7 @@ export function buildSystemPrompt(cwd: string, opts: BuildPromptOptions = {}): s
     if (skills.length) {
       parts.push(
         "",
-        "Available skills (load with the skill tool when a task matches the description):",
+        "Available skills (load with the skill tool when the workflow fits the scope or the user asks for it):",
         ...skills.map((s) => `- ${s.name}: ${s.description.slice(0, 120)}`),
       );
     }

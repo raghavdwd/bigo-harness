@@ -31,6 +31,7 @@ export interface ToolContext {
   subagents?: { manager: SubagentManager; parent: SpawnContext };
   /** Owns bash child processes; foreground commands can detach to background. */
   backgroundTasks?: BackgroundTaskManager;
+  onBashSuccess?: () => void;
 }
 
 export interface ToolSpec {

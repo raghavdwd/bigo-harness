@@ -43,13 +43,16 @@ export const scratchpad: ToolSpec = {
     const root = scratchRoot(ctx);
 
     if (args.action === "list") {
-      const dir = args.path ? resolveScratchPath(root, args.path) : root;
-      if (!fs.statSync(dir).isDirectory()) throw new Error(`Not a directory in scratchpad: ${args.path}`);
+      const dir = resolveScratchPath(root, args.path ?? ".");
+      const stat = fs.statSync(dir, { throwIfNoEntry: false });
+      if (!stat) throw new Error(`Scratchpad directory not found: ${dir}. Use scratchpad list with no path to see what exists.`);
+      if (!stat.isDirectory()) throw new Error(`Not a directory in scratchpad: ${dir}`);
+      const realRoot = fs.realpathSync(root);
       const entries = listScratch(dir).map((e) => ({
         ...e,
-        path: args.path ? toPosixPath(path.relative(root, path.join(dir, e.path))) : e.path,
+        path: toPosixPath(path.relative(realRoot, path.join(dir, e.path))),
       }));
-      return truncate(formatScratchList(entries));
+      return truncate(`Scratchpad: ${dir}\n${formatScratchList(entries)}`);
     }
 
     if (!args.path) throw new Error(`scratchpad ${args.action} requires a path`);
@@ -66,13 +69,13 @@ export const scratchpad: ToolSpec = {
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, args.content, "utf8");
-      return `Wrote ${bytes} bytes to scratchpad:${args.path}`;
+      return `Wrote ${bytes} bytes to scratchpad:${args.path}\nAbsolute path: ${target}`;
     }
 
     if (args.action === "read") {
-      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-        throw new Error(`Not a file in scratchpad: ${args.path}`);
-      }
+      const stat = fs.statSync(target, { throwIfNoEntry: false });
+      if (!stat) throw new Error(`Scratchpad file not found: ${target}. Use scratchpad write to create it or list to check the path.`);
+      if (!stat.isFile()) throw new Error(`Not a file in scratchpad: ${target}`);
       const text = fs.readFileSync(target, "utf8");
       if (text.includes("\0")) {
         throw new Error(`Binary file in scratchpad (cannot read as text): ${args.path}. Use bash to inspect it.`);
